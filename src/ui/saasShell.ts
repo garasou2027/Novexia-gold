@@ -16,6 +16,12 @@ import {
   setSessionToken,
   type PublicOverviewDto,
 } from '../services/saasApi.ts';
+import {
+  applyDocumentLanguage,
+  createLanguageSelector,
+  onLanguageChange,
+  t,
+} from '../i18n/index.ts';
 import type {
   AuthSessionPayload,
   ManualPaymentRequestDto,
@@ -56,12 +62,23 @@ export class NovexiaSaasShell {
   private terminalApp: NovexiaTerminalApp | null = null;
   private readonly adminCtrl = new AdminPanelController();
   private loading = true;
+  private unsubLang: (() => void) | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
   }
 
   async mount(): Promise<void> {
+    applyDocumentLanguage();
+    this.unsubLang = onLanguageChange(() => {
+      if (this.route === 'premium' && this.terminalApp) {
+        this.disposeTerminal();
+      }
+      this.render();
+      if (this.notifOpen && this.session) {
+        this.openNotifPanel();
+      }
+    });
     registerSubscriptionBlockedHandler((status, message) => {
       if (this.session) {
         this.session = {
@@ -144,6 +161,8 @@ export class NovexiaSaasShell {
   }
 
   dispose(): void {
+    this.unsubLang?.();
+    this.unsubLang = null;
     this.stopRealtimeListeners();
     this.closeNotifPanel();
     this.disposeTerminal();
@@ -401,15 +420,15 @@ export class NovexiaSaasShell {
     left.append(
       el('span', 'font-[Manrope] font-extrabold tracking-[0.06em] text-[#F0D98A] whitespace-nowrap', 'NOVEXIA GOLD IA'),
       el('span', 'hidden sm:inline text-white/[0.2]', '|'),
-      el('span', 'text-[#E2E8F0] truncate max-w-[180px]', `Bienvenue ${s.profile.displayName || s.user.fullName}`),
+      el('span', 'text-[#E2E8F0] truncate max-w-[180px]', t('bar.welcome', { name: s.profile.displayName || s.user.fullName })),
     );
 
     const badgeText = isAdmin
       ? 'ADMIN'
       : isActive
-        ? `PREMIUM ACTIF · ${sub.daysRemaining}j`
+        ? t('bar.premiumActive', { days: sub.daysRemaining })
         : sub.status === 'EXPIRED'
-          ? 'EXPIRÉ'
+          ? t('bar.expired')
           : sub.status;
     const badgeCls = isAdmin
       ? 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F0D98A]'
@@ -437,7 +456,7 @@ export class NovexiaSaasShell {
       b.type = 'button';
       b.addEventListener('click', () => {
         if (target === 'premium' && !this.canAccessPremium()) {
-          this.banner = { kind: 'warn', text: 'Un abonnement Premium actif (9 USD / 30 jours) est requis.' };
+          this.banner = { kind: 'warn', text: t('bar.expiredAlert') };
           this.route = 'payment';
           this.render();
           return;
@@ -457,19 +476,19 @@ export class NovexiaSaasShell {
     };
 
     if (this.canAccessPremium()) {
-      nav.appendChild(navBtn('Tableau de bord', 'premium'));
+      nav.appendChild(navBtn(t('bar.dashboard'), 'premium'));
     }
     nav.appendChild(
-      navBtn(isActive ? 'Renouveler / USDT' : 'S’abonner (9 USD)', 'payment', isActive ? '' : 'border-[#D4AF37]/60 text-[#F0D98A]'),
+      navBtn(isActive ? t('bar.renew') : t('bar.subscribe'), 'payment', isActive ? '' : 'border-[#D4AF37]/60 text-[#F0D98A]'),
     );
-    nav.appendChild(navBtn('Profil', 'profile'));
+    nav.appendChild(navBtn(t('bar.profile'), 'profile'));
 
     // Notification Center Bell Button with unread badge
     const unreadCount = s.notifications.filter((n) => !n.read).length;
     const notifBtn = el(
       'button',
       'relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.12] text-[#CBD5E1] text-[11px] font-semibold hover:border-[#D4AF37]/50 hover:text-[#F0D98A] cursor-pointer whitespace-nowrap',
-      'Notifications',
+      t('bar.notifications'),
     );
     notifBtn.type = 'button';
     const notifBadge = el(
@@ -489,10 +508,10 @@ export class NovexiaSaasShell {
     nav.appendChild(notifBtn);
 
     if (isAdmin) {
-      const adminBtn = navBtn('Admin', 'admin');
+      const adminBtn = navBtn(t('bar.admin'), 'admin');
       const admBadge = el(
         'span',
-        `ml-1.5 px-1.5 py-0.2 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums ${this.pendingAdminCount > 0 ? '' : 'hidden'}`,
+        `ms-1.5 px-1.5 py-0.2 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums ${this.pendingAdminCount > 0 ? '' : 'hidden'}`,
         this.pendingAdminCount > 0 ? String(this.pendingAdminCount) : '',
       );
       admBadge.setAttribute('data-admin-badge', '1');
@@ -500,10 +519,12 @@ export class NovexiaSaasShell {
       nav.appendChild(adminBtn);
     }
 
+    nav.appendChild(createLanguageSelector({ compact: true }));
+
     const logoutBtn = el(
       'button',
       'px-2.5 py-1 rounded-md border border-[#EF4444]/35 text-[#FCA5A5] text-[11px] font-semibold hover:bg-[#EF4444]/10 cursor-pointer whitespace-nowrap',
-      'Déconnexion',
+      t('bar.logout'),
     );
     logoutBtn.type = 'button';
     logoutBtn.addEventListener('click', () => void this.handleLogout());
@@ -639,13 +660,16 @@ export class NovexiaSaasShell {
             el(
               'span',
               '',
-              `Votre abonnement Premium expire dans ${this.session!.subscription.daysRemaining} jour(s) (${this.session!.subscription.expiresAtUtc ?? ''}).`,
+              t('bar.expiringSoon', {
+                days: this.session!.subscription.daysRemaining,
+                date: this.session!.subscription.expiresAtUtc ?? '',
+              }),
             ),
           );
           const renewBtn = el(
             'button',
             'px-3 py-1 rounded bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold cursor-pointer',
-            'RENOUVELER MON ABONNEMENT',
+            t('bar.renewNow'),
           );
           renewBtn.type = 'button';
           renewBtn.addEventListener('click', () => {
@@ -684,13 +708,7 @@ export class NovexiaSaasShell {
           'div',
           'max-w-5xl mx-auto mb-5 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-4 text-xs text-[#FCA5A5] flex flex-wrap items-center justify-between gap-2',
         );
-        expAlert.appendChild(
-          el(
-            'span',
-            '',
-            'Votre abonnement Premium a expiré. Choisissez un réseau USDT ci-dessous pour renouveler 30 jours d’accès.',
-          ),
-        );
+        expAlert.appendChild(el('span', '', t('bar.expiredAlert')));
         content.appendChild(expAlert);
       }
       content.appendChild(

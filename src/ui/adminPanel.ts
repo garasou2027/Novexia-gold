@@ -1,4 +1,5 @@
 import { el } from './dom.ts';
+import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import type {
   AdminAuditLogDto,
@@ -20,13 +21,18 @@ export function renderAdminClaimView(options: {
   onCancel: () => void;
 }): HTMLElement {
   const wrap = el('div', 'max-w-lg mx-auto rounded-2xl border border-[#D4AF37]/40 bg-[#0D1119] p-7 space-y-5');
+  const topRow = el('div', 'flex items-center justify-between gap-3');
+  topRow.append(
+    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', t('adm.claimEyebrow')),
+    createLanguageSelector({ compact: true }),
+  );
   wrap.append(
-    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'Configuration initiale sécurisée'),
-    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', 'Créer le compte Administrateur'),
+    topRow,
+    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', t('adm.claimTitle')),
     el(
       'p',
       'text-xs text-[#94A3B8] leading-relaxed',
-      'Aucun mot de passe administrateur serveur n’est encore configuré. Cette étape unique verrouille définitivement le rôle ADMIN après création.',
+      t('adm.claimDesc'),
     ),
   );
   const errBox = el('div', 'hidden px-3 py-2 rounded-lg text-xs border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]');
@@ -41,15 +47,15 @@ export function renderAdminClaimView(options: {
     i.className = 'w-full px-3.5 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-sm text-white';
     return i;
   };
-  const nameIn = mk('text', 'Nom complet');
+  const nameIn = mk('text', t('auth.fullName'));
   const emailIn = mk('email', 'admin@votredomaine.com');
-  const pw1 = mk('password', 'Mot de passe (8+ caractères, lettre + chiffre)');
-  const pw2 = mk('password', 'Confirmer le mot de passe');
+  const pw1 = mk('password', t('auth.passwordMinPh'));
+  const pw2 = mk('password', t('auth.confirmPasswordPh'));
 
   const btnRow = el('div', 'flex gap-2 pt-2');
-  const submit = el('button', 'flex-1 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer', 'ACTIVER L’ADMINISTRATEUR');
+  const submit = el('button', 'flex-1 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer', t('adm.claimSubmit'));
   submit.type = 'submit';
-  const cancel = el('button', 'px-4 py-2.5 rounded-lg border border-white/[0.14] text-xs text-[#CBD5E1] cursor-pointer', 'Retour');
+  const cancel = el('button', 'px-4 py-2.5 rounded-lg border border-white/[0.14] text-xs text-[#CBD5E1] cursor-pointer', t('common.back'));
   cancel.type = 'button';
   cancel.addEventListener('click', options.onCancel);
   btnRow.append(submit, cancel);
@@ -146,13 +152,13 @@ export class AdminPanelController {
     );
     const hl = head.lastChild as HTMLElement;
     hl.append(
-      el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'Administration Sécurisée'),
-      el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', 'Panneau Administrateur NOVEXIA GOLD IA'),
+      el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', t('adm.eyebrow')),
+      el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', t('adm.title')),
     );
     const backupBtn = el(
       'button',
       'px-3.5 py-2 rounded-lg border border-[#D4AF37]/40 text-[#F0D98A] text-xs font-semibold hover:bg-[#D4AF37]/10 cursor-pointer',
-      'Exporter sauvegarde JSON',
+      t('adm.exportJson'),
     );
     backupBtn.type = 'button';
     backupBtn.addEventListener('click', async () => {
@@ -203,14 +209,14 @@ export class AdminPanelController {
         el(
           'div',
           'text-xs font-bold text-[#FCD34D] flex items-center gap-2',
-          `● ${this.pendingManualCount} demande(s) de paiement manuel en attente de validation`,
+          t('adm.pendingAlert', { count: this.pendingManualCount }),
         ),
       );
       if (this.subTab !== 'payments') {
         const goBtn = el(
           'button',
           'px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold cursor-pointer whitespace-nowrap',
-          'Traiter maintenant →',
+          t('adm.processNow'),
         );
         goBtn.type = 'button';
         goBtn.addEventListener('click', () => {
@@ -225,12 +231,12 @@ export class AdminPanelController {
     // Sub-tabs
     const nav = el('div', 'flex flex-wrap gap-2 border-b border-white/[0.08] pb-3');
     const tabs: Array<{ id: AdminSubTab; label: string; badge?: number }> = [
-      { id: 'stats', label: 'Statistiques & Revenus' },
-      { id: 'users', label: 'Utilisateurs & Abonnements' },
-      { id: 'payments', label: 'Paiements & Demandes USDT', badge: this.pendingManualCount },
-      { id: 'wallets', label: 'Portefeuilles TRC20/BEP20/ERC20' },
-      { id: 'app', label: 'Application & Site Officiel' },
-      { id: 'audit', label: 'Journal d’audit' },
+      { id: 'stats', label: t('adm.tabStats') },
+      { id: 'users', label: t('adm.tabUsers') },
+      { id: 'payments', label: t('adm.tabPayments'), badge: this.pendingManualCount },
+      { id: 'wallets', label: t('adm.tabWallets') },
+      { id: 'app', label: t('adm.tabApp') },
+      { id: 'audit', label: t('adm.tabAudit') },
     ];
     for (const t of tabs) {
       const btn = el(

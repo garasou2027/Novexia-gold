@@ -1,4 +1,5 @@
 import { el } from './dom.ts';
+import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { TIMEFRAMES, type Timeframe } from '../xauusd/types.ts';
 import type {
@@ -26,35 +27,35 @@ export function renderProfileView(options: {
   // Account & Subscription Card
   const subCard = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-[#0D1119] p-6 space-y-4');
   subCard.append(
-    el('h2', 'font-[Manrope] text-lg font-extrabold text-white', 'Profil & Abonnement Premium'),
+    el('h2', 'font-[Manrope] text-lg font-extrabold text-white', t('prof.title')),
   );
   const kv = (k: string, v: string, cls = 'text-white') => {
     const row = el('div', 'flex items-center justify-between gap-3 py-2 border-b border-white/[0.06] text-xs');
-    row.append(el('span', 'text-[#94A3B8]', k), el('span', `font-mono font-medium text-right ${cls}`, v));
+    row.append(el('span', 'text-[#94A3B8]', k), el('span', `font-mono font-medium text-end ${cls}`, v));
     return row;
   };
   const s = options.subscription;
   subCard.append(
-    kv('Nom complet', options.user.fullName),
-    kv('Adresse email', options.user.email),
-    kv('Email vérifié', options.user.emailVerified ? 'Oui ✓' : 'En attente', options.user.emailVerified ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'),
-    kv('Rôle', options.user.role === 'ADMIN' ? 'ADMINISTRATEUR' : 'CLIENT'),
-    kv('Inscription', options.user.createdAtUtc),
+    kv(t('prof.fullName'), options.user.fullName),
+    kv(t('prof.email'), options.user.email),
+    kv(t('prof.emailVerified'), options.user.emailVerified ? t('common.yes') : t('common.pending'), options.user.emailVerified ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'),
+    kv(t('prof.role'), options.user.role === 'ADMIN' ? t('prof.roleAdmin') : t('prof.roleClient')),
+    kv(t('prof.joined'), options.user.createdAtUtc),
     kv(
-      'Statut abonnement',
+      t('prof.subStatus'),
       s.status,
       s.isPremiumActive ? 'text-[#6EE7B7]' : s.status === 'EXPIRED' ? 'text-[#FCA5A5]' : 'text-[#FCD34D]',
     ),
-    kv('Début', s.startAtUtc ?? '—'),
-    kv('Expiration', s.expiresAtUtc ?? '—'),
-    kv('Jours restants', s.isPremiumActive ? `${s.daysRemaining} jour(s)` : '0'),
+    kv(t('prof.start'), s.startAtUtc ?? '—'),
+    kv(t('prof.expires'), s.expiresAtUtc ?? '—'),
+    kv(t('prof.daysLeft'), s.isPremiumActive ? t('prof.daysUnit', { days: s.daysRemaining }) : '0'),
   );
 
   const btnRow = el('div', 'flex flex-wrap gap-2 pt-2');
   const renewBtn = el(
     'button',
     'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
-    s.isPremiumActive ? 'PROLONGER (+30 JOURS EN USDT)' : 'RENOUVELER MON ABONNEMENT',
+    s.isPremiumActive ? t('prof.extendBtn') : t('prof.renewBtn'),
   );
   renewBtn.type = 'button';
   renewBtn.addEventListener('click', options.onRenew);
@@ -62,7 +63,7 @@ export function renderProfileView(options: {
   const outBtn = el(
     'button',
     'px-4 py-2.5 rounded-lg border border-[#EF4444]/40 text-[#FCA5A5] text-xs font-semibold hover:bg-[#EF4444]/10 cursor-pointer',
-    'DÉCONNEXION',
+    t('prof.logoutBtn'),
   );
   outBtn.type = 'button';
   outBtn.addEventListener('click', options.onLogout);
@@ -71,7 +72,7 @@ export function renderProfileView(options: {
 
   // Edit Preferences Card
   const prefCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-4');
-  prefCard.append(el('h2', 'font-[Manrope] text-lg font-bold text-white', 'Préférences du compte'));
+  prefCard.append(el('h2', 'font-[Manrope] text-lg font-bold text-white', t('prof.prefsTitle')));
   const msg = el('div', 'hidden text-xs px-3 py-2 rounded-lg border');
 
   const nameInput = document.createElement('input');
@@ -97,7 +98,7 @@ export function renderProfileView(options: {
   const saveBtn = el(
     'button',
     'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
-    'Enregistrer les préférences',
+    t('prof.savePrefs'),
   );
   saveBtn.type = 'button';
   saveBtn.addEventListener('click', async () => {
@@ -109,11 +110,11 @@ export function renderProfileView(options: {
         timezone: tzInput.value.trim(),
       });
       msg.className = 'text-xs px-3 py-2 rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]';
-      msg.textContent = 'Préférences enregistrées.';
+      msg.textContent = t('prof.prefsSaved');
       options.onProfileUpdated(res.profile);
     } catch (err) {
       msg.className = 'text-xs px-3 py-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]';
-      msg.textContent = err instanceof Error ? err.message : 'Erreur de sauvegarde.';
+      msg.textContent = err instanceof Error ? err.message : t('common.error');
     } finally {
       saveBtn.disabled = false;
     }
@@ -124,7 +125,7 @@ export function renderProfileView(options: {
     d.append(el('label', 'text-xs text-[#CBD5E1]', lbl), node);
     return d;
   };
-  prefCard.append(msg, fld('Nom affiché', nameInput), fld('Unité de temps préférée', tfSelect), fld('Fuseau horaire', tzInput), saveBtn);
+  prefCard.append(msg, fld(t('prof.displayName'), nameInput), fld(t('prof.preferredTf'), tfSelect), fld(t('prof.timezone'), tzInput), saveBtn);
 
   grid.append(subCard, prefCard);
   wrap.appendChild(grid);
@@ -132,10 +133,10 @@ export function renderProfileView(options: {
   // Notifications
   const notifCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-3');
   const nHead = el('div', 'flex items-center justify-between');
-  nHead.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Notifications du compte'));
+  nHead.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', t('prof.notifsTitle')));
   notifCard.appendChild(nHead);
   if (options.notifications.length === 0) {
-    notifCard.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune notification.'));
+    notifCard.appendChild(el('p', 'text-xs text-[#94A3B8]', t('prof.noNotifs')));
   } else {
     for (const n of options.notifications.slice(0, 12)) {
       const item = el('div', 'py-2 border-b border-white/[0.06] text-xs');

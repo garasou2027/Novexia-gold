@@ -1,43 +1,44 @@
 import { el } from './dom.ts';
+import { t } from '../i18n/index.ts';
 import type { NotificationDto } from '../saas/types.ts';
 
 function notifStyle(kind: NotificationDto['kind']): { badge: string; cls: string } {
   switch (kind) {
     case 'PAYMENT_REQUEST_SUBMITTED':
       return {
-        badge: 'Nouvelle demande',
+        badge: t('notif.badgeNew'),
         cls: 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F0D98A]',
       };
     case 'PAYMENT_APPROVED':
     case 'PAYMENT_CONFIRMED':
       return {
-        badge: 'Paiement approuvé',
+        badge: t('notif.badgeApproved'),
         cls: 'border-[#10B981]/45 bg-[#10B981]/12 text-[#6EE7B7]',
       };
     case 'PAYMENT_REJECTED':
       return {
-        badge: 'Paiement refusé',
+        badge: t('notif.badgeRejected'),
         cls: 'border-[#EF4444]/45 bg-[#EF4444]/12 text-[#FCA5A5]',
       };
     case 'SUBSCRIPTION_ACTIVATED':
       return {
-        badge: 'Abonnement activé',
+        badge: t('notif.badgeActivated'),
         cls: 'border-[#10B981]/45 bg-[#10B981]/12 text-[#6EE7B7]',
       };
     case 'SUBSCRIPTION_EXPIRED':
       return {
-        badge: 'Abonnement expiré',
+        badge: t('notif.badgeExpired'),
         cls: 'border-[#EF4444]/45 bg-[#EF4444]/12 text-[#FCA5A5]',
       };
     case 'SUBSCRIPTION_EXPIRING':
     case 'PAYMENT_RECEIVED':
       return {
-        badge: 'En attente',
+        badge: t('notif.badgePending'),
         cls: 'border-[#F59E0B]/45 bg-[#F59E0B]/12 text-[#FCD34D]',
       };
     default:
       return {
-        badge: 'Sécurité',
+        badge: t('notif.badgeSecurity'),
         cls: 'border-white/[0.18] bg-white/[0.06] text-[#CBD5E1]',
       };
   }
@@ -53,7 +54,7 @@ export function renderNotificationCenterPanel(options: {
 
   const panel = el(
     'div',
-    'fixed top-14 right-3 sm:right-6 z-50 w-[calc(100vw-24px)] max-w-md rounded-2xl border border-[#D4AF37]/40 bg-[#0D1119] shadow-2xl shadow-black/80 overflow-hidden',
+    'fixed top-14 end-3 sm:end-6 z-50 w-[calc(100vw-24px)] max-w-md rounded-2xl border border-[#D4AF37]/40 bg-[#0D1119] shadow-2xl shadow-black/80 overflow-hidden',
   );
 
   const head = el(
@@ -61,7 +62,7 @@ export function renderNotificationCenterPanel(options: {
     'px-4 py-3 border-b border-white/[0.08] bg-[#06080D]/80 flex items-center justify-between gap-2',
   );
   const hLeft = el('div', 'flex items-center gap-2');
-  hLeft.append(el('h3', 'font-[Manrope] text-sm font-extrabold text-white', 'Centre de notifications'));
+  hLeft.append(el('h3', 'font-[Manrope] text-sm font-extrabold text-white', t('notif.title')));
   if (unread > 0) {
     hLeft.append(
       el(
@@ -77,7 +78,7 @@ export function renderNotificationCenterPanel(options: {
     const allBtn = el(
       'button',
       'text-[11px] font-semibold text-[#F0D98A] hover:underline cursor-pointer whitespace-nowrap',
-      'Tout lu',
+      t('notif.markAll'),
     );
     allBtn.type = 'button';
     allBtn.addEventListener('click', options.onMarkAllRead);
@@ -89,6 +90,7 @@ export function renderNotificationCenterPanel(options: {
     '×',
   );
   closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', t('common.close'));
   closeBtn.addEventListener('click', options.onClose);
   hRight.appendChild(closeBtn);
   head.append(hLeft, hRight);
@@ -96,13 +98,7 @@ export function renderNotificationCenterPanel(options: {
 
   const body = el('div', 'max-h-[420px] overflow-y-auto divide-y divide-white/[0.06]');
   if (options.notifications.length === 0) {
-    body.appendChild(
-      el(
-        'div',
-        'p-6 text-center text-xs text-[#94A3B8]',
-        'Aucune notification pour le moment. Les demandes de paiement, validations, refus et expirations apparaîtront ici.',
-      ),
-    );
+    body.appendChild(el('div', 'p-6 text-center text-xs text-[#94A3B8]', t('notif.empty')));
   } else {
     for (const n of options.notifications.slice(0, 40)) {
       const style = notifStyle(n.kind);
@@ -124,7 +120,7 @@ export function renderNotificationCenterPanel(options: {
         const markBtn = el(
           'button',
           'text-[10px] font-semibold text-[#F0D98A] hover:underline cursor-pointer pt-0.5',
-          'Marquer comme lu',
+          t('notif.markRead'),
         );
         markBtn.type = 'button';
         markBtn.addEventListener('click', () => options.onMarkRead(n.id));

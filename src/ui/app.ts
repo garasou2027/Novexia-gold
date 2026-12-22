@@ -35,6 +35,7 @@ import {
   type WatchEvaluation,
 } from '../xauusd/liveSync.ts';
 import { el, formatNumber, statusColorClass, statusSymbol } from './dom.ts';
+import { t } from '../i18n/index.ts';
 import { renderBacktestView } from './analysisViews.ts';
 import {
   renderSettingsView,
@@ -172,21 +173,21 @@ export class NovexiaTerminalApp {
   private syncNotifBadge(): void {
     if (!this.notifBtn) return;
     const unread = this.notifications.filter((n) => !n.read).length;
-    this.notifBtn.textContent = unread > 0 ? `Alerts (${unread})` : 'Alerts';
-    this.notifBtn.setAttribute('aria-label', `Notifications d’analyse (${unread} non lues)`);
+    this.notifBtn.textContent = unread > 0 ? `${t('term.alerts')} (${unread})` : t('term.alerts');
+    this.notifBtn.setAttribute('aria-label', `${t('term.notifTitle')} (${unread})`);
   }
 
   private renderNotifPanel(): void {
     if (!this.notifPanel) return;
     this.notifPanel.className = this.notifOpen
-      ? 'fixed top-14 right-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] max-h-[420px] overflow-y-auto bg-[#11161F] border border-white/[0.14] rounded-lg shadow-2xl p-3'
+      ? 'fixed top-14 end-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] max-h-[420px] overflow-y-auto bg-[#11161F] border border-white/[0.14] rounded-lg shadow-2xl p-3'
       : 'hidden';
     this.notifPanel.replaceChildren();
     if (!this.notifOpen) return;
 
     const head = el('div', 'flex items-center justify-between pb-2 mb-2 border-b border-white/[0.08]');
-    head.append(el('span', 'font-[Manrope] text-xs font-semibold text-[#E6E9EF]', 'Notifications d’analyse'));
-    const markBtn = el('button', 'text-[11px] text-[#F0D98A] hover:underline cursor-pointer', 'Tout lire');
+    head.append(el('span', 'font-[Manrope] text-xs font-semibold text-[#E6E9EF]', t('term.notifTitle')));
+    const markBtn = el('button', 'text-[11px] text-[#F0D98A] hover:underline cursor-pointer', t('term.markAllRead'));
     markBtn.type = 'button';
     markBtn.addEventListener('click', () => {
       this.notifications = this.notifications.map((n) => ({ ...n, read: true }));
@@ -199,7 +200,7 @@ export class NovexiaTerminalApp {
 
     if (this.notifications.length === 0) {
       this.notifPanel.appendChild(
-        el('p', 'text-xs text-[#98A2B3] py-4 text-center', 'Aucune notification récente. Analyse uniquement — aucune exécution d’ordre.'),
+        el('p', 'text-xs text-[#98A2B3] py-4 text-center', t('term.noNotifs')),
       );
       return;
     }
@@ -239,14 +240,14 @@ export class NovexiaTerminalApp {
     const nav = el('nav', 'hidden md:flex items-center gap-4 lg:gap-5');
     nav.setAttribute('aria-label', 'Primary');
     const tabs: Array<{ id: ActiveTab; label: string }> = [
-      { id: 'terminal', label: 'Dashboard' },
-      { id: 'analysis', label: 'Signal AI' },
-      { id: 'history', label: 'History' },
-      { id: 'calendar', label: 'Calendar' },
-      { id: 'backtest', label: 'Backtest' },
-      { id: 'providers', label: 'Providers' },
-      { id: 'settings', label: 'Settings' },
-      { id: 'journal', label: 'Journal' },
+      { id: 'terminal', label: t('term.dashboard') },
+      { id: 'analysis', label: t('term.analysis') },
+      { id: 'history', label: t('term.history') },
+      { id: 'calendar', label: t('term.calendar') },
+      { id: 'backtest', label: t('term.backtest') },
+      { id: 'providers', label: t('term.providers') },
+      { id: 'settings', label: t('term.settings') },
+      { id: 'journal', label: t('term.journal') },
     ];
     for (const tab of tabs) {
       const btn = el(
@@ -264,7 +265,7 @@ export class NovexiaTerminalApp {
     this.notifBtn = el(
       'button',
       'px-2.5 py-2 text-xs font-medium text-[#C9D1DF] border border-white/[0.12] rounded-md hover:bg-white/[0.06] whitespace-nowrap cursor-pointer',
-      'Alerts',
+      t('term.alerts'),
     );
     this.notifBtn.type = 'button';
     this.notifBtn.addEventListener('click', () => {
@@ -275,7 +276,7 @@ export class NovexiaTerminalApp {
     this.refreshBtn = el(
       'button',
       'px-3.5 py-2 text-xs font-semibold bg-[#D4AF37] text-[#0B0E14] rounded-md hover:bg-[#E5C65C] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF37]',
-      'Refresh Feed',
+      t('term.refresh'),
     );
     this.refreshBtn.type = 'button';
     this.refreshBtn.addEventListener('click', () => {
@@ -317,9 +318,9 @@ export class NovexiaTerminalApp {
     instrumentMeta.append(
       el('span', 'font-[Manrope] font-semibold text-sm text-[#F0D98A] tracking-wide', 'XAUUSD'),
       el('span', 'text-[#6E788A]', '·'),
-      el('span', 'text-[#C9D1DF]', 'Gold Spot / USD'),
+      el('span', 'text-[#C9D1DF]', t('term.spotLabel')),
       el('span', 'text-[#6E788A] hidden sm:inline', '·'),
-      el('span', 'text-[#98A2B3] w-full sm:w-auto', 'Analysis Only (No Broker Connection)'),
+      el('span', 'text-[#98A2B3] w-full sm:w-auto', t('term.analysisOnly')),
     );
 
     const clockAndStatus = el('div', 'flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums');
@@ -641,7 +642,7 @@ export class NovexiaTerminalApp {
     } finally {
       this.loading = false;
       this.refreshBtn.disabled = false;
-      this.refreshBtn.textContent = 'Refresh Feed';
+      this.refreshBtn.textContent = t('term.refresh');
       this.renderCurrentTab();
     }
   }

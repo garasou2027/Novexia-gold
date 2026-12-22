@@ -37,6 +37,23 @@ body {
   overscroll-behavior: none;
 }
 
+html[lang='ar'] body {
+  font-family: 'Noto Sans Arabic', var(--font-sans);
+}
+
+html[lang='zh'] body {
+  font-family: 'Noto Sans SC', var(--font-sans);
+}
+
+[dir='rtl'] .font-mono,
+[dir='rtl'] input[type='email'],
+[dir='rtl'] input[type='url'],
+[dir='rtl'] input[readonly] {
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
+}
+
 /* Scope legacy XR Blocks viewport styles to body.xr-mode only */
 body.xr-mode {
   overflow: hidden;

@@ -1,4 +1,5 @@
 import { el } from './dom.ts';
+import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { syncManualPaymentRequestToFirestore } from '../services/firestoreSync.ts';
 import {
@@ -19,12 +20,12 @@ function statusBadgeClass(status: string): string {
 
 function manualStatusBadge(status: ManualPaymentRequestDto['status']): { label: string; cls: string } {
   if (status === 'APPROVED') {
-    return { label: 'Approuvé', cls: 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' };
+    return { label: t('pay.statusApproved'), cls: 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' };
   }
   if (status === 'REJECTED') {
-    return { label: 'Refusé', cls: 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]' };
+    return { label: t('pay.statusRejected'), cls: 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]' };
   }
-  return { label: 'En attente de validation', cls: 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]' };
+  return { label: t('pay.statusPending'), cls: 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]' };
 }
 
 export function renderPaymentView(options: {
@@ -53,9 +54,9 @@ export function renderPaymentView(options: {
   const head = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-r from-[#11151E] to-[#0B0E14] p-6 flex flex-wrap items-center justify-between gap-4');
   const hLeft = el('div', 'space-y-1');
   hLeft.append(
-    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'Abonnement Premium USDT'),
-    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', `NOVEXIA GOLD IA — ${SUBSCRIPTION_PRICE_USD} USD / ${SUBSCRIPTION_DURATION_DAYS} jours`),
-    el('p', 'text-xs text-[#94A3B8]', 'Paiement direct vers le portefeuille administrateur. Vérification blockchain côté serveur avant activation. Aucun prélèvement automatique.'),
+    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', t('pay.eyebrow')),
+    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', t('pay.title', { price: SUBSCRIPTION_PRICE_USD, days: SUBSCRIPTION_DURATION_DAYS })),
+    el('p', 'text-xs text-[#94A3B8]', t('pay.subtitle')),
   );
   const hRight = el('div', 'flex flex-col items-end gap-1');
   hRight.append(
@@ -63,12 +64,12 @@ export function renderPaymentView(options: {
       'span',
       `px-3 py-1 rounded-full text-xs font-semibold border ${options.subscription.isPremiumActive ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'}`,
       options.subscription.isPremiumActive
-        ? `ACTIF · ${options.subscription.daysRemaining}j restants`
+        ? t('pay.activeDays', { days: options.subscription.daysRemaining })
         : options.subscription.status,
     ),
   );
   if (options.subscription.expiresAtUtc) {
-    hRight.append(el('span', 'text-[11px] font-mono text-[#94A3B8]', `Expire : ${options.subscription.expiresAtUtc}`));
+    hRight.append(el('span', 'text-[11px] font-mono text-[#94A3B8]', t('pay.expires', { date: options.subscription.expiresAtUtc })));
   }
   head.append(hLeft, hRight);
   wrap.appendChild(head);
@@ -87,13 +88,13 @@ export function renderPaymentView(options: {
 
   // 3 Network Selection Buttons
   const netSec = el('section', 'space-y-3');
-  netSec.appendChild(el('h2', 'font-[Manrope] text-sm font-bold text-white uppercase tracking-wider', '1. Choisissez votre réseau USDT'));
+  netSec.appendChild(el('h2', 'font-[Manrope] text-sm font-bold text-white uppercase tracking-wider', t('pay.step1')));
   const netGrid = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-4');
 
   const labels: Record<UsdtNetwork, { cta: string; speed: string }> = {
-    TRC20: { cta: 'PAYER EN USDT TRC20', speed: 'Réseau TRON · Frais réduits' },
-    BEP20: { cta: 'PAYER EN USDT BEP20', speed: 'BNB Smart Chain · Rapide' },
-    ERC20: { cta: 'PAYER EN USDT ERC20', speed: 'Ethereum Mainnet · Standard' },
+    TRC20: { cta: t('pay.payTrc20'), speed: t('pay.speedTrc20') },
+    BEP20: { cta: t('pay.payBep20'), speed: t('pay.speedBep20') },
+    ERC20: { cta: t('pay.payErc20'), speed: t('pay.speedErc20') },
   };
 
   for (const n of options.networks) {
@@ -111,30 +112,30 @@ export function renderPaymentView(options: {
       el(
         'span',
         `px-2 py-0.5 rounded text-[10px] font-semibold ${n.enabled && n.configured ? 'bg-[#10B981]/15 text-[#6EE7B7]' : 'bg-white/[0.06] text-[#94A3B8]'}`,
-        n.enabled && n.configured ? 'DISPONIBLE' : 'NON CONFIGURÉ',
+        n.enabled && n.configured ? t('pay.available') : t('pay.unconfigured'),
       ),
     );
     top.append(
       el('p', 'text-xs text-[#94A3B8]', labels[n.network].speed),
-      el('p', 'text-[10px] font-mono text-[#64748B] break-all', `Contrat officiel : ${n.tokenContract}`),
-      el('p', 'text-[10px] text-[#94A3B8]', `Confirmations requises : ${n.minConfirmations}`),
+      el('p', 'text-[10px] font-mono text-[#64748B] break-all', t('pay.officialContract', { contract: n.tokenContract })),
+      el('p', 'text-[10px] text-[#94A3B8]', t('pay.confirmations', { count: n.minConfirmations })),
     );
 
     const btn = el(
       'button',
       'w-full py-2.5 px-3 rounded-lg text-xs font-extrabold tracking-wide bg-[#D4AF37] text-[#06080D] hover:bg-[#E5C65C] transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer',
-      n.enabled && n.configured ? labels[n.network].cta : 'En attente de configuration admin',
+      n.enabled && n.configured ? labels[n.network].cta : t('pay.waitingAdminCfg'),
     );
     btn.type = 'button';
     btn.disabled = !n.enabled || !n.configured;
     btn.addEventListener('click', async () => {
       btn.disabled = true;
-      btn.textContent = 'Génération de la facture…';
+      btn.textContent = t('pay.generating');
       try {
         const res = await saasApi.createInvoice(n.network);
         options.onInvoiceCreated(res.invoice, res.subscription);
       } catch (err) {
-        showFeedback('err', err instanceof Error ? err.message : 'Impossible de créer la facture.');
+        showFeedback('err', err instanceof Error ? err.message : t('common.error'));
         btn.disabled = !n.enabled || !n.configured;
         btn.textContent = labels[n.network].cta;
       }
@@ -151,12 +152,12 @@ export function renderPaymentView(options: {
   const mHead = el('div', 'flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.08]');
   const mTitle = el('div', 'space-y-0.5');
   mTitle.append(
-    el('h2', 'font-[Manrope] text-base font-extrabold text-white', 'Paiement manuel — Envoyer ma preuve (TXID)'),
-    el('p', 'text-xs text-[#94A3B8]', 'Transférez 9 USD en USDT vers le portefeuille ci-dessous puis soumettez votre TXID pour validation administrateur (aucune activation automatique).'),
+    el('h2', 'font-[Manrope] text-base font-extrabold text-white', t('pay.manualTitle')),
+    el('p', 'text-xs text-[#94A3B8]', t('pay.manualSub')),
   );
   mHead.append(
     mTitle,
-    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', `${SUBSCRIPTION_PRICE_USD} USD / mois`),
+    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', t('pay.perMonth', { price: SUBSCRIPTION_PRICE_USD })),
   );
   manualCard.appendChild(mHead);
 
@@ -167,7 +168,7 @@ export function renderPaymentView(options: {
   for (const n of netList) {
     const opt = document.createElement('option');
     opt.value = n.network;
-    opt.textContent = `${n.chainName}${n.enabled && n.configured ? '' : ' (non configuré)'}`;
+    opt.textContent = `${n.chainName}${n.enabled && n.configured ? '' : ` (${t('pay.unconfigured')})`}`;
     opt.disabled = !n.enabled || !n.configured;
     manualNetSelect.appendChild(opt);
   }
@@ -184,7 +185,7 @@ export function renderPaymentView(options: {
   const copyWalletBtn = el(
     'button',
     'px-4 py-2.5 rounded-lg border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 cursor-pointer whitespace-nowrap disabled:opacity-40',
-    'Copier',
+    t('common.copy'),
   );
   copyWalletBtn.type = 'button';
 
@@ -195,11 +196,11 @@ export function renderPaymentView(options: {
   const syncSelectedWallet = () => {
     const sel = options.networks.find((n) => n.network === manualNetSelect.value);
     const hasAddr = Boolean(sel?.enabled && sel?.configured && sel.address);
-    walletDisplay.value = hasAddr && sel ? sel.address : 'Adresse non configurée par l’administrateur';
+    walletDisplay.value = hasAddr && sel ? sel.address : t('pay.walletUnconfigured');
     copyWalletBtn.disabled = !hasAddr;
     txIdInput.placeholder = manualNetSelect.value === 'TRC20'
-      ? 'TXID TRON (64 caractères hexadécimaux)...'
-      : 'TXID EVM (0x + 64 caractères hexadécimaux)...';
+      ? t('pay.txIdPhTrc20')
+      : t('pay.txIdPhEvm');
   };
   syncSelectedWallet();
   manualNetSelect.addEventListener('change', syncSelectedWallet);
@@ -209,8 +210,8 @@ export function renderPaymentView(options: {
     if (!sel?.address) return;
     try {
       await navigator.clipboard.writeText(sel.address);
-      copyWalletBtn.textContent = 'Copié ✓';
-      setTimeout(() => (copyWalletBtn.textContent = 'Copier'), 1800);
+      copyWalletBtn.textContent = t('common.copied');
+      setTimeout(() => (copyWalletBtn.textContent = t('common.copy')), 1800);
     } catch {
       walletDisplay.select();
     }
@@ -220,10 +221,10 @@ export function renderPaymentView(options: {
   mForm.className = 'space-y-3';
   const mTopGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-3');
   const netFld = el('div', 'space-y-1');
-  netFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'Réseau de paiement'), manualNetSelect);
+  netFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', t('pay.networkLabel')), manualNetSelect);
 
   const addrFld = el('div', 'space-y-1');
-  addrFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'Adresse du portefeuille administrateur'));
+  addrFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', t('pay.adminWalletLabel')));
   const addrInputRow = el('div', 'flex gap-2');
   addrInputRow.append(walletDisplay, copyWalletBtn);
   addrFld.appendChild(addrInputRow);
@@ -231,12 +232,12 @@ export function renderPaymentView(options: {
   mTopGrid.append(netFld, addrFld);
 
   const txFld = el('div', 'space-y-1');
-  txFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'TXID de la transaction'));
+  txFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', t('pay.txIdLabel')));
   const txSubmitRow = el('div', 'flex flex-col sm:flex-row gap-2');
   const sendProofBtn = el(
     'button',
     'px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] transition cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed',
-    'Envoyer ma preuve de paiement',
+    t('pay.sendProof'),
   );
   sendProofBtn.type = 'submit';
   sendProofBtn.disabled = configuredNets.length === 0;
@@ -249,11 +250,11 @@ export function renderPaymentView(options: {
     const txVal = txIdInput.value.trim();
     const netVal = manualNetSelect.value as UsdtNetwork;
     if (!txVal) {
-      showFeedback('err', 'Veuillez saisir le TXID de votre transaction avant d’envoyer.');
+      showFeedback('err', t('pay.txRequired'));
       return;
     }
     sendProofBtn.disabled = true;
-    sendProofBtn.textContent = 'Envoi en cours…';
+    sendProofBtn.textContent = t('pay.sending');
     try {
       const res = await saasApi.submitManualPaymentRequest(netVal, txVal);
       // Mirror to Cloud Firestore if user has a verified Firebase Auth session (non-blocking)
@@ -265,13 +266,13 @@ export function renderPaymentView(options: {
         txId: res.request.txId,
       });
       txIdInput.value = '';
-      showFeedback('warn', 'En attente de validation — Votre preuve de paiement a été transmise à l’administrateur. L’abonnement sera activé après vérification blockchain et approbation.');
+      showFeedback('warn', t('pay.submittedPending'));
       options.onManualRequestSubmitted(res.request, res.subscription);
     } catch (err) {
-      showFeedback('err', err instanceof Error ? err.message : 'Erreur lors de l’envoi de votre preuve.');
+      showFeedback('err', err instanceof Error ? err.message : t('common.error'));
     } finally {
       sendProofBtn.disabled = configuredNets.length === 0;
-      sendProofBtn.textContent = 'Envoyer ma preuve de paiement';
+      sendProofBtn.textContent = t('pay.sendProof');
     }
   });
   manualCard.appendChild(mForm);
@@ -279,7 +280,7 @@ export function renderPaymentView(options: {
   // Client's own submitted manual payment requests
   if (options.manualRequests.length > 0) {
     const reqList = el('div', 'pt-3 border-t border-white/[0.08] space-y-2');
-    reqList.appendChild(el('h3', 'text-xs font-bold uppercase tracking-wider text-[#94A3B8]', 'Mes demandes de validation manuelle'));
+    reqList.appendChild(el('h3', 'text-xs font-bold uppercase tracking-wider text-[#94A3B8]', t('pay.myRequests')));
     for (const r of options.manualRequests) {
       const badge = manualStatusBadge(r.status);
       const item = el('div', 'rounded-xl bg-[#06080D]/90 border border-white/[0.08] p-3.5 text-xs space-y-1.5');
@@ -291,20 +292,20 @@ export function renderPaymentView(options: {
       item.append(
         rTop,
         el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID : ${r.txId}`),
-        el('div', 'text-[10px] font-mono text-[#64748B]', `Envoyée le : ${r.createdAtUtc}`),
+        el('div', 'text-[10px] font-mono text-[#64748B]', t('pay.sentOn', { date: r.createdAtUtc })),
       );
       if (r.status === 'APPROVED' && r.subscriptionExpiresAtUtc) {
         item.appendChild(
-          el('div', 'text-[11px] text-[#6EE7B7]', `Abonnement activé du ${r.subscriptionStartAtUtc ?? '—'} au ${r.subscriptionExpiresAtUtc}`),
+          el('div', 'text-[11px] text-[#6EE7B7]', t('pay.activeFromTo', { start: r.subscriptionStartAtUtc ?? '—', end: r.subscriptionExpiresAtUtc })),
         );
       }
       if (r.status === 'REJECTED' && r.rejectionReason) {
         item.appendChild(
-          el('div', 'text-[11px] text-[#FCA5A5]', `Motif du refus : ${r.rejectionReason}`),
+          el('div', 'text-[11px] text-[#FCA5A5]', t('pay.rejectReason', { reason: r.rejectionReason })),
         );
       }
       if (r.explorerTxUrl) {
-        const ex = el('a', 'inline-block text-[11px] font-semibold text-[#F0D98A] hover:underline', 'Voir sur l’explorateur blockchain ↗');
+        const ex = el('a', 'inline-block text-[11px] font-semibold text-[#F0D98A] hover:underline', t('pay.viewExplorer'));
         ex.setAttribute('href', r.explorerTxUrl);
         ex.setAttribute('target', '_blank');
         ex.setAttribute('rel', 'noopener noreferrer');
@@ -324,8 +325,8 @@ export function renderPaymentView(options: {
     const invHead = el('div', 'flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]');
     const iLeft = el('div', 'space-y-1');
     iLeft.append(
-      el('h2', 'font-[Manrope] text-lg font-extrabold text-white', `2. Facture active — ${inv.chainName}`),
-      el('p', 'text-[11px] font-mono text-[#94A3B8]', `ID Facture : ${inv.id} · Expire : ${inv.expiresAtUtc}`),
+      el('h2', 'font-[Manrope] text-lg font-extrabold text-white', t('pay.step2Invoice', { chain: inv.chainName })),
+      el('p', 'text-[11px] font-mono text-[#94A3B8]', t('pay.invoiceMeta', { id: inv.id, date: inv.expiresAtUtc })),
     );
     invHead.append(
       iLeft,
@@ -345,19 +346,19 @@ export function renderPaymentView(options: {
       img.className = 'rounded';
       qrCol.appendChild(img);
     } else {
-      qrCol.appendChild(el('div', 'w-52 h-52 flex items-center justify-center text-xs text-slate-600 text-center p-4', 'QR code indisponible'));
+      qrCol.appendChild(el('div', 'w-52 h-52 flex items-center justify-center text-xs text-slate-600 text-center p-4', t('pay.qrUnavailable')));
     }
     qrCol.appendChild(el('span', 'text-[11px] font-mono font-bold text-[#0B0E14]', `${inv.expectedAmountUsdt.toFixed(2)} USDT · ${inv.network}`));
 
     const infoCol = el('div', 'space-y-4');
     const amtBox = el('div', 'rounded-xl bg-[#06080D] border border-[#D4AF37]/30 px-4 py-3 flex items-center justify-between');
     amtBox.append(
-      el('span', 'text-xs text-[#94A3B8]', 'Montant exact à envoyer'),
+      el('span', 'text-xs text-[#94A3B8]', t('pay.exactAmount')),
       el('span', 'font-[Manrope] text-xl font-extrabold text-[#F0D98A] tabular-nums', `${inv.expectedAmountUsdt.toFixed(2)} USDT`),
     );
 
     const addrWrap = el('div', 'space-y-1.5');
-    addrWrap.appendChild(el('label', 'text-xs font-medium text-[#CBD5E1]', `Adresse du portefeuille (${inv.chainName})`));
+    addrWrap.appendChild(el('label', 'text-xs font-medium text-[#CBD5E1]', t('pay.walletOf', { chain: inv.chainName })));
     const addrRow = el('div', 'flex flex-wrap sm:flex-nowrap gap-2');
     const addrInput = document.createElement('input');
     addrInput.type = 'text';
@@ -368,14 +369,14 @@ export function renderPaymentView(options: {
     const copyBtn = el(
       'button',
       'px-4 py-2.5 rounded-lg border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 cursor-pointer whitespace-nowrap',
-      "COPIER L'ADRESSE",
+      t('pay.copyAddress'),
     );
     copyBtn.type = 'button';
     copyBtn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(inv.destinationAddress);
-        copyBtn.textContent = 'ADRESSE COPIÉE ✓';
-        setTimeout(() => (copyBtn.textContent = "COPIER L'ADRESSE"), 2000);
+        copyBtn.textContent = t('pay.addressCopied');
+        setTimeout(() => (copyBtn.textContent = t('pay.copyAddress')), 2000);
       } catch {
         addrInput.select();
       }
@@ -383,7 +384,7 @@ export function renderPaymentView(options: {
     addrRow.append(addrInput, copyBtn);
     addrWrap.appendChild(addrRow);
     addrWrap.appendChild(
-      el('p', 'text-[10px] font-mono text-[#64748B] break-all', `Contrat officiel USDT : ${inv.tokenContract}`),
+      el('p', 'text-[10px] font-mono text-[#64748B] break-all', t('pay.officialContract', { contract: inv.tokenContract })),
     );
 
     const instr = el('ul', 'text-xs text-[#CBD5E1] space-y-1 list-disc list-inside bg-[#06080D]/60 border border-white/[0.06] rounded-lg p-3');
@@ -398,18 +399,18 @@ export function renderPaymentView(options: {
 
     const txForm = document.createElement('form');
     txForm.className = 'space-y-2.5 pt-2';
-    txForm.appendChild(el('label', 'block text-xs font-semibold text-white', '3. Vérifier votre transaction blockchain (txHash)'));
+    txForm.appendChild(el('label', 'block text-xs font-semibold text-white', t('pay.step3Verify')));
     const txRow = el('div', 'flex flex-col sm:flex-row gap-2');
     const txInput = document.createElement('input');
     txInput.type = 'text';
     txInput.value = inv.submittedTxHash ?? '';
-    txInput.placeholder = inv.network === 'TRC20' ? 'Ex: 64 caractères hex TRON...' : 'Ex: 0x... (66 caractères)';
+    txInput.placeholder = inv.network === 'TRC20' ? t('pay.txIdPhTrc20') : t('pay.txIdPhEvm');
     txInput.className = 'flex-1 min-w-0 px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs font-mono text-white placeholder-[#64748B] focus:outline-none focus:border-[#D4AF37]';
 
     const verifyBtn = el(
       'button',
       'px-5 py-2.5 rounded-lg bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:bg-[#34D399] transition cursor-pointer whitespace-nowrap disabled:opacity-50',
-      'VÉRIFIER LA TRANSACTION',
+      t('pay.verifyBtn'),
     );
     verifyBtn.type = 'submit';
     txRow.append(txInput, verifyBtn);
@@ -422,28 +423,28 @@ export function renderPaymentView(options: {
     txForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!txInput.value.trim()) {
-        showFeedback('err', 'Veuillez coller l’identifiant unique de votre transaction (txHash).');
+        showFeedback('err', t('pay.txRequired'));
         return;
       }
       verifyBtn.disabled = true;
-      verifyBtn.textContent = 'Vérification blockchain…';
+      verifyBtn.textContent = t('pay.verifying');
       try {
         const res = await saasApi.verifyInvoicePayment(inv.id, txInput.value.trim());
         if (res.ok) {
-          showFeedback('ok', `${res.message} Redirection vers le tableau de bord Premium…`);
+          showFeedback('ok', res.message);
           setTimeout(() => options.onPaymentConfirmed(res.subscription), 1000);
         } else if (res.verificationStatus === 'PENDING_VERIFICATION') {
-          showFeedback('warn', `EN ATTENTE DE VÉRIFICATION — ${res.message}`);
+          showFeedback('warn', `${t('common.pending')} — ${res.message}`);
           options.onInvoiceCreated(res.invoice, res.subscription);
         } else {
           showFeedback('err', res.message);
           options.onInvoiceCreated(res.invoice, res.subscription);
         }
       } catch (err) {
-        showFeedback('err', err instanceof Error ? err.message : 'Erreur de vérification blockchain.');
+        showFeedback('err', err instanceof Error ? err.message : t('common.error'));
       } finally {
         verifyBtn.disabled = false;
-        verifyBtn.textContent = 'VÉRIFIER LA TRANSACTION';
+        verifyBtn.textContent = t('pay.verifyBtn');
       }
     });
 
@@ -456,24 +457,24 @@ export function renderPaymentView(options: {
   // Recent Invoices History
   if (options.invoices.length > 0) {
     const hist = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-5');
-    hist.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-3', 'Historique des factures'));
+    hist.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-3', t('pay.historyTitle')));
     const tblWrap = el('div', 'overflow-x-auto');
-    const tbl = el('table', 'w-full text-xs text-left');
+    const tbl = el('table', 'w-full text-xs text-start');
     const thead = el('thead', 'text-[#94A3B8] border-b border-white/[0.08]');
     const tr = el('tr', '');
-    for (const h of ['Date (UTC)', 'Réseau', 'Montant', 'Statut', 'Transaction']) {
-      tr.appendChild(el('th', 'py-2 pr-4 font-medium', h));
+    for (const h of [t('pay.colDate'), t('pay.colNetwork'), t('pay.colAmount'), t('pay.colStatus'), t('pay.colTx')]) {
+      tr.appendChild(el('th', 'py-2 pe-4 font-medium', h));
     }
     thead.appendChild(tr);
     const tbody = el('tbody', 'divide-y divide-white/[0.05]');
     for (const i of options.invoices) {
       const row = el('tr', '');
       row.append(
-        el('td', 'py-2.5 pr-4 font-mono text-[#CBD5E1] whitespace-nowrap', i.createdAtUtc),
-        el('td', 'py-2.5 pr-4 font-semibold text-white', i.network),
-        el('td', 'py-2.5 pr-4 font-mono text-[#F0D98A]', `${i.expectedAmountUsdt.toFixed(2)} USDT`),
-        el('td', 'py-2.5 pr-4', undefined),
-        el('td', 'py-2.5 pr-4 font-mono text-[#94A3B8]', i.submittedTxHash ? `${i.submittedTxHash.slice(0, 12)}…` : '—'),
+        el('td', 'py-2.5 pe-4 font-mono text-[#CBD5E1] whitespace-nowrap', i.createdAtUtc),
+        el('td', 'py-2.5 pe-4 font-semibold text-white', i.network),
+        el('td', 'py-2.5 pe-4 font-mono text-[#F0D98A]', `${i.expectedAmountUsdt.toFixed(2)} USDT`),
+        el('td', 'py-2.5 pe-4', undefined),
+        el('td', 'py-2.5 pe-4 font-mono text-[#94A3B8]', i.submittedTxHash ? `${i.submittedTxHash.slice(0, 12)}…` : '—'),
       );
       (row.children[3] as HTMLElement).appendChild(
         el('span', `px-2 py-0.5 rounded border text-[10px] font-semibold ${statusBadgeClass(i.status)}`, i.status),

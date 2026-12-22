@@ -1,4 +1,5 @@
 import { el } from './dom.ts';
+import { createLanguageSelector, t } from '../i18n/index.ts';
 import type { PublicOverviewDto } from '../services/saasApi.ts';
 
 export function renderLandingPage(options: {
@@ -15,19 +16,23 @@ export function renderLandingPage(options: {
   // ── Header (3 clean zones, single line) ────────────────────────────
   const header = el(
     'header',
-    'sticky top-0 z-30 h-16 bg-[#06080D]/90 backdrop-blur-md border-b border-white/[0.08] px-4 sm:px-8 flex items-center justify-between gap-3 sm:gap-4',
+    'sticky top-0 z-30 h-16 bg-[#06080D]/90 backdrop-blur-md border-b border-white/[0.08] px-3 sm:px-8 flex items-center justify-between gap-2 sm:gap-4',
   );
 
-  const brand = el('div', 'flex items-center gap-2.5 shrink-0');
+  const brand = el('div', 'flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0');
   const mark = el(
     'div',
-    'w-8 h-8 rounded-lg bg-gradient-to-br from-[#F4DF8F] via-[#D4AF37] to-[#8C6B14] flex items-center justify-center text-[#06080D] font-extrabold text-sm shadow-lg shadow-[#D4AF37]/25',
+    'w-8 h-8 rounded-lg bg-gradient-to-br from-[#F4DF8F] via-[#D4AF37] to-[#8C6B14] flex items-center justify-center text-[#06080D] font-extrabold text-sm shadow-lg shadow-[#D4AF37]/25 shrink-0',
     'N',
   );
-  const brandText = el('div', 'flex flex-col leading-none');
+  const brandText = el('div', 'flex flex-col leading-none min-w-0');
+  const brandTitle = el('span', 'font-[Manrope] font-extrabold tracking-[0.06em] sm:tracking-[0.08em] text-sm sm:text-base text-white whitespace-nowrap');
+  const titleFull = el('span', 'hidden sm:inline', 'NOVEXIA GOLD IA');
+  const titleShort = el('span', 'sm:hidden', 'NOVEXIA');
+  brandTitle.append(titleFull, titleShort);
   brandText.append(
-    el('span', 'font-[Manrope] font-extrabold tracking-[0.08em] text-sm sm:text-base text-white whitespace-nowrap', 'NOVEXIA GOLD IA'),
-    el('span', 'text-[10px] tracking-[0.18em] uppercase text-[#F0D98A]', 'XAUUSD PREMIUM'),
+    brandTitle,
+    el('span', 'text-[9px] sm:text-[10px] tracking-[0.14em] sm:tracking-[0.18em] uppercase text-[#F0D98A] whitespace-nowrap', 'XAUUSD'),
   );
   brand.append(mark, brandText);
 
@@ -46,56 +51,27 @@ export function renderLandingPage(options: {
     officialNavEl = el(
       'a',
       'inline-flex items-center gap-1.5 text-[#F0D98A] hover:text-white transition-colors whitespace-nowrap cursor-pointer font-semibold',
-      'Site Officiel ↗',
+      t('nav.officialSite'),
     );
     officialNavEl.setAttribute('href', dlData.officialSiteUrl);
     officialNavEl.setAttribute('target', '_blank');
     officialNavEl.setAttribute('rel', 'noopener noreferrer');
   } else {
-    officialNavEl = scrollLink('Télécharger', 'download');
+    officialNavEl = scrollLink(t('nav.download'), 'download');
   }
   nav.append(
-    scrollLink('Fonctionnalités', 'features'),
-    scrollLink('Intelligence IA', 'ai-engine'),
-    scrollLink('Tarif 9 USD', 'pricing'),
+    scrollLink(t('nav.features'), 'features'),
+    scrollLink(t('nav.ai'), 'ai-engine'),
+    scrollLink(t('nav.pricing'), 'pricing'),
     officialNavEl,
   );
 
-  const actions = el('div', 'flex items-center gap-2 shrink-0');
-  if (siteConfigured && dlData) {
-    const mobileSiteLink = el(
-      'a',
-      'md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#D4AF37]/40 text-[#F0D98A] hover:bg-[#D4AF37]/10 transition cursor-pointer shrink-0',
-    );
-    mobileSiteLink.setAttribute('href', dlData.officialSiteUrl);
-    mobileSiteLink.setAttribute('target', '_blank');
-    mobileSiteLink.setAttribute('rel', 'noopener noreferrer');
-    mobileSiteLink.setAttribute('aria-label', 'Site Officiel NOVEXIA GOLD IA');
-    mobileSiteLink.setAttribute('title', 'Site Officiel');
-    const globeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    globeSvg.setAttribute('viewBox', '0 0 24 24');
-    globeSvg.setAttribute('fill', 'none');
-    globeSvg.setAttribute('stroke', 'currentColor');
-    globeSvg.setAttribute('stroke-width', '1.8');
-    globeSvg.setAttribute('stroke-linecap', 'round');
-    globeSvg.setAttribute('stroke-linejoin', 'round');
-    globeSvg.setAttribute('class', 'w-4 h-4');
-    for (const d of [
-      'M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0-20Z',
-      'M2 12h20',
-      'M12 2a15.3 15.3 0 0 1 4 10a15.3 15.3 0 0 1-4 10a15.3 15.3 0 0 1-4-10a15.3 15.3 0 0 1 4-10Z',
-    ]) {
-      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      p.setAttribute('d', d);
-      globeSvg.appendChild(p);
-    }
-    mobileSiteLink.appendChild(globeSvg);
-    actions.appendChild(mobileSiteLink);
-  }
+  const actions = el('div', 'flex items-center gap-1.5 sm:gap-2 shrink-0');
+  actions.appendChild(createLanguageSelector({ compact: true }));
   const loginBtn = el(
     'button',
-    'px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border border-white/[0.16] text-white hover:border-[#D4AF37]/60 hover:text-[#F0D98A] transition whitespace-nowrap cursor-pointer',
-    'CONNEXION',
+    'px-2.5 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-semibold rounded-lg border border-white/[0.16] text-white hover:border-[#D4AF37]/60 hover:text-[#F0D98A] transition whitespace-nowrap cursor-pointer',
+    t('nav.login'),
   );
   loginBtn.type = 'button';
   loginBtn.addEventListener('click', options.onLogin);
@@ -103,7 +79,7 @@ export function renderLandingPage(options: {
   const signupBtn = el(
     'button',
     'hidden sm:inline-flex px-4 py-2 text-xs sm:text-sm font-bold rounded-lg bg-[#D4AF37] text-[#06080D] hover:bg-[#E5C65C] transition whitespace-nowrap cursor-pointer shadow-lg shadow-[#D4AF37]/20',
-    'CRÉER UN COMPTE',
+    t('nav.register'),
   );
   signupBtn.type = 'button';
   signupBtn.addEventListener('click', options.onRegister);
@@ -111,6 +87,18 @@ export function renderLandingPage(options: {
   actions.append(loginBtn, signupBtn);
   header.append(brand, nav, actions);
   root.appendChild(header);
+
+  if (siteConfigured && dlData) {
+    const mobileSiteBar = el(
+      'a',
+      'md:hidden flex items-center justify-center gap-2 px-3 py-1.5 bg-[#0D1119]/95 border-b border-[#D4AF37]/25 text-[11px] font-semibold text-[#F0D98A] hover:text-white transition',
+    );
+    mobileSiteBar.setAttribute('href', dlData.officialSiteUrl);
+    mobileSiteBar.setAttribute('target', '_blank');
+    mobileSiteBar.setAttribute('rel', 'noopener noreferrer');
+    mobileSiteBar.textContent = `${t('nav.officialSite')}`;
+    root.appendChild(mobileSiteBar);
+  }
 
   // ── Hero Section with Animated AI Presentation ─────────────────────
   const hero = el(
@@ -125,22 +113,22 @@ export function renderLandingPage(options: {
 
   const heroGrid = el('div', 'relative grid grid-cols-1 lg:grid-cols-12 gap-12 items-center');
 
-  const left = el('div', 'lg:col-span-7 space-y-6 text-center lg:text-left');
+  const left = el('div', 'lg:col-span-7 space-y-6 text-center lg:text-start');
   left.append(
     el(
       'div',
       'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/10 text-[#F0D98A] text-[10px] sm:text-[11px] font-semibold tracking-[0.1em] sm:tracking-[0.14em] uppercase whitespace-nowrap',
-      '● Intelligence Quantitative XAUUSD',
+      t('hero.badge'),
     ),
     el(
       'h1',
       'font-[Manrope] text-3xl sm:text-5xl xl:text-[56px] font-extrabold tracking-tight leading-[1.08] text-white',
-      'Analysez l’or XAUUSD avec une précision institutionnelle.',
+      t('hero.title'),
     ),
     el(
       'p',
       'text-base sm:text-lg text-[#CBD5E1] max-w-2xl mx-auto lg:mx-0 leading-relaxed',
-      'NOVEXIA GOLD IA combine analyse multi-timeframes (D1 à M1), structure de marché, générateur de signaux BUY / SELL / PATIENTER et calcul exact Entry, Stop Loss et Take Profit 1–3.',
+      t('hero.subtitle'),
     ),
   );
 
@@ -148,7 +136,7 @@ export function renderLandingPage(options: {
   const subCta = el(
     'button',
     'px-7 py-3.5 text-sm font-extrabold tracking-wide rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] hover:brightness-110 active:scale-[0.98] transition cursor-pointer shadow-xl shadow-[#D4AF37]/25',
-    "S'ABONNER — 9 USD / MOIS",
+    t('hero.ctaSubscribe'),
   );
   subCta.type = 'button';
   subCta.addEventListener('click', options.onSubscribe);
@@ -156,7 +144,7 @@ export function renderLandingPage(options: {
   const regCta = el(
     'button',
     'px-6 py-3.5 text-sm font-semibold rounded-xl border border-white/[0.18] text-white hover:border-[#D4AF37]/60 hover:text-[#F0D98A] transition cursor-pointer',
-    'CRÉER UN COMPTE',
+    t('hero.ctaRegister'),
   );
   regCta.type = 'button';
   regCta.addEventListener('click', options.onRegister);
@@ -164,7 +152,7 @@ export function renderLandingPage(options: {
   const loginCta = el(
     'button',
     'px-5 py-3.5 text-sm font-medium text-[#94A3B8] hover:text-white transition cursor-pointer',
-    'Déjà membre ? Connexion →',
+    t('hero.ctaLogin'),
   );
   loginCta.type = 'button';
   loginCta.addEventListener('click', options.onLogin);
@@ -174,9 +162,9 @@ export function renderLandingPage(options: {
 
   const trustRow = el('div', 'flex flex-wrap items-center justify-center lg:justify-start gap-x-6 gap-y-2 pt-3 text-xs text-[#94A3B8]');
   trustRow.append(
-    el('span', '', '✓ USDT TRC20 · BEP20 · ERC20'),
-    el('span', '', '✓ Validation blockchain serveur'),
-    el('span', '', '✓ Analyse seule — zéro connexion courtier'),
+    el('span', '', t('hero.trust1')),
+    el('span', '', t('hero.trust2')),
+    el('span', '', t('hero.trust3')),
   );
   left.appendChild(trustRow);
 
@@ -200,7 +188,7 @@ export function renderLandingPage(options: {
   core.append(
     el('span', 'text-[10px] font-mono tracking-widest uppercase text-[#F0D98A]', 'AI ENGINE'),
     el('span', 'font-[Manrope] text-lg font-extrabold text-white mt-0.5', 'XAUUSD'),
-    el('span', 'text-[10px] text-[#94A3B8] mt-0.5', '15 vérifications'),
+    el('span', 'text-[10px] text-[#94A3B8] mt-0.5', t('hero.engineChecks')),
   );
   radarStage.appendChild(core);
   orbWrap.appendChild(radarStage);
@@ -208,18 +196,18 @@ export function renderLandingPage(options: {
   const sampleList = el('div', 'space-y-2.5 text-xs font-mono');
   const row = (lbl: string, val: string, valCls: string) => {
     const r = el('div', 'flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#06080D]/80 border border-white/[0.06]');
-    r.append(el('span', 'text-[#94A3B8] shrink-0', lbl), el('span', `font-semibold text-right whitespace-nowrap text-[11px] ${valCls}`, val));
+    r.append(el('span', 'text-[#94A3B8] shrink-0', lbl), el('span', `font-semibold text-end whitespace-nowrap text-[11px] ${valCls}`, val));
     return r;
   };
   sampleList.append(
-    row('Verdicts', 'BUY · SELL · PATIENTER', 'text-[#F0D98A]'),
-    row('Niveaux', 'Entry · SL · TP1 · TP2 · TP3', 'text-white'),
-    row('Timeframes', 'M1 · M5 · M15 · H1 · H4 · D1', 'text-[#CBD5E1]'),
-    row('Accès membre', '9 USD / 30 jours', 'text-[#34D399]'),
+    row(t('hero.sampleVerdicts'), 'BUY · SELL · WAIT', 'text-[#F0D98A]'),
+    row(t('hero.sampleLevels'), 'Entry · SL · TP1 · TP2 · TP3', 'text-white'),
+    row(t('hero.sampleTf'), 'M1 · M5 · M15 · H1 · H4 · D1', 'text-[#CBD5E1]'),
+    row(t('hero.sampleAccess'), t('hero.sampleAccessVal'), 'text-[#34D399]'),
   );
   orbWrap.appendChild(sampleList);
   orbWrap.appendChild(
-    el('p', 'text-[10px] text-center text-[#64748B] mt-3', 'Aperçu fonctionnel. Les prix et signaux réels sont réservés aux membres actifs.'),
+    el('p', 'text-[10px] text-center text-[#64748B] mt-3', t('hero.sampleDisclaimer')),
   );
 
   right.appendChild(orbWrap);
@@ -241,21 +229,9 @@ export function renderLandingPage(options: {
 
   const dlHead = el('div', 'relative text-center mb-10 space-y-2');
   dlHead.append(
-    el(
-      'p',
-      'text-[11px] font-semibold tracking-[0.18em] uppercase text-[#F0D98A]',
-      'Accès Officiel Multi-Supports',
-    ),
-    el(
-      'h2',
-      'font-[Manrope] text-2xl sm:text-4xl font-extrabold tracking-tight text-white text-balance',
-      'TÉLÉCHARGEZ NOVEXIA GOLD IA',
-    ),
-    el(
-      'p',
-      'text-sm text-[#94A3B8] max-w-2xl mx-auto',
-      'Installez l’application officielle Android ou accédez directement au site officiel depuis votre navigateur.',
-    ),
+    el('p', 'text-[11px] font-semibold tracking-[0.18em] uppercase text-[#F0D98A]', t('dl.eyebrow')),
+    el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-extrabold tracking-tight text-white text-balance', t('dl.title')),
+    el('p', 'text-sm text-[#94A3B8] max-w-2xl mx-auto', t('dl.subtitle')),
   );
   dlSec.appendChild(dlHead);
 
@@ -299,7 +275,7 @@ export function renderLandingPage(options: {
   );
   const apkTitles = el('div', '');
   apkTitles.append(
-    el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', 'Application Android'),
+    el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', t('dl.apkEyebrow')),
     el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', 'NOVEXIA GOLD IA APK'),
   );
   apkTitleWrap.appendChild(apkTitles);
@@ -314,19 +290,15 @@ export function renderLandingPage(options: {
           ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
           : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
       }`,
-      apkAvailable ? 'OFFICIEL · DISPONIBLE' : 'EN ATTENTE',
+      apkAvailable ? t('dl.apkAvailable') : t('common.pending'),
     ),
   );
   apkTop.append(
     apkHeadRow,
-    el(
-      'p',
-      'text-sm text-[#CBD5E1] leading-relaxed',
-      'Téléchargez notre application officielle Android et profitez de NOVEXIA GOLD IA depuis votre téléphone.',
-    ),
+    el('p', 'text-sm text-[#CBD5E1] leading-relaxed', t('dl.apkDesc')),
   );
 
-  // Metadata grid (Version, Taille, Date, Nom officiel)
+  // Metadata grid
   const metaGrid = el('div', 'grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs');
   const metaBox = (label: string, val: string) => {
     const b = el('div', 'min-w-0 rounded-xl bg-[#06080D]/90 border border-white/[0.08] px-3 py-2.5');
@@ -337,31 +309,29 @@ export function renderLandingPage(options: {
     return b;
   };
   metaGrid.append(
-    metaBox('Version', dlData?.apkVersion || '—'),
-    metaBox('Taille', dlData?.apkSizeLabel || '—'),
-    metaBox('Mise à jour', dlData?.apkUpdatedAt || '—'),
+    metaBox(t('dl.version'), dlData?.apkVersion || '—'),
+    metaBox(t('dl.size'), dlData?.apkSizeLabel || '—'),
+    metaBox(t('dl.updated'), dlData?.apkUpdatedAt || '—'),
   );
   apkTop.appendChild(metaGrid);
 
   if (dlData?.apkOfficialFileName || dlData?.apkSha256) {
     const secInfo = el('div', 'rounded-xl bg-[#06080D]/70 border border-white/[0.06] px-3.5 py-2.5 space-y-1 text-[11px] font-mono');
     if (dlData.apkOfficialFileName) {
-      secInfo.appendChild(
-        el('div', 'text-[#CBD5E1] break-all', `Fichier : ${dlData.apkOfficialFileName}`),
-      );
+      secInfo.appendChild(el('div', 'text-[#CBD5E1] break-all', `${t('dl.file')}: ${dlData.apkOfficialFileName}`));
     }
     if (dlData.apkSha256) {
       const shaRow = el('div', 'flex items-center justify-between gap-2 text-[10px] text-[#94A3B8]');
-      shaRow.appendChild(el('span', 'truncate', `SHA-256 : ${dlData.apkSha256}`));
-      const cpSha = el('button', 'text-[#F0D98A] font-semibold hover:underline cursor-pointer shrink-0', 'Copier');
+      shaRow.appendChild(el('span', 'truncate', `SHA-256: ${dlData.apkSha256}`));
+      const cpSha = el('button', 'text-[#F0D98A] font-semibold hover:underline cursor-pointer shrink-0', t('common.copy'));
       cpSha.type = 'button';
       cpSha.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText(dlData.apkSha256);
-          cpSha.textContent = 'Copié ✓';
-          setTimeout(() => (cpSha.textContent = 'Copier'), 1800);
+          cpSha.textContent = t('common.copied');
+          setTimeout(() => (cpSha.textContent = t('common.copy')), 1800);
         } catch {
-          cpSha.textContent = 'Erreur';
+          cpSha.textContent = t('common.error');
         }
       });
       shaRow.appendChild(cpSha);
@@ -372,7 +342,7 @@ export function renderLandingPage(options: {
 
   if (dlData?.apkChangelog) {
     apkTop.appendChild(
-      el('p', 'text-xs text-[#94A3B8] border-l-2 border-[#D4AF37]/50 pl-3', `Notes : ${dlData.apkChangelog}`),
+      el('p', 'text-xs text-[#94A3B8] border-s-2 border-[#D4AF37]/50 ps-3', `${t('dl.notes')}: ${dlData.apkChangelog}`),
     );
   }
 
@@ -381,7 +351,7 @@ export function renderLandingPage(options: {
     const dlLink = el(
       'a',
       'w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] text-xs sm:text-sm font-extrabold tracking-wide hover:brightness-110 active:scale-[0.98] transition shadow-xl shadow-[#D4AF37]/20',
-      "TÉLÉCHARGER L'APPLICATION APK",
+      t('dl.apkBtn'),
     );
     dlLink.setAttribute('href', dlData.apkDownloadUrl);
     dlLink.setAttribute('download', dlData.apkOfficialFileName || 'novexia-gold-ia-official.apk');
@@ -391,7 +361,7 @@ export function renderLandingPage(options: {
     const disabledBtn = el(
       'button',
       'w-full inline-flex items-center justify-center px-6 py-3.5 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#94A3B8] text-xs sm:text-sm font-bold cursor-not-allowed',
-      "TÉLÉCHARGER L'APPLICATION APK",
+      t('dl.apkBtn'),
     );
     disabledBtn.type = 'button';
     disabledBtn.disabled = true;
@@ -401,15 +371,11 @@ export function renderLandingPage(options: {
     el(
       'p',
       `text-[11px] text-center ${apkAvailable ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'}`,
-      dlData?.apkStatusMessage || 'APK officiel en attente de publication par l’administrateur.',
+      dlData?.apkStatusMessage || t('dl.apkPending'),
     ),
   );
   apkFoot.appendChild(
-    el(
-      'p',
-      'text-[10px] text-center text-[#64748B]',
-      'Téléchargement public gratuit · L’accès aux signaux Premium nécessite un abonnement actif (9 USD / 30 jours).',
-    ),
+    el('p', 'text-[10px] text-center text-[#64748B]', t('dl.apkNote')),
   );
   apkCard.append(apkTop, apkFoot);
 
@@ -428,8 +394,8 @@ export function renderLandingPage(options: {
   );
   const siteTitles = el('div', '');
   siteTitles.append(
-    el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', 'Plateforme Web'),
-    el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', 'SITE OFFICIEL NOVEXIA GOLD IA'),
+    el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', t('dl.siteEyebrow')),
+    el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', t('dl.siteTitle')),
   );
   siteTitleWrap.appendChild(siteTitles);
 
@@ -442,33 +408,29 @@ export function renderLandingPage(options: {
           ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
           : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
       }`,
-      siteConfigured ? 'HTTPS · OFFICIEL' : 'EN ATTENTE',
+      siteConfigured ? t('dl.siteBadgeOk') : t('common.pending'),
     ),
   );
   siteTop.append(
     siteHeadRow,
-    el(
-      'p',
-      'text-sm text-[#CBD5E1] leading-relaxed',
-      'Accédez à notre plateforme officielle depuis votre navigateur.',
-    ),
+    el('p', 'text-sm text-[#CBD5E1] leading-relaxed', t('dl.siteDesc')),
   );
 
   // Official URL + Copy Button
   const urlBox = el('div', 'space-y-1.5');
-  urlBox.appendChild(el('label', 'text-[11px] font-medium text-[#94A3B8]', 'Adresse officielle'));
+  urlBox.appendChild(el('label', 'text-[11px] font-medium text-[#94A3B8]', t('dl.siteAddrLabel')));
   const urlRow = el('div', 'flex flex-col sm:flex-row gap-2');
   const urlInput = document.createElement('input');
   urlInput.type = 'text';
   urlInput.readOnly = true;
-  urlInput.value = siteConfigured && dlData ? dlData.officialSiteUrl : 'Non configurée par l’administrateur';
+  urlInput.value = siteConfigured && dlData ? dlData.officialSiteUrl : t('dl.siteUnconfigured');
   urlInput.className =
     'flex-1 min-w-0 px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.12] text-xs font-mono text-white';
 
   const copySiteBtn = el(
     'button',
     'px-4 py-2.5 rounded-lg border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 transition cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed',
-    'COPIER LE LIEN',
+    t('dl.copyLink'),
   );
   copySiteBtn.type = 'button';
   copySiteBtn.disabled = !siteConfigured;
@@ -476,8 +438,8 @@ export function renderLandingPage(options: {
     if (!siteConfigured || !dlData) return;
     try {
       await navigator.clipboard.writeText(dlData.officialSiteUrl);
-      copySiteBtn.textContent = 'LIEN COPIÉ ✓';
-      setTimeout(() => (copySiteBtn.textContent = 'COPIER LE LIEN'), 2000);
+      copySiteBtn.textContent = t('dl.linkCopied');
+      setTimeout(() => (copySiteBtn.textContent = t('dl.copyLink')), 2000);
     } catch {
       urlInput.select();
     }
@@ -488,8 +450,8 @@ export function renderLandingPage(options: {
 
   const siteTips = el('div', 'grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-[#CBD5E1]');
   siteTips.append(
-    el('div', 'rounded-lg bg-[#06080D]/70 border border-white/[0.06] px-3 py-2', '✓ Compatible Android, iPhone & PC'),
-    el('div', 'rounded-lg bg-[#06080D]/70 border border-white/[0.06] px-3 py-2', '✓ Connexion HTTPS sécurisée'),
+    el('div', 'rounded-lg bg-[#06080D]/70 border border-white/[0.06] px-3 py-2', t('dl.tipDevices')),
+    el('div', 'rounded-lg bg-[#06080D]/70 border border-white/[0.06] px-3 py-2', t('dl.tipHttps')),
   );
   siteTop.appendChild(siteTips);
 
@@ -498,7 +460,7 @@ export function renderLandingPage(options: {
     const visitLink = el(
       'a',
       'w-full inline-flex items-center justify-center px-6 py-3.5 rounded-xl border border-[#D4AF37]/60 bg-[#D4AF37]/12 text-[#F0D98A] text-xs sm:text-sm font-extrabold tracking-wide hover:bg-[#D4AF37] hover:text-[#06080D] active:scale-[0.98] transition',
-      'VISITER LE SITE OFFICIEL',
+      t('dl.visitSite'),
     );
     visitLink.setAttribute('href', dlData.officialSiteUrl);
     visitLink.setAttribute('target', '_blank');
@@ -508,7 +470,7 @@ export function renderLandingPage(options: {
     const disabledVisit = el(
       'button',
       'w-full inline-flex items-center justify-center px-6 py-3.5 rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#94A3B8] text-xs sm:text-sm font-bold cursor-not-allowed',
-      'VISITER LE SITE OFFICIEL',
+      t('dl.visitSite'),
     );
     disabledVisit.type = 'button';
     disabledVisit.disabled = true;
@@ -518,9 +480,7 @@ export function renderLandingPage(options: {
     el(
       'p',
       `text-[11px] text-center ${siteConfigured ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'}`,
-      siteConfigured
-        ? 'Adresse officielle validée en HTTPS. Ouvre dans un nouvel onglet.'
-        : 'Configurez l’URL officielle depuis le panneau Administrateur.',
+      siteConfigured ? t('dl.siteNoteOk') : t('dl.siteNotePending'),
     ),
   );
   siteCard.append(siteTop, siteFoot);
@@ -532,41 +492,21 @@ export function renderLandingPage(options: {
   // ── Features Grid ──────────────────────────────────────────────────
   const features = el('section', 'px-4 sm:px-8 py-16 max-w-7xl w-full mx-auto border-t border-white/[0.06]');
   features.id = 'features';
-  features.append(
-    el('div', 'text-center mb-12', undefined),
-  );
+  features.append(el('div', 'text-center mb-12', undefined));
   const fHead = features.lastChild as HTMLElement;
   fHead.append(
-    el('p', 'text-xs font-semibold tracking-[0.18em] uppercase text-[#F0D98A] mb-2', 'Architecture Premium'),
-    el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-bold text-white', 'Tout ce qu’il faut pour analyser l’or avec discipline'),
+    el('p', 'text-xs font-semibold tracking-[0.18em] uppercase text-[#F0D98A] mb-2', t('feat.eyebrow')),
+    el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-bold text-white', t('feat.title')),
   );
 
   const fGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5');
   const cards = [
-    {
-      title: 'Analyse Intelligente XAUUSD',
-      desc: 'Validation multi-timeframes descendante D1 → H4 → H1 → M15 → M5 avec indicateurs réels (EMA, SMA, RSI, MACD, Bollinger, Ichimoku, ADX, Stochastic, ATR).',
-    },
-    {
-      title: 'Générateur BUY / SELL / PATIENTER',
-      desc: 'Un pipeline déterministe en 15 étapes réelles. Aucun signal forcé : en cas de conflit ou de blackout macro, le moteur affiche PATIENTER et le niveau exact à surveiller.',
-    },
-    {
-      title: 'Calculateur Entry / SL / TP1–TP3',
-      desc: 'Chaque scénario directionnel inclut zone d’entrée, Stop Loss structuré, trois Take Profits monotones, ratio Risque/Rendement et condition d’invalidation.',
-    },
-    {
-      title: 'Graphique XAUUSD Temps Réel',
-      desc: 'Moteur TradingView Lightweight Charts avec chandeliers, OHLC, ligne, aire, réglages persistés, S/R, Order Blocks, FVG et niveaux de signaux synchronisés.',
-    },
-    {
-      title: 'Paiement USDT 3 Réseaux',
-      desc: 'Abonnement direct en USDT sur TRON (TRC20), BNB Smart Chain (BEP20) ou Ethereum (ERC20) avec QR code unique et vérification blockchain serveur.',
-    },
-    {
-      title: 'Sécurité & Contrôle d’Accès',
-      desc: 'Mots de passe hachés (scrypt), sessions protégées, journal d’audit administrateur et vérification stricte de l’abonnement côté serveur sur chaque route.',
-    },
+    { title: t('feat.1.title'), desc: t('feat.1.desc') },
+    { title: t('feat.2.title'), desc: t('feat.2.desc') },
+    { title: t('feat.3.title'), desc: t('feat.3.desc') },
+    { title: t('feat.4.title'), desc: t('feat.4.desc') },
+    { title: t('feat.5.title'), desc: t('feat.5.desc') },
+    { title: t('feat.6.title'), desc: t('feat.6.desc') },
   ];
   for (const c of cards) {
     const card = el('article', 'rounded-2xl bg-[#0D1119] border border-white/[0.08] p-6 hover:border-[#D4AF37]/40 transition-colors');
@@ -589,12 +529,12 @@ export function renderLandingPage(options: {
   );
   const aiCopy = el('div', 'lg:col-span-2 space-y-3');
   aiCopy.append(
-    el('p', 'text-xs font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', 'Pipeline Déterministe + Explication IA'),
-    el('h2', 'font-[Manrope] text-2xl sm:text-3xl font-bold text-white', 'Zéro prix fictif. Zéro exécution automatique.'),
-    el('p', 'text-sm sm:text-base text-[#CBD5E1] leading-relaxed', 'NOVEXIA GOLD IA est une plateforme d’analyse et d’aide à la décision. Vous conservez le contrôle total de vos ordres sur votre propre courtier.'),
+    el('p', 'text-xs font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', t('ai.eyebrow')),
+    el('h2', 'font-[Manrope] text-2xl sm:text-3xl font-bold text-white', t('ai.title')),
+    el('p', 'text-sm sm:text-base text-[#CBD5E1] leading-relaxed', t('ai.desc')),
   );
   const stepsList = el('div', 'space-y-2 text-xs text-[#E2E8F0]');
-  for (const s of ['1. Vérification du flux XAUUSD & clôtures', '2. Structure institutionnelle & S/R', '3. Filtre actualités macroéconomiques', '4. Contrôle Risque/Rendement & invalidation']) {
+  for (const s of [t('ai.step1'), t('ai.step2'), t('ai.step3'), t('ai.step4')]) {
     stepsList.appendChild(el('div', 'px-3.5 py-2.5 rounded-lg bg-[#06080D]/80 border border-white/[0.08]', s));
   }
   aiBox.append(aiCopy, stepsList);
@@ -609,27 +549,25 @@ export function renderLandingPage(options: {
     'rounded-3xl border border-[#D4AF37]/45 bg-gradient-to-b from-[#13161F] to-[#090B11] p-8 sm:p-10 text-center shadow-2xl shadow-[#D4AF37]/10',
   );
   priceCard.append(
-    el('p', 'text-xs font-semibold tracking-[0.2em] uppercase text-[#F0D98A] mb-3', 'Abonnement Unique Premium'),
-    el('h2', 'font-[Manrope] text-2xl sm:text-3xl font-extrabold text-white', 'NOVEXIA GOLD IA — Accès Complet'),
+    el('p', 'text-xs font-semibold tracking-[0.2em] uppercase text-[#F0D98A] mb-3', t('price.eyebrow')),
+    el('h2', 'font-[Manrope] text-2xl sm:text-3xl font-extrabold text-white', t('price.title')),
   );
   const priceLine = el('div', 'flex items-baseline justify-center gap-2 mt-5 mb-2');
   priceLine.append(
     el('span', 'font-[Manrope] text-5xl sm:text-6xl font-extrabold text-white tabular-nums', '$9'),
-    el('span', 'text-base font-medium text-[#F0D98A]', 'USD / 30 jours'),
+    el('span', 'text-base font-medium text-[#F0D98A]', t('price.unit')),
   );
   priceCard.appendChild(priceLine);
-  priceCard.appendChild(
-    el('p', 'text-xs text-[#94A3B8] mb-7', 'Paiement manuel en USDT (aucun prélèvement automatique). Renouvelable à tout moment.'),
-  );
+  priceCard.appendChild(el('p', 'text-xs text-[#94A3B8] mb-7', t('price.note')));
 
-  const feats = el('div', 'grid grid-cols-1 sm:grid-cols-2 gap-3 text-left max-w-xl mx-auto mb-8 text-sm text-[#E2E8F0]');
+  const feats = el('div', 'grid grid-cols-1 sm:grid-cols-2 gap-3 text-start max-w-xl mx-auto mb-8 text-sm text-[#E2E8F0]');
   for (const f of [
-    'Tableau de bord XAUUSD temps réel',
-    'Générateur BUY / SELL / PATIENTER',
-    'Entry, Stop Loss et TP1 / TP2 / TP3',
-    'Graphique TradingView personnalisable',
-    'Historique des signaux & backtesting',
-    'Calendrier macro & alertes d’expiration',
+    t('price.f1'),
+    t('price.f2'),
+    t('price.f3'),
+    t('price.f4'),
+    t('price.f5'),
+    t('price.f6'),
   ]) {
     feats.appendChild(el('div', 'flex items-center gap-2', `✓ ${f}`));
   }
@@ -655,7 +593,7 @@ export function renderLandingPage(options: {
   const subNow = el(
     'button',
     'px-9 py-4 text-sm font-extrabold tracking-wide rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] hover:brightness-110 transition cursor-pointer shadow-xl shadow-[#D4AF37]/25',
-    "S'ABONNER MAINTENANT",
+    t('price.cta'),
   );
   subNow.type = 'button';
   subNow.addEventListener('click', options.onSubscribe);
@@ -668,10 +606,8 @@ export function renderLandingPage(options: {
     'footer',
     'mt-auto border-t border-white/[0.08] px-4 sm:px-8 py-6 text-xs text-[#64748B] flex flex-wrap items-center justify-between gap-3 max-w-7xl w-full mx-auto',
   );
-  footer.append(
-    el('span', '', '© NOVEXIA GOLD IA — Outil d’analyse XAUUSD uniquement. Aucun conseil financier ni exécution d’ordre.'),
-  );
-  const admLink = el('button', 'text-[#64748B] hover:text-[#F0D98A] transition cursor-pointer', 'Administration');
+  footer.append(el('span', '', t('footer.copy')));
+  const admLink = el('button', 'text-[#64748B] hover:text-[#F0D98A] transition cursor-pointer', t('common.admin'));
   admLink.type = 'button';
   admLink.addEventListener('click', options.onOpenAdmin);
   footer.appendChild(admLink);
