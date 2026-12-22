@@ -12,6 +12,7 @@ import {
   type AdminAuditLogDto,
   type AppDistributionSettingsDto,
   type InvoiceStatus,
+  type ManualPaymentRequestDto,
   type NotificationDto,
   type PaymentInvoiceDto,
   type PaymentTransactionDto,
@@ -25,6 +26,7 @@ import {
   type UsdtNetwork,
   type UserRole,
   type WalletSettingDto,
+  buildExplorerTxUrl,
 } from '../../src/saas/types.ts';
 import { computeSha256Hex, formatFileSize, sanitizeApkFilename } from './appRelease.ts';
 import { formatDualTimestamp } from '../../src/xauusd/timeframes.ts';
@@ -127,6 +129,7 @@ interface StoredNotification {
   message: string;
   read: boolean;
   createdAtUtc: string;
+  relatedRequestId?: string | null;
 }
 
 interface SaasDatabase {
@@ -145,6 +148,7 @@ interface SaasDatabase {
   notifications: StoredNotification[];
   bootstrapAdminHash: string | null;
   appSettings: AppDistributionSettingsDto;
+  manualPaymentRequests: ManualPaymentRequestDto[];
 }
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -216,6 +220,7 @@ function emptyDb(): SaasDatabase {
     notifications: [],
     bootstrapAdminHash: null,
     appSettings: defaultAppSettings(),
+    manualPaymentRequests: [],
   };
 }
 
@@ -260,6 +265,9 @@ export class SaasStore {
           parsed.appSettings && typeof parsed.appSettings === 'object'
             ? { ...defaultAppSettings(), ...parsed.appSettings }
             : defaultAppSettings(),
+        manualPaymentRequests: Array.isArray(parsed.manualPaymentRequests)
+          ? parsed.manualPaymentRequests
+          : [],
       };
     } catch {
       return emptyDb();
@@ -453,6 +461,7 @@ export class SaasStore {
     title: string,
     message: string,
     nowMs = Date.now(),
+    relatedRequestId: string | null = null,
   ): NotificationDto {
     const item: StoredNotification = {
       id: `notif_${crypto.randomUUID()}`,
@@ -462,6 +471,7 @@ export class SaasStore {
       message,
       read: false,
       createdAtUtc: nowUtc(nowMs),
+      relatedRequestId,
     };
     this.db.notifications.unshift(item);
     if (this.db.notifications.length > 1000) {
@@ -474,10 +484,11 @@ export class SaasStore {
       message: item.message,
       read: item.read,
       createdAtUtc: item.createdAtUtc,
+      relatedRequestId: item.relatedRequestId ?? null,
     };
   }
 
-  listNotifications(userId: string, limit = 30): NotificationDto[] {
+  listNotifications(userId: string, limit = 50): NotificationDto[] {
     return this.db.notifications
       .filter((n) => n.userId === userId)
       .slice(0, limit)
@@ -488,6 +499,7 @@ export class SaasStore {
         message: n.message,
         read: n.read,
         createdAtUtc: n.createdAtUtc,
+        relatedRequestId: n.relatedRequestId ?? null,
       }));
   }
 
@@ -1357,9 +1369,11 @@ export class SaasStore {
       if (s.isPremiumActive) activePremium += 1;
       else if (s.status === 'EXPIRED') expiredSubscriptions += 1;
     }
-    const pendingPayments = this.db.paymentInvoices.filter(
+    const pendingInvoices = this.db.paymentInvoices.filter(
       (i) => i.status === 'PENDING' || i.status === 'VERIFYING' || i.status === 'PAYMENT_REVIEW',
     ).length;
+    const pendingManual = this.getPendingManualRequestCount();
+    const pendingPayments = pendingInvoices + pendingManual;
     const confirmedInvoices = this.db.paymentInvoices.filter((i) => i.status === 'CONFIRMED');
     const totalRevenueUsdt = Math.round(confirmedInvoices.reduce((acc, i) => acc + i.expectedAmountUsdt, 0) * 100) / 100;
     const revenueHistory = confirmedInvoices.slice(0, 50).map((i) => ({
@@ -1713,6 +1727,301 @@ export class SaasStore {
     this.logAdminAction(admin, 'APK_REMOVED', 'app_settings', 'global', before, '{"apkSource":"none"}');
     this.persist();
     return { ...s };
+  }
+
+  // ── Manual Payment Proof Requests & Real-Time Admin Notifications ─
+  getPendingManualRequestCount(): number {
+    return this.db.manualPaymentRequests.filter((r) => r.status === 'PENDING_VALIDATION').length;
+  }
+
+  getManualPaymentRequestById(id: string): ManualPaymentRequestDto | undefined {
+    const found = this.db.manualPaymentRequests.find((r) => r.id === id);
+    return found ? { ...found } : undefined;
+  }
+
+  listUserManualRequests(userId: string): ManualPaymentRequestDto[] {
+    return this.db.manualPaymentRequests
+      .filter((r) => r.userId === userId)
+      .slice(0, 50)
+      .map((r) => ({ ...r }));
+  }
+
+  adminListManualRequests(): { requests: ManualPaymentRequestDto[]; pendingCount: number } {
+    const requests = this.db.manualPaymentRequests
+      .slice(0, 200)
+      .map((r) => ({ ...r }));
+    const pendingCount = this.getPendingManualRequestCount();
+    return { requests, pendingCount };
+  }
+
+  createManualPaymentRequest(input: {
+    userId: string;
+    network: UsdtNetwork;
+    txId: string;
+    nowMs?: number;
+  }):
+    | { request: ManualPaymentRequestDto; subscription: SubscriptionDto }
+    | { error: 'NETWORK_UNAVAILABLE' | 'USER_NOT_FOUND' | 'TX_ALREADY_USED' | 'DUPLICATE_PENDING' } {
+    const nowMs = input.nowMs ?? Date.now();
+    const user = this.findUserById(input.userId);
+    if (!user) return { error: 'USER_NOT_FOUND' };
+
+    const wallet = this.getWallet(input.network);
+    if (!wallet.enabled || !wallet.configured || !wallet.address) {
+      return { error: 'NETWORK_UNAVAILABLE' };
+    }
+
+    const txLower = input.txId.trim().toLowerCase();
+    // Anti-double-spend across confirmed blockchain transactions AND approved manual requests
+    if (
+      this.isTxAlreadyUsed(input.network, txLower) ||
+      this.db.manualPaymentRequests.some(
+        (r) => r.network === input.network && r.txId.toLowerCase() === txLower && r.status === 'APPROVED',
+      )
+    ) {
+      return { error: 'TX_ALREADY_USED' };
+    }
+    if (
+      this.db.manualPaymentRequests.some(
+        (r) => r.network === input.network && r.txId.toLowerCase() === txLower && r.status === 'PENDING_VALIDATION',
+      )
+    ) {
+      return { error: 'DUPLICATE_PENDING' };
+    }
+
+    const meta = OFFICIAL_USDT_CONTRACTS[input.network];
+    const utc = nowUtc(nowMs);
+    const reqDto: ManualPaymentRequestDto = {
+      id: `mpr_${crypto.randomUUID()}`,
+      userId: user.id,
+      userName: user.fullName,
+      userEmail: user.email,
+      network: input.network,
+      chainName: meta.chainName,
+      walletAddress: wallet.address,
+      amountUsdt: SUBSCRIPTION_PRICE_USD,
+      txId: txLower,
+      explorerTxUrl: buildExplorerTxUrl(input.network, txLower),
+      status: 'PENDING_VALIDATION',
+      chainVerified: false,
+      chainCheckStatus: 'NOT_CHECKED',
+      chainCheckSummary: 'Non vérifié sur la blockchain — validation administrateur requise.',
+      chainConfirmations: 0,
+      chainAmountUsdt: null,
+      rejectionReason: '',
+      reviewNote: '',
+      reviewedBy: null,
+      reviewedAtUtc: null,
+      subscriptionStartAtUtc: null,
+      subscriptionExpiresAtUtc: null,
+      createdAtMs: nowMs,
+      createdAtUtc: utc,
+    };
+
+    // Never auto-activate subscription on TXID submission!
+    this.db.manualPaymentRequests.unshift(reqDto);
+    if (this.db.manualPaymentRequests.length > 500) {
+      this.db.manualPaymentRequests = this.db.manualPaymentRequests.slice(0, 500);
+    }
+
+    const sub = this.db.subscriptions.find((s) => s.userId === user.id);
+    if (sub && (sub.status === 'FREE' || sub.status === 'EXPIRED')) {
+      sub.status = 'PENDING_PAYMENT';
+      sub.updatedAtUtc = utc;
+    }
+
+    // Notify client that request was recorded as pending validation
+    this.pushNotification(
+      user.id,
+      'PAYMENT_RECEIVED',
+      'Preuve de paiement envoyée',
+      `Votre TXID ${input.network} (${SUBSCRIPTION_PRICE_USD.toFixed(2)} USDT) est en attente de validation par l’administrateur.`,
+      nowMs,
+      reqDto.id,
+    );
+
+    // Notify ALL administrators immediately
+    const admins = this.db.users.filter((u) => u.role === 'ADMIN' && u.accountStatus === 'ACTIVE');
+    for (const adm of admins) {
+      this.pushNotification(
+        adm.id,
+        'PAYMENT_REQUEST_SUBMITTED',
+        'Nouvelle demande de paiement',
+        `${user.fullName} (${user.email}) — ${SUBSCRIPTION_PRICE_USD.toFixed(2)} USDT sur ${meta.chainName} · TXID: ${txLower.slice(0, 14)}…`,
+        nowMs,
+        reqDto.id,
+      );
+    }
+
+    this.persist();
+    return {
+      request: { ...reqDto },
+      subscription: this.getSubscription(user.id, nowMs),
+    };
+  }
+
+  recordManualRequestChainCheck(
+    requestId: string,
+    check: {
+      status: TxVerificationStatus;
+      summary: string;
+      confirmations: number;
+      amountUsdt: number;
+    },
+  ): ManualPaymentRequestDto | null {
+    const req = this.db.manualPaymentRequests.find((r) => r.id === requestId);
+    if (!req) return null;
+    req.chainVerified = check.status === 'CONFIRMED';
+    req.chainCheckStatus = check.status;
+    req.chainCheckSummary = check.summary;
+    req.chainConfirmations = check.confirmations;
+    req.chainAmountUsdt = check.amountUsdt > 0 ? check.amountUsdt : null;
+    // IMPORTANT: chain check alone does NOT approve or auto-activate; admin must explicitly approve!
+    this.persist();
+    return { ...req };
+  }
+
+  adminReviewManualRequest(
+    admin: PublicUserDto,
+    requestId: string,
+    decision: 'APPROVE' | 'REJECT',
+    reason = '',
+    nowMs = Date.now(),
+  ):
+    | { request: ManualPaymentRequestDto; subscription: SubscriptionDto }
+    | { error: 'NOT_FOUND' | 'ALREADY_PROCESSED' | 'TX_ALREADY_USED' | 'REASON_REQUIRED' } {
+    const req = this.db.manualPaymentRequests.find((r) => r.id === requestId);
+    if (!req) return { error: 'NOT_FOUND' };
+    if (req.status !== 'PENDING_VALIDATION') {
+      return { error: 'ALREADY_PROCESSED' };
+    }
+
+    const cleanReason = reason.trim().slice(0, 400);
+    const utc = nowUtc(nowMs);
+    const before = JSON.stringify({ status: req.status, txId: req.txId, network: req.network });
+
+    if (decision === 'REJECT') {
+      if (cleanReason.length < 3) {
+        return { error: 'REASON_REQUIRED' };
+      }
+      req.status = 'REJECTED';
+      req.rejectionReason = cleanReason;
+      req.reviewNote = cleanReason;
+      req.reviewedBy = admin.email;
+      req.reviewedAtUtc = utc;
+
+      const sub = this.db.subscriptions.find((s) => s.userId === req.userId);
+      if (sub && sub.status === 'PENDING_PAYMENT') {
+        sub.status = sub.expiresAtMs && sub.expiresAtMs <= nowMs ? 'EXPIRED' : 'FREE';
+        sub.updatedAtUtc = utc;
+      }
+
+      this.pushNotification(
+        req.userId,
+        'PAYMENT_REJECTED',
+        'Paiement refusé',
+        `Votre demande ${req.amountUsdt.toFixed(2)} USDT (${req.network}) a été refusée. Motif : ${cleanReason}`,
+        nowMs,
+        req.id,
+      );
+      this.logAdminAction(
+        admin,
+        'MANUAL_PAYMENT_REJECTED',
+        'manual_payment_requests',
+        req.id,
+        before,
+        JSON.stringify({ status: req.status, rejectionReason: cleanReason }),
+      );
+      this.persist();
+      return {
+        request: { ...req },
+        subscription: this.getSubscription(req.userId, nowMs),
+      };
+    }
+
+    // APPROVE path — strict anti-double-spend check!
+    if (
+      this.isTxAlreadyUsed(req.network, req.txId) ||
+      this.db.manualPaymentRequests.some(
+        (r) =>
+          r.id !== req.id &&
+          r.network === req.network &&
+          r.txId.toLowerCase() === req.txId.toLowerCase() &&
+          r.status === 'APPROVED',
+      )
+    ) {
+      return { error: 'TX_ALREADY_USED' };
+    }
+
+    // Record unique confirmed transaction key so the TXID can never be reused later
+    this.db.paymentTransactions.unshift({
+      id: `tx_${crypto.randomUUID()}`,
+      invoiceId: req.id,
+      userId: req.userId,
+      network: req.network,
+      txHash: req.txId.toLowerCase(),
+      uniqueKey: `${req.network}:${req.txId.toLowerCase()}`,
+      tokenContract: OFFICIAL_USDT_CONTRACTS[req.network].tokenContract,
+      fromAddress: 'manual-admin-approved',
+      toAddress: req.walletAddress,
+      amountUsdt: req.amountUsdt,
+      confirmations: req.chainConfirmations,
+      blockNumber: null,
+      status: 'CONFIRMED',
+      summary: req.chainVerified
+        ? `Vérifié sur la blockchain (${req.chainConfirmations} conf.) et approuvé par ${admin.email}`
+        : `Approuvé manuellement après contrôle par ${admin.email}`,
+      verifiedAtUtc: utc,
+    });
+
+    const sub = this.activateOrExtendSubscriptionInternal(
+      req.userId,
+      SUBSCRIPTION_DURATION_MS,
+      nowMs,
+      cleanReason || `Paiement manuel ${req.network} approuvé par ${admin.email}`,
+    );
+
+    req.status = 'APPROVED';
+    req.reviewNote = cleanReason;
+    req.reviewedBy = admin.email;
+    req.reviewedAtUtc = utc;
+    req.subscriptionStartAtUtc = sub.startAtUtc;
+    req.subscriptionExpiresAtUtc = sub.expiresAtUtc;
+
+    this.pushNotification(
+      req.userId,
+      'PAYMENT_APPROVED',
+      'Paiement approuvé',
+      `Votre paiement de ${req.amountUsdt.toFixed(2)} USDT (${req.chainName}) a été validé par l’administrateur.`,
+      nowMs,
+      req.id,
+    );
+    this.pushNotification(
+      req.userId,
+      'SUBSCRIPTION_ACTIVATED',
+      'Abonnement activé (30 jours)',
+      `Accès Premium actif du ${sub.startAtUtc} au ${sub.expiresAtUtc}.`,
+      nowMs,
+      req.id,
+    );
+    this.logAdminAction(
+      admin,
+      'MANUAL_PAYMENT_APPROVED',
+      'manual_payment_requests',
+      req.id,
+      before,
+      JSON.stringify({
+        status: req.status,
+        chainVerified: req.chainVerified,
+        expiresAtUtc: sub.expiresAtUtc,
+      }),
+    );
+
+    this.persist();
+    return {
+      request: { ...req },
+      subscription: this.toSubscriptionDto(sub, nowMs),
+    };
   }
 }
 

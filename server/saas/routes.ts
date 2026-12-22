@@ -471,6 +471,12 @@ export function createSaasRouter(): Router {
     res.json({ profile: updated });
   });
 
+  router.get('/notifications', requireAuth, (req: Request, res: Response) => {
+    const notifications = saasStore.listNotifications(getReqAuth(req)!.user.id, 50);
+    const unreadCount = notifications.filter((n) => !n.read).length;
+    res.json({ notifications, unreadCount });
+  });
+
   router.post('/notifications/:id/read', requireAuth, (req: Request, res: Response) => {
     const ok = saasStore.markNotificationRead(getReqAuth(req)!.user.id, String(req.params.id));
     res.json({ ok });
@@ -496,9 +502,76 @@ export function createSaasRouter(): Router {
         chainName: w.chainName,
         enabled: w.enabled,
         configured: w.configured,
+        address: w.configured && w.enabled ? w.address : '',
         tokenContract: w.tokenContract,
         minConfirmations: w.minConfirmations,
       })),
+    });
+  });
+
+  // ── Manual Payment Proof Requests (Never auto-activates!) ────────
+  router.get('/payments/manual-requests', requireAuth, (req: Request, res: Response) => {
+    res.json({ requests: saasStore.listUserManualRequests(getReqAuth(req)!.user.id) });
+  });
+
+  router.post('/payments/manual-requests', requireAuth, (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const rl = verifyLimiter.check(`mpr:${ctx.user.id}`);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: `Trop de demandes envoyées. Veuillez patienter ${rl.retryAfterSec}s.`,
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    if (!isUsdtNetwork(body.network)) {
+      res.status(400).json({ error: 'INVALID_NETWORK', message: 'Réseau invalide. Choisissez TRC20, BEP20 ou ERC20.' });
+      return;
+    }
+    const rawTxId = sanitizeText(body.txId, 128);
+    const txCheck = validateTxHash(body.network, rawTxId);
+    if (!txCheck.valid) {
+      res.status(400).json({ error: 'INVALID_TXID', message: txCheck.reason });
+      return;
+    }
+
+    const created = saasStore.createManualPaymentRequest({
+      userId: ctx.user.id,
+      network: body.network,
+      txId: txCheck.normalized,
+    });
+    if ('error' in created) {
+      if (created.error === 'NETWORK_UNAVAILABLE') {
+        res.status(503).json({
+          error: 'NETWORK_UNAVAILABLE',
+          message: `Le portefeuille ${body.network} n’est pas encore configuré par l’administrateur.`,
+        });
+        return;
+      }
+      if (created.error === 'TX_ALREADY_USED') {
+        res.status(409).json({
+          error: 'TX_ALREADY_USED',
+          message: 'Ce TXID a déjà été utilisé pour activer un abonnement.',
+        });
+        return;
+      }
+      if (created.error === 'DUPLICATE_PENDING') {
+        res.status(409).json({
+          error: 'DUPLICATE_PENDING',
+          message: 'Une demande avec ce TXID est déjà en attente de validation.',
+        });
+        return;
+      }
+      res.status(404).json({ error: 'USER_NOT_FOUND', message: 'Compte introuvable.' });
+      return;
+    }
+
+    res.status(201).json({
+      request: created.request,
+      subscription: created.subscription,
+      message: 'Preuve de paiement enregistrée. Statut : En attente de validation par l’administrateur.',
     });
   });
 
@@ -711,6 +784,76 @@ export function createSaasRouter(): Router {
 
   router.get('/admin/payments', requireAdmin, (_req: Request, res: Response) => {
     res.json(saasStore.adminListPayments());
+  });
+
+  router.get('/admin/manual-requests', requireAdmin, (_req: Request, res: Response) => {
+    res.json(saasStore.adminListManualRequests());
+  });
+
+  router.get('/admin/pending-count', requireAdmin, (_req: Request, res: Response) => {
+    res.json({ pendingCount: saasStore.getPendingManualRequestCount() });
+  });
+
+  router.post('/admin/manual-requests/:id/verify-chain', requireAdmin, async (req: Request, res: Response) => {
+    const reqId = String(req.params.id);
+    const found = saasStore.getManualPaymentRequestById(reqId);
+    if (!found) {
+      res.status(404).json({ error: 'NOT_FOUND', message: 'Demande de paiement introuvable.' });
+      return;
+    }
+    const wallet = saasStore.getWallet(found.network);
+    const check = await verifyUsdtOnChain({
+      network: found.network,
+      txHash: found.txId,
+      expectedRecipient: found.walletAddress,
+      expectedAmountUsdt: found.amountUsdt,
+      minConfirmations: wallet.minConfirmations,
+    });
+    const updated = saasStore.recordManualRequestChainCheck(reqId, {
+      status: check.status,
+      summary: check.summary,
+      confirmations: check.confirmations,
+      amountUsdt: check.amountUsdt,
+    });
+    res.json({
+      ok: check.status === 'CONFIRMED',
+      verificationStatus: check.status,
+      summary: check.summary,
+      request: updated,
+    });
+  });
+
+  router.post('/admin/manual-requests/:id/review', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const decision = body.decision;
+    if (decision !== 'APPROVE' && decision !== 'REJECT') {
+      res.status(400).json({ error: 'INVALID_DECISION', message: 'Décision invalide (APPROVE ou REJECT).' });
+      return;
+    }
+    const reason = sanitizeText(body.reason, 400);
+    const result = saasStore.adminReviewManualRequest(
+      getReqAuth(req)!.user,
+      String(req.params.id),
+      decision,
+      reason,
+    );
+    if ('error' in result) {
+      if (result.error === 'NOT_FOUND') {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Demande introuvable.' });
+        return;
+      }
+      if (result.error === 'REASON_REQUIRED') {
+        res.status(400).json({ error: 'REASON_REQUIRED', message: 'Veuillez indiquer le motif du refus (min. 3 caractères).' });
+        return;
+      }
+      if (result.error === 'TX_ALREADY_USED') {
+        res.status(409).json({ error: 'TX_ALREADY_USED', message: 'Ce TXID a déjà été approuvé pour une autre demande.' });
+        return;
+      }
+      res.status(409).json({ error: 'ALREADY_PROCESSED', message: 'Cette demande a déjà été traitée.' });
+      return;
+    }
+    res.json(result);
   });
 
   router.post('/admin/payments/:invoiceId/review', requireAdmin, (req: Request, res: Response) => {

@@ -4,6 +4,7 @@ import type {
   AdminAuditLogDto,
   AppDistributionSettingsDto,
   AuthSessionPayload,
+  ManualPaymentRequestDto,
   PaymentInvoiceDto,
   PaymentTransactionDto,
   PublicUserDto,
@@ -84,24 +85,38 @@ export class AdminPanelController {
     invoices: [],
     transactions: [],
   };
+  private manualRequests: ManualPaymentRequestDto[] = [];
+  private pendingManualCount = 0;
+  private onPendingCountChanged: ((count: number) => void) | null = null;
   private wallets: WalletSettingDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
   private logs: AdminAuditLogDto[] = [];
   private message: { kind: 'ok' | 'err'; text: string } | null = null;
   private host: HTMLElement | null = null;
 
-  async loadAndRender(host: HTMLElement): Promise<void> {
+  async loadAndRender(
+    host: HTMLElement,
+    options?: { onPendingCountChanged?: (count: number) => void },
+  ): Promise<void> {
     this.host = host;
+    this.onPendingCountChanged = options?.onPendingCountChanged ?? null;
+    await this.refreshData();
+    this.render();
+  }
+
+  async refreshIfMounted(): Promise<void> {
+    if (!this.host || !this.host.isConnected) return;
     await this.refreshData();
     this.render();
   }
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, payRes, walRes, appRes, logRes] = await Promise.all([
+      const [stats, usersRes, payRes, mprRes, walRes, appRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
         saasApi.getAdminPayments(),
+        saasApi.getAdminManualRequests(),
         saasApi.getAdminWallets(),
         saasApi.getAdminAppSettings(),
         saasApi.getAdminAuditLogs(),
@@ -109,6 +124,9 @@ export class AdminPanelController {
       this.stats = stats;
       this.users = usersRes.users;
       this.payments = payRes;
+      this.manualRequests = mprRes.requests;
+      this.pendingManualCount = mprRes.pendingCount;
+      this.onPendingCountChanged?.(this.pendingManualCount);
       this.wallets = walRes.wallets;
       this.appSettings = appRes.settings;
       this.logs = logRes.logs;
@@ -175,12 +193,41 @@ export class AdminPanelController {
       );
     }
 
+    // Instant visual alert banner when manual payment requests await admin validation
+    if (this.pendingManualCount > 0) {
+      const alertBar = el(
+        'div',
+        'rounded-xl border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3',
+      );
+      alertBar.append(
+        el(
+          'div',
+          'text-xs font-bold text-[#FCD34D] flex items-center gap-2',
+          `● ${this.pendingManualCount} demande(s) de paiement manuel en attente de validation`,
+        ),
+      );
+      if (this.subTab !== 'payments') {
+        const goBtn = el(
+          'button',
+          'px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold cursor-pointer whitespace-nowrap',
+          'Traiter maintenant →',
+        );
+        goBtn.type = 'button';
+        goBtn.addEventListener('click', () => {
+          this.subTab = 'payments';
+          this.render();
+        });
+        alertBar.appendChild(goBtn);
+      }
+      wrap.appendChild(alertBar);
+    }
+
     // Sub-tabs
     const nav = el('div', 'flex flex-wrap gap-2 border-b border-white/[0.08] pb-3');
-    const tabs: Array<{ id: AdminSubTab; label: string }> = [
+    const tabs: Array<{ id: AdminSubTab; label: string; badge?: number }> = [
       { id: 'stats', label: 'Statistiques & Revenus' },
       { id: 'users', label: 'Utilisateurs & Abonnements' },
-      { id: 'payments', label: 'Paiements USDT' },
+      { id: 'payments', label: 'Paiements & Demandes USDT', badge: this.pendingManualCount },
       { id: 'wallets', label: 'Portefeuilles TRC20/BEP20/ERC20' },
       { id: 'app', label: 'Application & Site Officiel' },
       { id: 'audit', label: 'Journal d’audit' },
@@ -188,9 +235,20 @@ export class AdminPanelController {
     for (const t of tabs) {
       const btn = el(
         'button',
-        `px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${this.subTab === t.id ? 'bg-[#D4AF37] text-[#06080D]' : 'bg-[#0D1119] text-[#CBD5E1] border border-white/[0.08] hover:border-[#D4AF37]/40'}`,
+        `inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${this.subTab === t.id ? 'bg-[#D4AF37] text-[#06080D]' : 'bg-[#0D1119] text-[#CBD5E1] border border-white/[0.08] hover:border-[#D4AF37]/40'}`,
         t.label,
       );
+      if (t.badge && t.badge > 0) {
+        btn.appendChild(
+          el(
+            'span',
+            `px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+              this.subTab === t.id ? 'bg-[#06080D] text-[#F0D98A]' : 'bg-[#EF4444] text-white'
+            }`,
+            String(t.badge),
+          ),
+        );
+      }
       btn.type = 'button';
       btn.addEventListener('click', () => {
         this.subTab = t.id;
@@ -337,8 +395,178 @@ export class AdminPanelController {
       }
       wrap.appendChild(list);
     } else if (this.subTab === 'payments') {
+      // 1. Manual TXID Proof Validation Queue
+      const mprBox = el('section', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-4');
+      const mprHead = el('div', 'flex flex-wrap items-center justify-between gap-2');
+      mprHead.append(
+        el('h3', 'font-[Manrope] text-sm font-extrabold text-white', 'Demandes de paiement manuel (TXID)'),
+        el(
+          'span',
+          `px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+            this.pendingManualCount > 0
+              ? 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FCD34D]'
+              : 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]'
+          }`,
+          `${this.pendingManualCount} en attente`,
+        ),
+      );
+      mprBox.appendChild(mprHead);
+
+      if (this.manualRequests.length === 0) {
+        mprBox.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune demande manuelle soumise pour le moment.'));
+      } else {
+        for (const r of this.manualRequests) {
+          const isPending = r.status === 'PENDING_VALIDATION';
+          const card = el(
+            'div',
+            `rounded-xl p-4 space-y-3 border text-xs ${
+              isPending ? 'bg-[#06080D] border-[#F59E0B]/40' : 'bg-[#06080D]/60 border-white/[0.08]'
+            }`,
+          );
+          const top = el('div', 'flex flex-wrap items-start justify-between gap-2');
+          const info = el('div', 'space-y-1 min-w-0');
+          info.append(
+            el('div', 'font-bold text-white text-sm', `${r.userName} (${r.userEmail})`),
+            el('div', 'text-[#F0D98A] font-semibold', `${r.amountUsdt.toFixed(2)} USDT · ${r.chainName}`),
+            el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID : ${r.txId}`),
+            el('div', 'font-mono text-[10px] text-[#64748B]', `Soumise le : ${r.createdAtUtc}`),
+          );
+          top.append(
+            info,
+            el(
+              'span',
+              `px-2.5 py-1 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                r.status === 'APPROVED'
+                  ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+                  : r.status === 'REJECTED'
+                    ? 'border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FCA5A5]'
+                    : 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FCD34D]'
+              }`,
+              r.status === 'APPROVED' ? 'APPROUVÉ' : r.status === 'REJECTED' ? 'REFUSÉ' : 'EN ATTENTE',
+            ),
+          );
+          card.appendChild(top);
+
+          // Blockchain check status & Explorer button
+          const chainBox = el(
+            'div',
+            `rounded-lg px-3 py-2 text-[11px] border flex flex-wrap items-center justify-between gap-2 ${
+              r.chainVerified
+                ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#6EE7B7]'
+                : r.chainCheckStatus === 'REJECTED' || r.chainCheckStatus === 'UNDERPAID'
+                  ? 'border-[#EF4444]/35 bg-[#EF4444]/10 text-[#FCA5A5]'
+                  : 'border-white/[0.1] bg-white/[0.03] text-[#CBD5E1]'
+            }`,
+          );
+          chainBox.appendChild(el('span', 'flex-1 min-w-[200px]', `Blockchain : ${r.chainCheckSummary}`));
+          const chainLinks = el('div', 'flex flex-wrap gap-2');
+          if (r.explorerTxUrl) {
+            const exLink = el(
+              'a',
+              'px-2.5 py-1 rounded border border-[#D4AF37]/40 text-[#F0D98A] font-semibold hover:bg-[#D4AF37]/10 whitespace-nowrap',
+              'Explorateur ↗',
+            );
+            exLink.setAttribute('href', r.explorerTxUrl);
+            exLink.setAttribute('target', '_blank');
+            exLink.setAttribute('rel', 'noopener noreferrer');
+            chainLinks.appendChild(exLink);
+          }
+          if (isPending) {
+            const chkBtn = el(
+              'button',
+              'px-2.5 py-1 rounded border border-[#38BDF8]/40 text-[#7DD3FC] font-semibold hover:bg-[#38BDF8]/10 cursor-pointer whitespace-nowrap',
+              'Vérifier sur la blockchain',
+            );
+            chkBtn.type = 'button';
+            chkBtn.addEventListener('click', async () => {
+              chkBtn.disabled = true;
+              chkBtn.textContent = 'Vérification…';
+              try {
+                const res = await saasApi.verifyAdminManualRequestChain(r.id);
+                this.message = { kind: res.ok ? 'ok' : 'err', text: res.summary };
+                await this.refreshData();
+                this.render();
+              } catch (err) {
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur blockchain.' };
+                this.render();
+              }
+            });
+            chainLinks.appendChild(chkBtn);
+          }
+          chainBox.appendChild(chainLinks);
+          card.appendChild(chainBox);
+
+          if (isPending) {
+            const reasonIn = document.createElement('input');
+            reasonIn.type = 'text';
+            reasonIn.placeholder = 'Explication / motif en cas de refus (obligatoire pour refuser)…';
+            reasonIn.className = 'w-full px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.14] text-xs text-white';
+
+            const btnRow = el('div', 'flex flex-wrap gap-2');
+            const approveBtn = el(
+              'button',
+              'px-4 py-2 rounded-lg bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:bg-[#34D399] cursor-pointer',
+              'Approuver le paiement',
+            );
+            approveBtn.type = 'button';
+            approveBtn.addEventListener('click', async () => {
+              approveBtn.disabled = true;
+              try {
+                const res = await saasApi.reviewAdminManualRequest(r.id, 'APPROVE', reasonIn.value.trim());
+                this.message = {
+                  kind: 'ok',
+                  text: `Paiement approuvé. Abonnement de ${r.userEmail} activé jusqu’au ${res.subscription.expiresAtUtc ?? '—'}.`,
+                };
+                await this.refreshData();
+                this.render();
+              } catch (err) {
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur d’approbation.' };
+                this.render();
+              }
+            });
+
+            const rejectBtn = el(
+              'button',
+              'px-4 py-2 rounded-lg border border-[#EF4444]/50 text-[#FCA5A5] text-xs font-bold hover:bg-[#EF4444]/10 cursor-pointer',
+              'Refuser le paiement',
+            );
+            rejectBtn.type = 'button';
+            rejectBtn.addEventListener('click', async () => {
+              const motif = reasonIn.value.trim();
+              if (motif.length < 3) {
+                this.message = { kind: 'err', text: 'Veuillez saisir un motif de refus (minimum 3 caractères).' };
+                this.render();
+                return;
+              }
+              rejectBtn.disabled = true;
+              try {
+                await saasApi.reviewAdminManualRequest(r.id, 'REJECT', motif);
+                this.message = { kind: 'ok', text: `Paiement de ${r.userEmail} refusé et client notifié.` };
+                await this.refreshData();
+                this.render();
+              } catch (err) {
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur de refus.' };
+                this.render();
+              }
+            });
+
+            btnRow.append(approveBtn, rejectBtn);
+            card.append(reasonIn, btnRow);
+          } else {
+            const detail =
+              r.status === 'APPROVED'
+                ? `Approuvé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · Actif du ${r.subscriptionStartAtUtc ?? '—'} au ${r.subscriptionExpiresAtUtc ?? '—'}`
+                : `Refusé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · Motif : ${r.rejectionReason}`;
+            card.appendChild(el('p', 'text-[11px] font-mono text-[#94A3B8]', detail));
+          }
+          mprBox.appendChild(card);
+        }
+      }
+      wrap.appendChild(mprBox);
+
+      // 2. Existing Direct Invoices & On-Chain Verifications
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-3');
-      box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Factures & Vérifications USDT'));
+      box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Factures & Vérifications USDT directes'));
       if (this.payments.invoices.length === 0) {
         box.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune facture enregistrée.'));
       } else {

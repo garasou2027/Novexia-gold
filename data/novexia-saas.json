@@ -130,5 +130,6 @@
     "apkVerificationNote": "Aucun fichier APK officiel publié pour le moment.",
     "updatedBy": "owner-request",
     "updatedAtUtc": "2026-12-22T01:53:02.190Z"
-  }
+  },
+  "manualPaymentRequests": []
 }

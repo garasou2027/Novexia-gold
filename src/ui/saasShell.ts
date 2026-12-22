@@ -5,6 +5,11 @@ import { renderAuthView, type AuthMode } from './authViews.ts';
 import { renderPaymentView } from './paymentView.ts';
 import { renderProfileView } from './profileView.ts';
 import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
+import { renderNotificationCenterPanel } from './notificationCenter.ts';
+import {
+  subscribeAdminPendingManualRequests,
+  subscribeOwnFirestoreNotifications,
+} from '../services/firestoreSync.ts';
 import {
   registerSubscriptionBlockedHandler,
   saasApi,
@@ -13,6 +18,7 @@ import {
 } from '../services/saasApi.ts';
 import type {
   AuthSessionPayload,
+  ManualPaymentRequestDto,
   PaymentInvoiceDto,
   ProfileDto,
   SubscriptionDto,
@@ -26,6 +32,7 @@ interface NetworkOption {
   chainName: string;
   enabled: boolean;
   configured: boolean;
+  address: string;
   tokenContract: string;
   minConfirmations: number;
 }
@@ -38,6 +45,12 @@ export class NovexiaSaasShell {
   private overview: PublicOverviewDto | null = null;
   private session: AuthSessionPayload | null = null;
   private networks: NetworkOption[] = [];
+  private manualRequests: ManualPaymentRequestDto[] = [];
+  private pendingAdminCount = 0;
+  private notifOpen = false;
+  private notifPanelEl: HTMLElement | null = null;
+  private pollTimer: number | null = null;
+  private fbUnsubs: Array<() => void> = [];
   private activeInvoice: PaymentInvoiceDto | null = null;
   private banner: { kind: 'ok' | 'warn' | 'err'; text: string } | null = null;
   private terminalApp: NovexiaTerminalApp | null = null;
@@ -103,6 +116,7 @@ export class NovexiaSaasShell {
         this.session = sess;
         this.activeInvoice = sess.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
         await this.loadPaymentState();
+        this.startRealtimeListeners();
         if (this.route !== 'auth') {
           this.route = this.canAccessPremium() ? 'premium' : 'payment';
         }
@@ -130,17 +144,168 @@ export class NovexiaSaasShell {
   }
 
   dispose(): void {
+    this.stopRealtimeListeners();
+    this.closeNotifPanel();
     this.disposeTerminal();
+  }
+
+  private stopRealtimeListeners(): void {
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    for (const unsub of this.fbUnsubs) {
+      try {
+        unsub();
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    this.fbUnsubs = [];
+  }
+
+  private startRealtimeListeners(): void {
+    this.stopRealtimeListeners();
+    if (!this.session) return;
+
+    const refreshLiveAlerts = async () => {
+      if (!this.session) return;
+      try {
+        const prevTopId = this.session.notifications[0]?.id ?? null;
+        const notifRes = await saasApi.getNotifications();
+        this.session = { ...this.session, notifications: notifRes.notifications };
+        const newTop = notifRes.notifications[0];
+        if (
+          newTop &&
+          newTop.id !== prevTopId &&
+          (newTop.kind === 'PAYMENT_APPROVED' ||
+            newTop.kind === 'PAYMENT_REJECTED' ||
+            newTop.kind === 'SUBSCRIPTION_ACTIVATED' ||
+            newTop.kind === 'SUBSCRIPTION_EXPIRED')
+        ) {
+          const fresh = await saasApi.getSession();
+          if (fresh.authenticated) {
+            this.session = fresh;
+            if (this.route === 'payment') {
+              await this.loadPaymentState();
+              this.render();
+            }
+          }
+        }
+        if (this.session.user.role === 'ADMIN') {
+          const pRes = await saasApi.getAdminPendingCount();
+          const changed = pRes.pendingCount !== this.pendingAdminCount;
+          this.pendingAdminCount = pRes.pendingCount;
+          if (changed && this.route === 'admin') {
+            void this.adminCtrl.refreshIfMounted();
+          }
+        }
+        this.updateMemberBarBadges();
+      } catch {
+        // Keep UI calm during brief network hiccups
+      }
+    };
+
+    void refreshLiveAlerts();
+
+    // Real-time Firebase Firestore onSnapshot listeners (when verified Firebase Auth session is active)
+    const unsubNotif = subscribeOwnFirestoreNotifications(() => {
+      void refreshLiveAlerts();
+    });
+    if (unsubNotif) this.fbUnsubs.push(unsubNotif);
+
+    if (this.session.user.role === 'ADMIN') {
+      const unsubAdmin = subscribeAdminPendingManualRequests((count) => {
+        if (count > this.pendingAdminCount) {
+          this.pendingAdminCount = count;
+          this.updateMemberBarBadges();
+          if (this.route === 'admin') void this.adminCtrl.refreshIfMounted();
+        }
+      });
+      if (unsubAdmin) this.fbUnsubs.push(unsubAdmin);
+    }
+
+    // Fallback lightweight refresh for non-Firebase email/password sessions
+    this.pollTimer = window.setInterval(() => void refreshLiveAlerts(), 20000);
+  }
+
+  private updateMemberBarBadges(): void {
+    const notifBadge = this.root.querySelector('[data-notif-badge]') as HTMLElement | null;
+    const unread = this.session ? this.session.notifications.filter((n) => !n.read).length : 0;
+    if (notifBadge) {
+      notifBadge.textContent = unread > 0 ? String(unread) : '';
+      notifBadge.classList.toggle('hidden', unread === 0);
+    }
+    const adminBadge = this.root.querySelector('[data-admin-badge]') as HTMLElement | null;
+    if (adminBadge) {
+      adminBadge.textContent = this.pendingAdminCount > 0 ? String(this.pendingAdminCount) : '';
+      adminBadge.classList.toggle('hidden', this.pendingAdminCount === 0);
+    }
+    if (this.notifOpen && this.session) {
+      this.openNotifPanel();
+    }
+  }
+
+  private closeNotifPanel(): void {
+    if (this.notifPanelEl) {
+      this.notifPanelEl.remove();
+      this.notifPanelEl = null;
+    }
+    this.notifOpen = false;
+  }
+
+  private openNotifPanel(): void {
+    if (!this.session) return;
+    if (this.notifPanelEl) {
+      this.notifPanelEl.remove();
+    }
+    this.notifOpen = true;
+    const panel = renderNotificationCenterPanel({
+      notifications: this.session.notifications,
+      onMarkRead: async (id) => {
+        try {
+          await saasApi.markNotificationRead(id);
+          if (this.session) {
+            this.session = {
+              ...this.session,
+              notifications: this.session.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+            };
+            this.updateMemberBarBadges();
+          }
+        } catch {
+          // Ignore transient error
+        }
+      },
+      onMarkAllRead: async () => {
+        try {
+          await saasApi.markAllNotificationsRead();
+          if (this.session) {
+            this.session = {
+              ...this.session,
+              notifications: this.session.notifications.map((n) => ({ ...n, read: true })),
+            };
+            this.updateMemberBarBadges();
+          }
+        } catch {
+          // Ignore transient error
+        }
+      },
+      onClose: () => this.closeNotifPanel(),
+    });
+    this.notifPanelEl = panel;
+    document.body.appendChild(panel);
   }
 
   private async loadPaymentState(): Promise<void> {
     if (!this.session) return;
     try {
-      const [netRes, invRes] = await Promise.all([
+      const [netRes, invRes, mprRes] = await Promise.all([
         saasApi.getPaymentNetworks(),
         saasApi.listInvoices(),
+        saasApi.listManualRequests(),
       ]);
       this.networks = netRes.networks;
+      this.manualRequests = mprRes.requests;
       this.session = { ...this.session, invoices: invRes.invoices };
       if (!this.activeInvoice) {
         this.activeInvoice = invRes.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
@@ -157,12 +322,15 @@ export class NovexiaSaasShell {
     this.session = payload;
     this.activeInvoice = payload.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
     await this.loadPaymentState();
+    this.startRealtimeListeners();
     this.banner = notice ? { kind: 'ok', text: notice } : null;
     this.route = this.canAccessPremium() ? 'premium' : 'payment';
     this.render();
   }
 
   private async handleLogout(): Promise<void> {
+    this.stopRealtimeListeners();
+    this.closeNotifPanel();
     this.disposeTerminal();
     try {
       await saasApi.logout();
@@ -172,6 +340,8 @@ export class NovexiaSaasShell {
     setSessionToken(null);
     this.session = null;
     this.activeInvoice = null;
+    this.manualRequests = [];
+    this.pendingAdminCount = 0;
     this.networks = [];
     this.banner = null;
     this.route = 'landing';
@@ -293,8 +463,41 @@ export class NovexiaSaasShell {
       navBtn(isActive ? 'Renouveler / USDT' : 'S’abonner (9 USD)', 'payment', isActive ? '' : 'border-[#D4AF37]/60 text-[#F0D98A]'),
     );
     nav.appendChild(navBtn('Profil', 'profile'));
+
+    // Notification Center Bell Button with unread badge
+    const unreadCount = s.notifications.filter((n) => !n.read).length;
+    const notifBtn = el(
+      'button',
+      'relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.12] text-[#CBD5E1] text-[11px] font-semibold hover:border-[#D4AF37]/50 hover:text-[#F0D98A] cursor-pointer whitespace-nowrap',
+      'Notifications',
+    );
+    notifBtn.type = 'button';
+    const notifBadge = el(
+      'span',
+      `px-1.5 py-0.2 rounded-full bg-[#D4AF37] text-[#06080D] text-[10px] font-extrabold tabular-nums ${unreadCount > 0 ? '' : 'hidden'}`,
+      unreadCount > 0 ? String(unreadCount) : '',
+    );
+    notifBadge.setAttribute('data-notif-badge', '1');
+    notifBtn.appendChild(notifBadge);
+    notifBtn.addEventListener('click', () => {
+      if (this.notifOpen) {
+        this.closeNotifPanel();
+      } else {
+        this.openNotifPanel();
+      }
+    });
+    nav.appendChild(notifBtn);
+
     if (isAdmin) {
-      nav.appendChild(navBtn('Admin', 'admin'));
+      const adminBtn = navBtn('Admin', 'admin');
+      const admBadge = el(
+        'span',
+        `ml-1.5 px-1.5 py-0.2 rounded-full bg-[#EF4444] text-white text-[10px] font-extrabold tabular-nums ${this.pendingAdminCount > 0 ? '' : 'hidden'}`,
+        this.pendingAdminCount > 0 ? String(this.pendingAdminCount) : '',
+      );
+      admBadge.setAttribute('data-admin-badge', '1');
+      adminBtn.appendChild(admBadge);
+      nav.appendChild(adminBtn);
     }
 
     const logoutBtn = el(
@@ -492,10 +695,12 @@ export class NovexiaSaasShell {
       }
       content.appendChild(
         renderPaymentView({
+          userName: this.session!.user.fullName,
           subscription: this.session!.subscription,
           networks: this.networks,
           activeInvoice: this.activeInvoice,
           invoices: this.session!.invoices,
+          manualRequests: this.manualRequests,
           onInvoiceCreated: (inv, sub) => {
             this.activeInvoice = inv;
             const others = this.session!.invoices.filter((i) => i.id !== inv.id);
@@ -505,6 +710,16 @@ export class NovexiaSaasShell {
               invoices: [inv, ...others],
             };
             this.render();
+          },
+          onManualRequestSubmitted: (req, sub) => {
+            this.manualRequests = [req, ...this.manualRequests.filter((r) => r.id !== req.id)];
+            this.session = { ...this.session!, subscription: sub };
+            this.render();
+            void saasApi.getNotifications().then((notifRes) => {
+              if (!this.session) return;
+              this.session = { ...this.session, notifications: notifRes.notifications };
+              this.updateMemberBarBadges();
+            }).catch(() => {});
           },
           onPaymentConfirmed: (sub) => {
             this.session = { ...this.session!, subscription: sub };
@@ -546,7 +761,12 @@ export class NovexiaSaasShell {
     if (this.route === 'admin' && this.session!.user.role === 'ADMIN') {
       const host = el('div', 'max-w-7xl mx-auto');
       content.appendChild(host);
-      void this.adminCtrl.loadAndRender(host);
+      void this.adminCtrl.loadAndRender(host, {
+        onPendingCountChanged: (count) => {
+          this.pendingAdminCount = count;
+          this.updateMemberBarBadges();
+        },
+      });
       return;
     }
 

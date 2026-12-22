@@ -51,12 +51,13 @@ service cloud.firestore {
 
     function isValidNotificationReadUpdate(data) {
       return data.keys().hasAll(['userId', 'kind', 'title', 'message', 'read', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'kind', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'kind', 'title', 'message', 'read', 'createdAt', 'relatedRequestId'])
         && data.userId == existing().userId
         && data.kind == existing().kind
         && data.title == existing().title
         && data.message == existing().message
         && data.createdAt == existing().createdAt
+        && (!('relatedRequestId' in data) || data.relatedRequestId == existing().get('relatedRequestId', null))
         && data.read is bool;
     }
 
@@ -68,6 +69,22 @@ service cloud.firestore {
         && data.direction in ['BUY', 'SELL', 'NO TRADE']
         && data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
         && data.confluenceScore is number && data.confluenceScore >= 0 && data.confluenceScore <= 100
+        && data.createdAt == request.time;
+    }
+
+    function isValidManualPaymentRequest(data) {
+      return data.keys().hasAll(['userId', 'userName', 'userEmail', 'network', 'walletAddress', 'amountUsdt', 'txId', 'status', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'userName', 'userEmail', 'network', 'walletAddress', 'amountUsdt', 'txId', 'status', 'createdAt'])
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 254
+        && data.userEmail == request.auth.token.email
+        && data.network in ['TRC20', 'BEP20', 'ERC20']
+        && data.walletAddress is string && data.walletAddress.size() >= 10 && data.walletAddress.size() <= 128
+        && data.amountUsdt is number && data.amountUsdt == 9
+        && data.txId is string && data.txId.size() >= 64 && data.txId.size() <= 66
+        && data.txId.matches('^(0x)?[a-fA-F0-9]{64}$')
+        && data.status == 'PENDING_VALIDATION'
         && data.createdAt == request.time;
     }
 
@@ -101,16 +118,28 @@ service cloud.firestore {
 
     // Payment invoices: owner reads own; writes strictly server-side
     match /payment_invoices/{invoiceId} {
-      allow get: if isValidId(invoiceId) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(invoiceId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create, update, delete: if false;
     }
 
     // Verified payment transactions: owner reads own; writes strictly server-side
     match /payment_transactions/{txKey} {
-      allow get: if isValidId(txKey) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(txKey) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create, update, delete: if false;
+    }
+
+    // Manual payment proof requests:
+    // - Client may ONLY create a PENDING_VALIDATION proof for themselves (amount fixed to 9, verified email, server timestamp).
+    // - Client can ONLY read their own requests.
+    // - Admin can read all requests.
+    // - Updates/approvals/rejections/deletes are strictly FORBIDDEN from client SDKs (Cloud Functions / server only).
+    match /manual_payment_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(requestId) && isValidManualPaymentRequest(incoming());
+      allow update, delete: if false;
     }
 
     // Wallet settings: authenticated read, admin-only write via backend

@@ -1,8 +1,10 @@
 import { el } from './dom.ts';
 import { saasApi } from '../services/saasApi.ts';
+import { syncManualPaymentRequestToFirestore } from '../services/firestoreSync.ts';
 import {
   SUBSCRIPTION_DURATION_DAYS,
   SUBSCRIPTION_PRICE_USD,
+  type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
   type SubscriptionDto,
   type UsdtNetwork,
@@ -15,19 +17,33 @@ function statusBadgeClass(status: string): string {
   return 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]';
 }
 
+function manualStatusBadge(status: ManualPaymentRequestDto['status']): { label: string; cls: string } {
+  if (status === 'APPROVED') {
+    return { label: 'Approuvé', cls: 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' };
+  }
+  if (status === 'REJECTED') {
+    return { label: 'Refusé', cls: 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]' };
+  }
+  return { label: 'En attente de validation', cls: 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]' };
+}
+
 export function renderPaymentView(options: {
+  userName?: string;
   subscription: SubscriptionDto;
   networks: Array<{
     network: UsdtNetwork;
     chainName: string;
     enabled: boolean;
     configured: boolean;
+    address: string;
     tokenContract: string;
     minConfirmations: number;
   }>;
   activeInvoice: PaymentInvoiceDto | null;
   invoices: PaymentInvoiceDto[];
+  manualRequests: ManualPaymentRequestDto[];
   onInvoiceCreated: (invoice: PaymentInvoiceDto, sub: SubscriptionDto) => void;
+  onManualRequestSubmitted: (req: ManualPaymentRequestDto, sub: SubscriptionDto) => void;
   onPaymentConfirmed: (sub: SubscriptionDto) => void;
   onBackDashboard?: () => void;
 }): HTMLElement {
@@ -129,6 +145,176 @@ export function renderPaymentView(options: {
   }
   netSec.appendChild(netGrid);
   wrap.appendChild(netSec);
+
+  // ── Manual Payment Proof Section (TXID → Admin Validation) ─────────
+  const manualCard = el('section', 'rounded-2xl border border-[#D4AF37]/35 bg-[#0D1119] p-6 space-y-4');
+  const mHead = el('div', 'flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.08]');
+  const mTitle = el('div', 'space-y-0.5');
+  mTitle.append(
+    el('h2', 'font-[Manrope] text-base font-extrabold text-white', 'Paiement manuel — Envoyer ma preuve (TXID)'),
+    el('p', 'text-xs text-[#94A3B8]', 'Transférez 9 USD en USDT vers le portefeuille ci-dessous puis soumettez votre TXID pour validation administrateur (aucune activation automatique).'),
+  );
+  mHead.append(
+    mTitle,
+    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', `${SUBSCRIPTION_PRICE_USD} USD / mois`),
+  );
+  manualCard.appendChild(mHead);
+
+  const manualNetSelect = document.createElement('select');
+  manualNetSelect.className = 'w-full px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs text-white';
+  const configuredNets = options.networks.filter((n) => n.enabled && n.configured && n.address);
+  const netList = configuredNets.length > 0 ? configuredNets : options.networks;
+  for (const n of netList) {
+    const opt = document.createElement('option');
+    opt.value = n.network;
+    opt.textContent = `${n.chainName}${n.enabled && n.configured ? '' : ' (non configuré)'}`;
+    opt.disabled = !n.enabled || !n.configured;
+    manualNetSelect.appendChild(opt);
+  }
+  const preferredDefault = configuredNets.find((n) => n.network === 'TRC20') ?? configuredNets[0];
+  if (preferredDefault) {
+    manualNetSelect.value = preferredDefault.network;
+  }
+
+  const walletDisplay = document.createElement('input');
+  walletDisplay.type = 'text';
+  walletDisplay.readOnly = true;
+  walletDisplay.className = 'flex-1 min-w-0 px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.12] text-xs font-mono text-white';
+
+  const copyWalletBtn = el(
+    'button',
+    'px-4 py-2.5 rounded-lg border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 cursor-pointer whitespace-nowrap disabled:opacity-40',
+    'Copier',
+  );
+  copyWalletBtn.type = 'button';
+
+  const txIdInput = document.createElement('input');
+  txIdInput.type = 'text';
+  txIdInput.className = 'flex-1 min-w-0 px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs font-mono text-white placeholder-[#64748B] focus:outline-none focus:border-[#D4AF37]';
+
+  const syncSelectedWallet = () => {
+    const sel = options.networks.find((n) => n.network === manualNetSelect.value);
+    const hasAddr = Boolean(sel?.enabled && sel?.configured && sel.address);
+    walletDisplay.value = hasAddr && sel ? sel.address : 'Adresse non configurée par l’administrateur';
+    copyWalletBtn.disabled = !hasAddr;
+    txIdInput.placeholder = manualNetSelect.value === 'TRC20'
+      ? 'TXID TRON (64 caractères hexadécimaux)...'
+      : 'TXID EVM (0x + 64 caractères hexadécimaux)...';
+  };
+  syncSelectedWallet();
+  manualNetSelect.addEventListener('change', syncSelectedWallet);
+
+  copyWalletBtn.addEventListener('click', async () => {
+    const sel = options.networks.find((n) => n.network === manualNetSelect.value);
+    if (!sel?.address) return;
+    try {
+      await navigator.clipboard.writeText(sel.address);
+      copyWalletBtn.textContent = 'Copié ✓';
+      setTimeout(() => (copyWalletBtn.textContent = 'Copier'), 1800);
+    } catch {
+      walletDisplay.select();
+    }
+  });
+
+  const mForm = document.createElement('form');
+  mForm.className = 'space-y-3';
+  const mTopGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-3');
+  const netFld = el('div', 'space-y-1');
+  netFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'Réseau de paiement'), manualNetSelect);
+
+  const addrFld = el('div', 'space-y-1');
+  addrFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'Adresse du portefeuille administrateur'));
+  const addrInputRow = el('div', 'flex gap-2');
+  addrInputRow.append(walletDisplay, copyWalletBtn);
+  addrFld.appendChild(addrInputRow);
+
+  mTopGrid.append(netFld, addrFld);
+
+  const txFld = el('div', 'space-y-1');
+  txFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'TXID de la transaction'));
+  const txSubmitRow = el('div', 'flex flex-col sm:flex-row gap-2');
+  const sendProofBtn = el(
+    'button',
+    'px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] transition cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed',
+    'Envoyer ma preuve de paiement',
+  );
+  sendProofBtn.type = 'submit';
+  sendProofBtn.disabled = configuredNets.length === 0;
+  txSubmitRow.append(txIdInput, sendProofBtn);
+  txFld.appendChild(txSubmitRow);
+
+  mForm.append(mTopGrid, txFld);
+  mForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const txVal = txIdInput.value.trim();
+    const netVal = manualNetSelect.value as UsdtNetwork;
+    if (!txVal) {
+      showFeedback('err', 'Veuillez saisir le TXID de votre transaction avant d’envoyer.');
+      return;
+    }
+    sendProofBtn.disabled = true;
+    sendProofBtn.textContent = 'Envoi en cours…';
+    try {
+      const res = await saasApi.submitManualPaymentRequest(netVal, txVal);
+      // Mirror to Cloud Firestore if user has a verified Firebase Auth session (non-blocking)
+      void syncManualPaymentRequestToFirestore({
+        requestId: res.request.id,
+        userName: options.userName ?? res.request.userName,
+        network: netVal,
+        walletAddress: res.request.walletAddress,
+        txId: res.request.txId,
+      });
+      txIdInput.value = '';
+      showFeedback('warn', 'En attente de validation — Votre preuve de paiement a été transmise à l’administrateur. L’abonnement sera activé après vérification blockchain et approbation.');
+      options.onManualRequestSubmitted(res.request, res.subscription);
+    } catch (err) {
+      showFeedback('err', err instanceof Error ? err.message : 'Erreur lors de l’envoi de votre preuve.');
+    } finally {
+      sendProofBtn.disabled = configuredNets.length === 0;
+      sendProofBtn.textContent = 'Envoyer ma preuve de paiement';
+    }
+  });
+  manualCard.appendChild(mForm);
+
+  // Client's own submitted manual payment requests
+  if (options.manualRequests.length > 0) {
+    const reqList = el('div', 'pt-3 border-t border-white/[0.08] space-y-2');
+    reqList.appendChild(el('h3', 'text-xs font-bold uppercase tracking-wider text-[#94A3B8]', 'Mes demandes de validation manuelle'));
+    for (const r of options.manualRequests) {
+      const badge = manualStatusBadge(r.status);
+      const item = el('div', 'rounded-xl bg-[#06080D]/90 border border-white/[0.08] p-3.5 text-xs space-y-1.5');
+      const rTop = el('div', 'flex flex-wrap items-center justify-between gap-2');
+      rTop.append(
+        el('span', 'font-bold text-white', `${r.amountUsdt.toFixed(2)} USDT · ${r.chainName}`),
+        el('span', `px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${badge.cls}`, badge.label),
+      );
+      item.append(
+        rTop,
+        el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID : ${r.txId}`),
+        el('div', 'text-[10px] font-mono text-[#64748B]', `Envoyée le : ${r.createdAtUtc}`),
+      );
+      if (r.status === 'APPROVED' && r.subscriptionExpiresAtUtc) {
+        item.appendChild(
+          el('div', 'text-[11px] text-[#6EE7B7]', `Abonnement activé du ${r.subscriptionStartAtUtc ?? '—'} au ${r.subscriptionExpiresAtUtc}`),
+        );
+      }
+      if (r.status === 'REJECTED' && r.rejectionReason) {
+        item.appendChild(
+          el('div', 'text-[11px] text-[#FCA5A5]', `Motif du refus : ${r.rejectionReason}`),
+        );
+      }
+      if (r.explorerTxUrl) {
+        const ex = el('a', 'inline-block text-[11px] font-semibold text-[#F0D98A] hover:underline', 'Voir sur l’explorateur blockchain ↗');
+        ex.setAttribute('href', r.explorerTxUrl);
+        ex.setAttribute('target', '_blank');
+        ex.setAttribute('rel', 'noopener noreferrer');
+        item.appendChild(ex);
+      }
+      reqList.appendChild(item);
+    }
+    manualCard.appendChild(reqList);
+  }
+  wrap.appendChild(manualCard);
 
   // Active Invoice Card with REAL Scannable QR Code
   if (options.activeInvoice) {

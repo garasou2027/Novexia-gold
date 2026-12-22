@@ -2,6 +2,8 @@ import type {
   AdminAuditLogDto,
   AppDistributionSettingsDto,
   AuthSessionPayload,
+  ManualPaymentRequestDto,
+  NotificationDto,
   PaymentInvoiceDto,
   PaymentTransactionDto,
   ProfileDto,
@@ -188,6 +190,10 @@ export const saasApi = {
     });
   },
 
+  getNotifications(): Promise<{ notifications: NotificationDto[]; unreadCount: number }> {
+    return saasFetch('/api/saas/notifications');
+  },
+
   markNotificationRead(id: string): Promise<{ ok: boolean }> {
     return saasFetch(`/api/saas/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
   },
@@ -208,11 +214,26 @@ export const saasApi = {
       chainName: string;
       enabled: boolean;
       configured: boolean;
+      address: string;
       tokenContract: string;
       minConfirmations: number;
     }>;
   }> {
     return saasFetch('/api/saas/payments/networks');
+  },
+
+  listManualRequests(): Promise<{ requests: ManualPaymentRequestDto[] }> {
+    return saasFetch('/api/saas/payments/manual-requests');
+  },
+
+  submitManualPaymentRequest(
+    network: UsdtNetwork,
+    txId: string,
+  ): Promise<{ request: ManualPaymentRequestDto; subscription: SubscriptionDto; message: string }> {
+    return saasFetch('/api/saas/payments/manual-requests', {
+      method: 'POST',
+      body: JSON.stringify({ network, txId }),
+    });
   },
 
   createInvoice(network: UsdtNetwork): Promise<{ invoice: PaymentInvoiceDto; subscription: SubscriptionDto }> {
@@ -294,6 +315,36 @@ export const saasApi = {
 
   getAdminPayments(): Promise<{ invoices: PaymentInvoiceDto[]; transactions: PaymentTransactionDto[] }> {
     return saasFetch('/api/saas/admin/payments');
+  },
+
+  getAdminManualRequests(): Promise<{ requests: ManualPaymentRequestDto[]; pendingCount: number }> {
+    return saasFetch('/api/saas/admin/manual-requests');
+  },
+
+  getAdminPendingCount(): Promise<{ pendingCount: number }> {
+    return saasFetch('/api/saas/admin/pending-count');
+  },
+
+  verifyAdminManualRequestChain(requestId: string): Promise<{
+    ok: boolean;
+    verificationStatus: string;
+    summary: string;
+    request: ManualPaymentRequestDto;
+  }> {
+    return saasFetch(`/api/saas/admin/manual-requests/${encodeURIComponent(requestId)}/verify-chain`, {
+      method: 'POST',
+    });
+  },
+
+  reviewAdminManualRequest(
+    requestId: string,
+    decision: 'APPROVE' | 'REJECT',
+    reason = '',
+  ): Promise<{ request: ManualPaymentRequestDto; subscription: SubscriptionDto }> {
+    return saasFetch(`/api/saas/admin/manual-requests/${encodeURIComponent(requestId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, reason }),
+    });
   },
 
   reviewAdminPayment(

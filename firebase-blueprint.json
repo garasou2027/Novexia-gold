@@ -117,17 +117,51 @@
     },
     "Notification": {
       "title": "Notification",
-      "description": "Per-user subscription and payment notifications.",
+      "description": "Per-user subscription, payment request, approval, rejection, and expiry notifications.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "maxLength": 40 },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "PAYMENT_REQUEST_SUBMITTED",
+            "PAYMENT_APPROVED",
+            "PAYMENT_REJECTED",
+            "PAYMENT_RECEIVED",
+            "PAYMENT_CONFIRMED",
+            "SUBSCRIPTION_ACTIVATED",
+            "SUBSCRIPTION_EXPIRING",
+            "SUBSCRIPTION_EXPIRED",
+            "SECURITY"
+          ],
+          "maxLength": 40
+        },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
         "message": { "type": "string", "minLength": 1, "maxLength": 500 },
         "read": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "kind", "title", "message", "read", "createdAt"]
+    },
+    "ManualPaymentRequest": {
+      "title": "ManualPaymentRequest",
+      "description": "Client-submitted USDT TXID proof awaiting admin verification and approval.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "network": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "walletAddress": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "amountUsdt": { "type": "number" },
+        "txId": { "type": "string", "minLength": 64, "maxLength": 66, "pattern": "^(0x)?[a-fA-F0-9]{64}$" },
+        "status": { "type": "string", "enum": ["PENDING_VALIDATION", "APPROVED", "REJECTED"] },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "reviewedBy": { "type": "string", "maxLength": 254 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "userEmail", "network", "walletAddress", "amountUsdt", "txId", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -140,6 +174,7 @@
     "/admins/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Admin role membership lookup collection." },
     "/admin_audit_logs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Immutable admin audit log." },
     "/signal_history/{signalId}": { "schema": { "$ref": "#/entities/SignalHistory" }, "description": "Per-user saved XAUUSD signals." },
-    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Per-user billing and signal alerts." }
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Per-user billing, payment validation, and expiry alerts." },
+    "/manual_payment_requests/{requestId}": { "schema": { "$ref": "#/entities/ManualPaymentRequest" }, "description": "Client-submitted manual USDT TXID requests. Clients may create PENDING_VALIDATION only and read their own; updates/approvals strictly server-side." }
   }
 }

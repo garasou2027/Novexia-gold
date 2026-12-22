@@ -115,6 +115,9 @@ export interface SubscriptionDto {
 export interface NotificationDto {
   id: string;
   kind:
+    | 'PAYMENT_REQUEST_SUBMITTED'
+    | 'PAYMENT_APPROVED'
+    | 'PAYMENT_REJECTED'
     | 'PAYMENT_RECEIVED'
     | 'PAYMENT_CONFIRMED'
     | 'SUBSCRIPTION_ACTIVATED'
@@ -125,6 +128,42 @@ export interface NotificationDto {
   message: string;
   read: boolean;
   createdAtUtc: string;
+  relatedRequestId?: string | null;
+}
+
+export type ManualPaymentStatus = 'PENDING_VALIDATION' | 'APPROVED' | 'REJECTED';
+
+export interface ManualPaymentRequestDto {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  network: UsdtNetwork;
+  chainName: string;
+  walletAddress: string;
+  amountUsdt: number;
+  txId: string;
+  explorerTxUrl: string;
+  status: ManualPaymentStatus;
+  chainVerified: boolean;
+  chainCheckStatus: TxVerificationStatus | 'NOT_CHECKED';
+  chainCheckSummary: string;
+  chainConfirmations: number;
+  chainAmountUsdt: number | null;
+  rejectionReason: string;
+  reviewNote: string;
+  reviewedBy: string | null;
+  reviewedAtUtc: string | null;
+  subscriptionStartAtUtc: string | null;
+  subscriptionExpiresAtUtc: string | null;
+  createdAtMs: number;
+  createdAtUtc: string;
+}
+
+export function buildExplorerTxUrl(network: UsdtNetwork, txId: string): string {
+  const clean = txId.trim();
+  if (!clean) return '';
+  return `${OFFICIAL_USDT_CONTRACTS[network].explorerTxPrefix}${encodeURIComponent(clean)}`;
 }
 
 export interface PaymentInvoiceDto {
