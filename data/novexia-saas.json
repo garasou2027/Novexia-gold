@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "users": [
+    {
+      "id": "adm_4053926f-c94d-4aae-8e28-de41f5d86ed8",
+      "email": "garasou2008@hotmail.fr",
+      "fullName": "Administrateur NOVEXIA",
+      "passwordHash": "scrypt:9b1253bfc159113c2971c3cc84043b17:29f2bf31c558cad307b033b4e672e9ce14197b38f5ec409bbe48a273738eadcbce6313d4720ea8f4a16651a7335ee2cf4badc353d470ab0a0b3620f6061073c5",
+      "emailVerified": true,
+      "emailVerifyTokenHash": null,
+      "role": "ADMIN",
+      "accountStatus": "ACTIVE",
+      "authProvider": "email",
+      "googleSub": null,
+      "createdAtUtc": "22/12/2026 00:25:16 UTC",
+      "updatedAtUtc": "22/12/2026 00:25:16 UTC"
+    }
+  ],
+  "profiles": [
+    {
+      "userId": "adm_4053926f-c94d-4aae-8e28-de41f5d86ed8",
+      "displayName": "Administrateur NOVEXIA",
+      "preferredTimeframe": "M15",
+      "timezone": "Africa/Algiers",
+      "updatedAtUtc": "22/12/2026 00:25:16 UTC"
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "sub_0a6f8f0e-6ff1-42a5-8900-669e9484104f",
+      "userId": "adm_4053926f-c94d-4aae-8e28-de41f5d86ed8",
+      "status": "PENDING_PAYMENT",
+      "planName": "NOVEXIA GOLD IA Premium",
+      "priceUsd": 9,
+      "startAtMs": null,
+      "startAtUtc": null,
+      "expiresAtMs": null,
+      "expiresAtUtc": null,
+      "lastRenewedAtUtc": null,
+      "adminNote": "",
+      "updatedAtUtc": "22/12/2026 00:46:30 UTC"
+    }
+  ],
+  "paymentInvoices": [
+    {
+      "id": "inv_76d80e6c-3cea-4ce4-bfb9-8f08300ed959",
+      "userId": "adm_4053926f-c94d-4aae-8e28-de41f5d86ed8",
+      "network": "TRC20",
+      "chainName": "TRON (TRC20)",
+      "tokenContract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "destinationAddress": "THQ8gscNkG88MEZxuTUh5M64uYiNTVzqaN",
+      "expectedAmountUsdt": 9,
+      "status": "PENDING",
+      "submittedTxHash": null,
+      "createdAtMs": 1797900390404,
+      "createdAtUtc": "22/12/2026 00:46:30 UTC",
+      "expiresAtMs": 1797907590404,
+      "expiresAtUtc": "22/12/2026 02:46:30 UTC",
+      "confirmedAtUtc": null,
+      "lastError": null
+    }
+  ],
+  "paymentTransactions": [],
+  "walletSettings": [
+    {
+      "network": "TRC20",
+      "chainName": "TRON (TRC20)",
+      "enabled": true,
+      "configured": true,
+      "address": "THQ8gscNkG88MEZxuTUh5M64uYiNTVzqaN",
+      "tokenContract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "decimals": 6,
+      "minConfirmations": 19,
+      "updatedBy": "env",
+      "updatedAtUtc": "22/12/2026 00:25:16 UTC"
+    },
+    {
+      "network": "BEP20",
+      "chainName": "BNB Smart Chain (BEP20)",
+      "enabled": true,
+      "configured": true,
+      "address": "0xc8e0cff9b1537b0815fbb32251cd2d48f023c2df",
+      "tokenContract": "0x55d398326f99059fF775485246999027B3197955",
+      "decimals": 18,
+      "minConfirmations": 15,
+      "updatedBy": "env",
+      "updatedAtUtc": "22/12/2026 00:25:16 UTC"
+    },
+    {
+      "network": "ERC20",
+      "chainName": "Ethereum (ERC20)",
+      "enabled": true,
+      "configured": true,
+      "address": "0xc8e0cff9b1537b0815fbb32251cd2d48f023c2df",
+      "tokenContract": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "decimals": 6,
+      "minConfirmations": 12,
+      "updatedBy": "env",
+      "updatedAtUtc": "22/12/2026 00:25:16 UTC"
+    }
+  ],
+  "adminUsers": [
+    {
+      "userId": "adm_4053926f-c94d-4aae-8e28-de41f5d86ed8",
+      "grantedBy": "env",
+      "createdAtUtc": "22/12/2026 00:25:16 UTC"
+    }
+  ],
+  "adminAuditLogs": [],
+  "passwordResetTokens": [],
+  "signalHistory": [],
+  "sessions": [],
+  "notifications": [],
+  "bootstrapAdminHash": null,
+  "appSettings": {
+    "officialSiteUrl": "https://ais-pre-wztshrietvungzznsxywzf-21674051607.europe-west2.run.app",
+    "apkEnabled": false,
+    "apkSource": "none",
+    "apkUrl": "",
+    "apkUploadedFileName": "",
+    "apkOfficialFileName": "",
+    "apkVersion": "",
+    "apkSizeBytes": 0,
+    "apkSizeLabel": "",
+    "apkUpdatedAt": "",
+    "apkChangelog": "",
+    "apkSha256": "",
+    "apkVerified": false,
+    "apkVerifiedAtUtc": null,
+    "apkVerificationNote": "Aucun fichier APK officiel publié pour le moment.",
+    "updatedBy": "owner-request",
+    "updatedAtUtc": "2026-12-22T01:53:02.190Z"
+  }
+}

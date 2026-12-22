@@ -10,11 +10,13 @@ import {
   USDT_NETWORKS,
   type AccountStatus,
   type AdminAuditLogDto,
+  type AppDistributionSettingsDto,
   type InvoiceStatus,
   type NotificationDto,
   type PaymentInvoiceDto,
   type PaymentTransactionDto,
   type ProfileDto,
+  type PublicAppDistributionDto,
   type PublicUserDto,
   type SavedSignalDto,
   type SubscriptionDto,
@@ -24,6 +26,7 @@ import {
   type UserRole,
   type WalletSettingDto,
 } from '../../src/saas/types.ts';
+import { computeSha256Hex, formatFileSize, sanitizeApkFilename } from './appRelease.ts';
 import { formatDualTimestamp } from '../../src/xauusd/timeframes.ts';
 import {
   generateOpaqueToken,
@@ -141,11 +144,13 @@ interface SaasDatabase {
   sessions: StoredSession[];
   notifications: StoredNotification[];
   bootstrapAdminHash: string | null;
+  appSettings: AppDistributionSettingsDto;
 }
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const STORE_PATH = path.resolve(process.cwd(), 'data', 'novexia-saas.json');
 const BACKUP_DIR = path.resolve(process.cwd(), 'data', 'backups');
+const RELEASES_DIR = path.resolve(process.cwd(), 'data', 'releases');
 const MAX_BACKUPS = 5;
 
 function nowUtc(nowMs = Date.now()): string {
@@ -172,6 +177,28 @@ function defaultWallets(): WalletSettingDto[] {
   });
 }
 
+function defaultAppSettings(): AppDistributionSettingsDto {
+  return {
+    officialSiteUrl: '',
+    apkEnabled: false,
+    apkSource: 'none',
+    apkUrl: '',
+    apkUploadedFileName: '',
+    apkOfficialFileName: '',
+    apkVersion: '',
+    apkSizeBytes: 0,
+    apkSizeLabel: '',
+    apkUpdatedAt: '',
+    apkChangelog: '',
+    apkSha256: '',
+    apkVerified: false,
+    apkVerifiedAtUtc: null,
+    apkVerificationNote: 'Aucun fichier APK officiel publié pour le moment.',
+    updatedBy: 'system',
+    updatedAtUtc: nowUtc(),
+  };
+}
+
 function emptyDb(): SaasDatabase {
   return {
     version: 1,
@@ -188,12 +215,14 @@ function emptyDb(): SaasDatabase {
     sessions: [],
     notifications: [],
     bootstrapAdminHash: null,
+    appSettings: defaultAppSettings(),
   };
 }
 
 export class SaasStore {
   private db: SaasDatabase;
   private readonly diskDisabled: boolean;
+  private memUploadedApk: Buffer | null = null;
 
   constructor(options?: { disableDisk?: boolean }) {
     this.diskDisabled = options?.disableDisk ?? process.env.NOVEXIA_DISABLE_DISK_STORE === '1';
@@ -227,6 +256,10 @@ export class SaasStore {
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
         notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
         bootstrapAdminHash: typeof parsed.bootstrapAdminHash === 'string' ? parsed.bootstrapAdminHash : null,
+        appSettings:
+          parsed.appSettings && typeof parsed.appSettings === 'object'
+            ? { ...defaultAppSettings(), ...parsed.appSettings }
+            : defaultAppSettings(),
       };
     } catch {
       return emptyDb();
@@ -1349,6 +1382,337 @@ export class SaasStore {
 
   adminListAuditLogs(limit = 100): AdminAuditLogDto[] {
     return this.db.adminAuditLogs.slice(0, limit);
+  }
+
+  // ── Official Site & Android APK Distribution ────────────────────
+  getAppSettings(): AppDistributionSettingsDto {
+    const s = this.db.appSettings ?? defaultAppSettings();
+    return { ...s };
+  }
+
+  getUploadedApkPath(): string | null {
+    const s = this.db.appSettings;
+    if (!s || s.apkSource !== 'uploaded' || !s.apkUploadedFileName) return null;
+    const safe = sanitizeApkFilename(s.apkUploadedFileName);
+    return path.join(RELEASES_DIR, safe);
+  }
+
+  getUploadedApkBuffer(): { buffer: Buffer; fileName: string; sha256: string } | null {
+    const s = this.db.appSettings;
+    if (!s || s.apkSource !== 'uploaded' || !s.apkUploadedFileName) return null;
+    const fileName = sanitizeApkFilename(s.apkOfficialFileName || s.apkUploadedFileName);
+    if (this.diskDisabled) {
+      if (!this.memUploadedApk) return null;
+      return {
+        buffer: this.memUploadedApk,
+        fileName,
+        sha256: computeSha256Hex(this.memUploadedApk),
+      };
+    }
+    const full = this.getUploadedApkPath();
+    if (!full || !fs.existsSync(full)) return null;
+    try {
+      const buf = fs.readFileSync(full);
+      if (buf.length === 0) return null;
+      return { buffer: buf, fileName, sha256: computeSha256Hex(buf) };
+    } catch {
+      return null;
+    }
+  }
+
+  private uploadedFileActuallyExists(): boolean {
+    const s = this.db.appSettings;
+    if (!s || s.apkSource !== 'uploaded' || !s.apkUploadedFileName) return false;
+    if (this.diskDisabled) {
+      return this.memUploadedApk !== null && this.memUploadedApk.length > 0;
+    }
+    const full = this.getUploadedApkPath();
+    if (!full) return false;
+    try {
+      return fs.existsSync(full) && fs.statSync(full).size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  getPublicAppDistribution(): PublicAppDistributionDto {
+    const s = this.db.appSettings ?? defaultAppSettings();
+    const officialSiteConfigured = Boolean(s.officialSiteUrl && s.officialSiteUrl.startsWith('https://'));
+
+    let apkVerified = s.apkVerified;
+    let apkDownloadUrl = '';
+    let statusMessage = '';
+
+    if (s.apkSource === 'uploaded') {
+      const exists = this.uploadedFileActuallyExists();
+      if (!exists) {
+        apkVerified = false;
+        statusMessage = 'Fichier APK introuvable sur le serveur. Veuillez republier une version officielle.';
+      } else if (!s.apkEnabled) {
+        statusMessage = 'Téléchargement temporairement désactivé par l’administrateur.';
+      } else if (!s.apkVerified) {
+        statusMessage = s.apkVerificationNote || 'Fichier APK en attente de validation.';
+      } else {
+        apkDownloadUrl = '/api/saas/app/download';
+        statusMessage = 'Application officielle Android vérifiée et prête au téléchargement.';
+      }
+    } else if (s.apkSource === 'external' && s.apkUrl.startsWith('https://')) {
+      if (!s.apkEnabled) {
+        statusMessage = 'Téléchargement temporairement désactivé par l’administrateur.';
+      } else if (!s.apkVerified) {
+        statusMessage = s.apkVerificationNote || 'Fichier APK externe non vérifié. Cliquez sur Vérifier dans le panneau Admin.';
+      } else {
+        apkDownloadUrl = s.apkUrl;
+        statusMessage = 'Lien HTTPS officiel vérifié et prêt au téléchargement.';
+      }
+    } else {
+      apkVerified = false;
+      statusMessage = s.apkEnabled
+        ? 'Aucun fichier APK officiel n’a encore été publié par l’administrateur.'
+        : 'APK officiel en attente de publication par l’administrateur.';
+    }
+
+    return {
+      officialSiteUrl: officialSiteConfigured ? s.officialSiteUrl : '',
+      officialSiteConfigured,
+      apkAvailable: Boolean(s.apkEnabled && apkVerified && apkDownloadUrl),
+      apkEnabled: s.apkEnabled,
+      apkVerified,
+      apkDownloadUrl,
+      apkOfficialFileName: s.apkOfficialFileName,
+      apkVersion: s.apkVersion,
+      apkSizeLabel: s.apkSizeLabel,
+      apkUpdatedAt: s.apkUpdatedAt,
+      apkChangelog: s.apkChangelog,
+      apkSha256: s.apkSha256,
+      apkStatusMessage: statusMessage,
+    };
+  }
+
+  updateAppSettings(
+    admin: PublicUserDto,
+    patch: {
+      officialSiteUrl?: string;
+      apkEnabled?: boolean;
+      apkUrl?: string;
+      apkOfficialFileName?: string;
+      apkVersion?: string;
+      apkSizeLabel?: string;
+      apkUpdatedAt?: string;
+      apkChangelog?: string;
+      apkSha256?: string;
+      apkVerified?: boolean;
+      apkVerificationNote?: string;
+      apkVerifiedAtUtc?: string | null;
+    },
+  ): AppDistributionSettingsDto {
+    const s = this.db.appSettings;
+    const before = JSON.stringify({
+      officialSiteUrl: s.officialSiteUrl,
+      apkEnabled: s.apkEnabled,
+      apkSource: s.apkSource,
+      apkUrl: s.apkUrl,
+      apkVersion: s.apkVersion,
+      apkVerified: s.apkVerified,
+    });
+
+    if (patch.officialSiteUrl !== undefined) {
+      s.officialSiteUrl = patch.officialSiteUrl.trim();
+    }
+    if (patch.apkEnabled !== undefined) {
+      s.apkEnabled = patch.apkEnabled;
+    }
+    if (patch.apkVersion !== undefined) {
+      s.apkVersion = patch.apkVersion.trim().slice(0, 40);
+    }
+    if (patch.apkSizeLabel !== undefined) {
+      s.apkSizeLabel = patch.apkSizeLabel.trim().slice(0, 40);
+    }
+    if (patch.apkUpdatedAt !== undefined) {
+      s.apkUpdatedAt = patch.apkUpdatedAt.trim().slice(0, 40);
+    }
+    if (patch.apkChangelog !== undefined) {
+      s.apkChangelog = patch.apkChangelog.trim().slice(0, 1000);
+    }
+    if (patch.apkOfficialFileName !== undefined) {
+      s.apkOfficialFileName = patch.apkOfficialFileName ? sanitizeApkFilename(patch.apkOfficialFileName) : '';
+    }
+
+    if (patch.apkUrl !== undefined) {
+      const nextUrl = patch.apkUrl.trim();
+      if (!nextUrl) {
+        if (s.apkSource === 'external') {
+          s.apkUrl = '';
+          s.apkSource = 'none';
+          s.apkVerified = false;
+          s.apkVerifiedAtUtc = null;
+          s.apkVerificationNote = 'Aucun fichier APK officiel publié pour le moment.';
+        }
+      } else {
+        // Switching to external URL removes any prior uploaded file safely
+        const urlChanged = s.apkSource !== 'external' || s.apkUrl !== nextUrl;
+        if (urlChanged) {
+          this.deleteUploadedApkFileOnDisk();
+          s.apkUploadedFileName = '';
+          s.apkSource = 'external';
+          s.apkUrl = nextUrl;
+          s.apkVerified = false;
+          s.apkVerifiedAtUtc = null;
+          s.apkVerificationNote = 'URL enregistrée. Cliquez sur « Vérifier le fichier APK » pour confirmer sa disponibilité.';
+          if (!patch.apkOfficialFileName) {
+            try {
+              s.apkOfficialFileName = sanitizeApkFilename(path.basename(new URL(nextUrl).pathname));
+            } catch {
+              s.apkOfficialFileName = 'novexia-gold-ia-official.apk';
+            }
+          }
+          if (!patch.apkSha256) {
+            s.apkSha256 = '';
+          }
+        }
+      }
+    }
+
+    if (patch.apkSha256 !== undefined) {
+      s.apkSha256 = patch.apkSha256.trim().toLowerCase().slice(0, 64);
+    }
+    if (patch.apkVerified !== undefined) {
+      s.apkVerified = patch.apkVerified;
+    }
+    if (patch.apkVerifiedAtUtc !== undefined) {
+      s.apkVerifiedAtUtc = patch.apkVerifiedAtUtc;
+    }
+    if (patch.apkVerificationNote !== undefined) {
+      s.apkVerificationNote = patch.apkVerificationNote.slice(0, 300);
+    }
+
+    s.updatedBy = admin.email;
+    s.updatedAtUtc = nowUtc();
+
+    const after = JSON.stringify({
+      officialSiteUrl: s.officialSiteUrl,
+      apkEnabled: s.apkEnabled,
+      apkSource: s.apkSource,
+      apkUrl: s.apkUrl,
+      apkVersion: s.apkVersion,
+      apkVerified: s.apkVerified,
+    });
+    this.logAdminAction(admin, 'APP_SETTINGS_UPDATED', 'app_settings', 'global', before, after);
+    this.persist();
+    return { ...s };
+  }
+
+  private deleteUploadedApkFileOnDisk(): void {
+    this.memUploadedApk = null;
+    if (this.diskDisabled) return;
+    const oldPath = this.getUploadedApkPath();
+    if (oldPath && fs.existsSync(oldPath)) {
+      try {
+        fs.unlinkSync(oldPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+  }
+
+  saveUploadedApk(
+    admin: PublicUserDto,
+    input: {
+      buffer: Buffer;
+      originalFileName: string;
+      version?: string;
+      changelog?: string;
+      updatedAt?: string;
+      enableNow?: boolean;
+    },
+  ): AppDistributionSettingsDto {
+    const s = this.db.appSettings;
+    const before = JSON.stringify({
+      apkSource: s.apkSource,
+      apkOfficialFileName: s.apkOfficialFileName,
+      apkVersion: s.apkVersion,
+      apkSha256: s.apkSha256,
+    });
+
+    const safeFileName = sanitizeApkFilename(input.originalFileName);
+    const sha256 = computeSha256Hex(input.buffer);
+    const sizeBytes = input.buffer.length;
+    const sizeLabel = formatFileSize(sizeBytes);
+    const storedName = `official-${Date.now()}-${safeFileName}`;
+
+    // Write new file first before removing old one
+    if (this.diskDisabled) {
+      this.memUploadedApk = Buffer.from(input.buffer);
+    } else {
+      fs.mkdirSync(RELEASES_DIR, { recursive: true });
+      const targetPath = path.join(RELEASES_DIR, storedName);
+      const tmpPath = `${targetPath}.tmp`;
+      fs.writeFileSync(tmpPath, input.buffer);
+      fs.renameSync(tmpPath, targetPath);
+      // Cleanup prior file if different
+      const prevPath = this.getUploadedApkPath();
+      if (prevPath && prevPath !== targetPath && fs.existsSync(prevPath)) {
+        try {
+          fs.unlinkSync(prevPath);
+        } catch {
+          // Ignore old cleanup failure
+        }
+      }
+    }
+
+    const utc = nowUtc();
+    s.apkSource = 'uploaded';
+    s.apkUrl = '';
+    s.apkUploadedFileName = storedName;
+    s.apkOfficialFileName = safeFileName;
+    s.apkSizeBytes = sizeBytes;
+    s.apkSizeLabel = sizeLabel;
+    s.apkSha256 = sha256;
+    s.apkVerified = true;
+    s.apkVerifiedAtUtc = utc;
+    s.apkVerificationNote = `Fichier officiel vérifié (${sizeLabel}, SHA-256 calculé automatiquement).`;
+    if (input.version && input.version.trim()) s.apkVersion = input.version.trim().slice(0, 40);
+    if (input.changelog !== undefined) s.apkChangelog = input.changelog.trim().slice(0, 1000);
+    s.apkUpdatedAt = (input.updatedAt && input.updatedAt.trim()) || utc.slice(0, 10);
+    if (input.enableNow !== undefined) s.apkEnabled = input.enableNow;
+    s.updatedBy = admin.email;
+    s.updatedAtUtc = utc;
+
+    const after = JSON.stringify({
+      apkSource: s.apkSource,
+      apkOfficialFileName: s.apkOfficialFileName,
+      apkVersion: s.apkVersion,
+      apkSha256: s.apkSha256,
+    });
+    this.logAdminAction(admin, 'APK_PUBLISHED', 'app_settings', safeFileName, before, after);
+    this.persist();
+    return { ...s };
+  }
+
+  removeUploadedApk(admin: PublicUserDto): AppDistributionSettingsDto {
+    const s = this.db.appSettings;
+    const before = JSON.stringify({
+      apkSource: s.apkSource,
+      apkOfficialFileName: s.apkOfficialFileName,
+      apkSha256: s.apkSha256,
+    });
+    this.deleteUploadedApkFileOnDisk();
+    s.apkSource = 'none';
+    s.apkUrl = '';
+    s.apkUploadedFileName = '';
+    s.apkOfficialFileName = '';
+    s.apkSizeBytes = 0;
+    s.apkSizeLabel = '';
+    s.apkSha256 = '';
+    s.apkVerified = false;
+    s.apkVerifiedAtUtc = null;
+    s.apkEnabled = false;
+    s.apkVerificationNote = 'Fichier APK supprimé par l’administrateur.';
+    s.updatedBy = admin.email;
+    s.updatedAtUtc = nowUtc();
+    this.logAdminAction(admin, 'APK_REMOVED', 'app_settings', 'global', before, '{"apkSource":"none"}');
+    this.persist();
+    return { ...s };
   }
 }
 

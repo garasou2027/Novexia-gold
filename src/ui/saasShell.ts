@@ -175,7 +175,19 @@ export class NovexiaSaasShell {
     this.networks = [];
     this.banner = null;
     this.route = 'landing';
+    void this.refreshOverview();
     this.render();
+  }
+
+  private async refreshOverview(): Promise<void> {
+    try {
+      this.overview = await saasApi.getOverview();
+      if (this.route === 'landing') {
+        this.render();
+      }
+    } catch {
+      // Keep last known overview
+    }
   }
 
   private async handleOpenAdminEntry(): Promise<void> {
@@ -397,6 +409,7 @@ export class NovexiaSaasShell {
           onBackHome: () => {
             this.banner = null;
             this.route = 'landing';
+            void this.refreshOverview();
             this.render();
           },
           onSuccess: (payload, notice) => void this.handleAuthSuccess(payload, notice),

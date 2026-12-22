@@ -214,3 +214,40 @@ export interface AuthSessionPayload {
   invoices: PaymentInvoiceDto[];
   token?: string;
 }
+
+export interface AppDistributionSettingsDto {
+  officialSiteUrl: string;
+  apkEnabled: boolean;
+  apkSource: 'none' | 'external' | 'uploaded';
+  apkUrl: string;
+  apkUploadedFileName: string;
+  apkOfficialFileName: string;
+  apkVersion: string;
+  apkSizeBytes: number;
+  apkSizeLabel: string;
+  apkUpdatedAt: string;
+  apkChangelog: string;
+  apkSha256: string;
+  apkVerified: boolean;
+  apkVerifiedAtUtc: string | null;
+  apkVerificationNote: string;
+  updatedBy: string;
+  updatedAtUtc: string;
+}
+
+export interface PublicAppDistributionDto {
+  officialSiteUrl: string;
+  officialSiteConfigured: boolean;
+  apkAvailable: boolean;
+  apkEnabled: boolean;
+  apkVerified: boolean;
+  apkDownloadUrl: string;
+  apkOfficialFileName: string;
+  apkVersion: string;
+  apkSizeLabel: string;
+  apkUpdatedAt: string;
+  apkChangelog: string;
+  apkSha256: string;
+  apkStatusMessage: string;
+}
+

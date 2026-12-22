@@ -21,6 +21,16 @@ import {
 } from './authMiddleware.ts';
 import { verifyUsdtOnChain } from './blockchainVerifier.ts';
 import {
+  MAX_APK_UPLOAD_BYTES,
+  formatFileSize,
+  isValidApkExtension,
+  isValidApkMagicBytes,
+  sanitizeApkFilename,
+  validateExternalApkUrl,
+  validateOfficialSiteUrl,
+  verifyRemoteApkExists,
+} from './appRelease.ts';
+import {
   SlidingRateLimiter,
   normalizeEmail,
   sanitizeText,
@@ -88,7 +98,34 @@ export function createSaasRouter(): Router {
       })),
       adminBootstrapRequired: !envAdminPasscode && !saasStore.hasAdminAccount(),
       smtpConfigured: Boolean(process.env.SMTP_HOST?.trim()),
+      appDistribution: saasStore.getPublicAppDistribution(),
     });
+  });
+
+  // Public Official Android APK Download (NO login or subscription required)
+  router.get('/app/download', (_req: Request, res: Response) => {
+    const pub = saasStore.getPublicAppDistribution();
+    if (!pub.apkEnabled) {
+      res.status(503).json({
+        error: 'APK_DISABLED',
+        message: 'Le téléchargement de l’application Android est temporairement désactivé par l’administrateur.',
+      });
+      return;
+    }
+    const file = saasStore.getUploadedApkBuffer();
+    if (!file || !pub.apkVerified) {
+      res.status(404).json({
+        error: 'APK_NOT_FOUND',
+        message: 'Aucun fichier APK officiel vérifié n’est disponible au téléchargement.',
+      });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.setHeader('Content-Length', String(file.buffer.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Novexia-Apk-Sha256', file.sha256);
+    res.send(file.buffer);
   });
 
   // ── Authentication ───────────────────────────────────────────────
@@ -750,6 +787,176 @@ export function createSaasRouter(): Router {
     );
     res.setHeader('Content-Disposition', `attachment; filename="${backup.filename ?? 'novexia-backup.json'}"`);
     res.json(backup.snapshot);
+  });
+
+  // ── Admin: Official Site & Android APK Distribution ─────────────
+  router.get('/admin/app-settings', requireAdmin, (_req: Request, res: Response) => {
+    res.json({
+      settings: saasStore.getAppSettings(),
+      publicDistribution: saasStore.getPublicAppDistribution(),
+    });
+  });
+
+  router.put('/admin/app-settings', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    let officialSiteUrl: string | undefined;
+    if (typeof body.officialSiteUrl === 'string') {
+      const check = validateOfficialSiteUrl(body.officialSiteUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: 'INVALID_SITE_URL', message: check.reason });
+        return;
+      }
+      officialSiteUrl = check.normalized;
+    }
+
+    let apkUrl: string | undefined;
+    if (typeof body.apkUrl === 'string') {
+      const check = validateExternalApkUrl(body.apkUrl);
+      if (!check.valid) {
+        res.status(400).json({ error: 'INVALID_APK_URL', message: check.reason });
+        return;
+      }
+      apkUrl = check.normalized;
+    }
+
+    const apkSha256 =
+      typeof body.apkSha256 === 'string' && body.apkSha256.trim()
+        ? body.apkSha256.trim().toLowerCase()
+        : body.apkSha256 === ''
+          ? ''
+          : undefined;
+    if (apkSha256 && !/^[a-f0-9]{64}$/.test(apkSha256)) {
+      res.status(400).json({ error: 'INVALID_SHA256', message: 'Le SHA-256 doit contenir exactement 64 caractères hexadécimaux.' });
+      return;
+    }
+
+    const updated = saasStore.updateAppSettings(getReqAuth(req)!.user, {
+      officialSiteUrl,
+      apkUrl,
+      apkEnabled: typeof body.apkEnabled === 'boolean' ? body.apkEnabled : undefined,
+      apkOfficialFileName: typeof body.apkOfficialFileName === 'string' ? body.apkOfficialFileName : undefined,
+      apkVersion: typeof body.apkVersion === 'string' ? body.apkVersion : undefined,
+      apkSizeLabel: typeof body.apkSizeLabel === 'string' ? body.apkSizeLabel : undefined,
+      apkUpdatedAt: typeof body.apkUpdatedAt === 'string' ? body.apkUpdatedAt : undefined,
+      apkChangelog: typeof body.apkChangelog === 'string' ? body.apkChangelog : undefined,
+      apkSha256,
+    });
+    res.json({
+      settings: updated,
+      publicDistribution: saasStore.getPublicAppDistribution(),
+    });
+  });
+
+  router.post('/admin/app-settings/verify-apk', requireAdmin, async (req: Request, res: Response) => {
+    const rawUrl =
+      typeof (req.body as Record<string, unknown>).apkUrl === 'string'
+        ? String((req.body as Record<string, unknown>).apkUrl).trim()
+        : saasStore.getAppSettings().apkUrl;
+
+    const current = saasStore.getAppSettings();
+    if (!rawUrl && current.apkSource === 'uploaded') {
+      const exists = saasStore.getUploadedApkBuffer();
+      const updated = saasStore.updateAppSettings(getReqAuth(req)!.user, {
+        apkVerified: Boolean(exists),
+        apkVerifiedAtUtc: exists ? new Date().toISOString() : null,
+        apkVerificationNote: exists
+          ? `Fichier officiel vérifié (${formatFileSize(exists.buffer.length)}, SHA-256 valide).`
+          : 'Fichier APK introuvable sur le serveur.',
+        ...(exists ? { apkSha256: exists.sha256, apkSizeLabel: formatFileSize(exists.buffer.length) } : {}),
+      });
+      res.json({
+        ok: Boolean(exists),
+        summary: updated.apkVerificationNote,
+        settings: updated,
+        publicDistribution: saasStore.getPublicAppDistribution(),
+      });
+      return;
+    }
+
+    const result = await verifyRemoteApkExists(rawUrl);
+    const updated = saasStore.updateAppSettings(getReqAuth(req)!.user, {
+      ...(rawUrl ? { apkUrl: rawUrl } : {}),
+      apkVerified: result.ok,
+      apkVerifiedAtUtc: result.ok ? new Date().toISOString() : null,
+      apkVerificationNote: result.summary,
+      ...(result.ok && result.contentLength ? { apkSizeLabel: formatFileSize(result.contentLength) } : {}),
+    });
+    res.status(result.ok ? 200 : 400).json({
+      ok: result.ok,
+      summary: result.summary,
+      settings: updated,
+      publicDistribution: saasStore.getPublicAppDistribution(),
+    });
+  });
+
+  router.post(
+    '/admin/app-settings/upload-apk',
+    requireAdmin,
+    express.raw({
+      type: ['application/vnd.android.package-archive', 'application/octet-stream'],
+      limit: MAX_APK_UPLOAD_BYTES,
+    }),
+    (req: Request, res: Response) => {
+      const rawName = sanitizeText(req.headers['x-apk-filename'], 120);
+      if (!rawName || !isValidApkExtension(rawName)) {
+        res.status(400).json({
+          error: 'INVALID_FILE_TYPE',
+          message: 'Seuls les fichiers Android officiels avec l’extension .apk sont autorisés.',
+        });
+        return;
+      }
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buf.length < 4) {
+        res.status(400).json({ error: 'EMPTY_FILE', message: 'Le fichier APK envoyé est vide.' });
+        return;
+      }
+      if (!isValidApkMagicBytes(buf)) {
+        res.status(400).json({
+          error: 'INVALID_APK_SIGNATURE',
+          message: 'Fichier rejeté : la signature binaire ne correspond pas à une archive Android APK valide.',
+        });
+        return;
+      }
+
+      const version = sanitizeText(req.headers['x-apk-version'], 40);
+      const updatedAt = sanitizeText(req.headers['x-apk-updated-at'], 40);
+      const changelogRaw = req.headers['x-apk-changelog'];
+      let changelog = '';
+      if (typeof changelogRaw === 'string') {
+        const sliced = changelogRaw.slice(0, 2000);
+        try {
+          changelog = decodeURIComponent(sliced);
+        } catch {
+          changelog = sanitizeText(sliced, 1200);
+        }
+      }
+      const enableNow = req.headers['x-apk-enabled'] !== 'false';
+
+      const updated = saasStore.saveUploadedApk(getReqAuth(req)!.user, {
+        buffer: buf,
+        originalFileName: sanitizeApkFilename(rawName),
+        version,
+        updatedAt,
+        changelog,
+        enableNow,
+      });
+
+      res.status(201).json({
+        ok: true,
+        message: `APK officiel publié : ${updated.apkOfficialFileName} (${updated.apkSizeLabel}).`,
+        settings: updated,
+        publicDistribution: saasStore.getPublicAppDistribution(),
+      });
+    },
+  );
+
+  router.delete('/admin/app-settings/uploaded-apk', requireAdmin, (req: Request, res: Response) => {
+    const updated = saasStore.removeUploadedApk(getReqAuth(req)!.user);
+    res.json({
+      ok: true,
+      settings: updated,
+      publicDistribution: saasStore.getPublicAppDistribution(),
+    });
   });
 
   return router;

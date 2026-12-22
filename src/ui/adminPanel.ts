@@ -2,6 +2,7 @@ import { el } from './dom.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import type {
   AdminAuditLogDto,
+  AppDistributionSettingsDto,
   AuthSessionPayload,
   PaymentInvoiceDto,
   PaymentTransactionDto,
@@ -11,7 +12,7 @@ import type {
   WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'app' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -84,6 +85,7 @@ export class AdminPanelController {
     transactions: [],
   };
   private wallets: WalletSettingDto[] = [];
+  private appSettings: AppDistributionSettingsDto | null = null;
   private logs: AdminAuditLogDto[] = [];
   private message: { kind: 'ok' | 'err'; text: string } | null = null;
   private host: HTMLElement | null = null;
@@ -96,17 +98,19 @@ export class AdminPanelController {
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, payRes, walRes, logRes] = await Promise.all([
+      const [stats, usersRes, payRes, walRes, appRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
         saasApi.getAdminPayments(),
         saasApi.getAdminWallets(),
+        saasApi.getAdminAppSettings(),
         saasApi.getAdminAuditLogs(),
       ]);
       this.stats = stats;
       this.users = usersRes.users;
       this.payments = payRes;
       this.wallets = walRes.wallets;
+      this.appSettings = appRes.settings;
       this.logs = logRes.logs;
     } catch (err) {
       this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Accès administrateur refusé.' };
@@ -178,6 +182,7 @@ export class AdminPanelController {
       { id: 'users', label: 'Utilisateurs & Abonnements' },
       { id: 'payments', label: 'Paiements USDT' },
       { id: 'wallets', label: 'Portefeuilles TRC20/BEP20/ERC20' },
+      { id: 'app', label: 'Application & Site Officiel' },
       { id: 'audit', label: 'Journal d’audit' },
     ];
     for (const t of tabs) {
@@ -428,6 +433,248 @@ export class AdminPanelController {
         grid.appendChild(card);
       }
       wrap.appendChild(grid);
+    } else if (this.subTab === 'app' && this.appSettings) {
+      const s = this.appSettings;
+      const box = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-[#0D1119] p-6 space-y-6');
+      const titleRow = el('div', 'flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]');
+      const tLeft = el('div', '');
+      tLeft.append(
+        el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', 'Gestion Officielle'),
+        el('h2', 'font-[Manrope] text-lg font-extrabold text-white', 'PARAMÈTRES — APPLICATION ET SITE OFFICIEL'),
+      );
+      titleRow.append(
+        tLeft,
+        el(
+          'span',
+          `px-3 py-1 rounded-full text-[11px] font-bold border ${
+            s.apkEnabled && s.apkVerified
+              ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+              : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
+          }`,
+          s.apkEnabled && s.apkVerified ? 'APK PUBLIÉ & VÉRIFIÉ' : s.apkEnabled ? 'APK NON VÉRIFIÉ' : 'APK DÉSACTIVÉ',
+        ),
+      );
+      box.appendChild(titleRow);
+
+      box.appendChild(
+        el(
+          'div',
+          'rounded-xl bg-[#06080D]/80 border border-white/[0.08] px-4 py-3 text-xs text-[#CBD5E1] space-y-1',
+          s.apkVerificationNote || 'Configurez vos liens officiels HTTPS ou publiez directement le fichier .apk signé.',
+        ),
+      );
+
+      const inputCls = 'w-full px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs font-mono text-white';
+      const mkField = (lbl: string, node: HTMLElement, hint?: string) => {
+        const f = el('div', 'space-y-1.5');
+        f.append(el('label', 'block text-xs font-medium text-[#E2E8F0]', lbl), node);
+        if (hint) f.appendChild(el('p', 'text-[10px] text-[#64748B]', hint));
+        return f;
+      };
+
+      const siteIn = document.createElement('input');
+      siteIn.type = 'url';
+      siteIn.value = s.officialSiteUrl;
+      siteIn.placeholder = 'https://votresite.com';
+      siteIn.className = inputCls;
+
+      const apkUrlIn = document.createElement('input');
+      apkUrlIn.type = 'url';
+      apkUrlIn.value = s.apkSource === 'external' ? s.apkUrl : '';
+      apkUrlIn.placeholder = 'https://cdn.votresite.com/novexia-gold-ia.apk';
+      apkUrlIn.className = inputCls;
+
+      const fileNameIn = document.createElement('input');
+      fileNameIn.type = 'text';
+      fileNameIn.value = s.apkOfficialFileName;
+      fileNameIn.placeholder = 'novexia-gold-ia-v1.0.apk';
+      fileNameIn.className = inputCls;
+
+      const verIn = document.createElement('input');
+      verIn.type = 'text';
+      verIn.value = s.apkVersion;
+      verIn.placeholder = 'Ex: 1.0.0';
+      verIn.className = inputCls;
+
+      const sizeIn = document.createElement('input');
+      sizeIn.type = 'text';
+      sizeIn.value = s.apkSizeLabel;
+      sizeIn.placeholder = 'Ex: 18.4 Mo';
+      sizeIn.className = inputCls;
+
+      const dateIn = document.createElement('input');
+      dateIn.type = 'text';
+      dateIn.value = s.apkUpdatedAt;
+      dateIn.placeholder = 'Ex: 2026-12-22';
+      dateIn.className = inputCls;
+
+      const shaIn = document.createElement('input');
+      shaIn.type = 'text';
+      shaIn.value = s.apkSha256;
+      shaIn.placeholder = '64 caractères hexadécimaux (calculé automatiquement si uploadé)';
+      shaIn.className = inputCls;
+
+      const logIn = document.createElement('textarea');
+      logIn.rows = 3;
+      logIn.value = s.apkChangelog;
+      logIn.placeholder = 'Ex: Corrections graphiques, amélioration de la vitesse…';
+      logIn.className = 'w-full px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs text-white';
+
+      const enabledLbl = el('label', 'flex items-center gap-2.5 text-xs font-semibold text-white cursor-pointer');
+      const enabledCb = document.createElement('input');
+      enabledCb.type = 'checkbox';
+      enabledCb.checked = s.apkEnabled;
+      enabledCb.className = 'accent-[#D4AF37] w-4 h-4';
+      enabledLbl.append(enabledCb, el('span', '', 'Activer le téléchargement public de l’APK sur la page d’accueil'));
+
+      const metaGrid = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-4');
+      metaGrid.append(
+        mkField('Numéro de version', verIn),
+        mkField('Taille du fichier', sizeIn),
+        mkField('Date de mise à jour', dateIn),
+      );
+
+      const urlGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-4');
+      urlGrid.append(
+        mkField('URL officielle du site (HTTPS)', siteIn, 'Obligatoirement en https:// — jamais http://.'),
+        mkField('URL HTTPS directe du fichier .apk', apkUrlIn, 'Laissez vide si vous téléversez le fichier APK ci-dessous.'),
+      );
+
+      const fileMetaGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-4');
+      fileMetaGrid.append(
+        mkField('Nom officiel du fichier', fileNameIn),
+        mkField('Empreinte SHA-256 (64 hex)', shaIn),
+      );
+
+      const actRow = el('div', 'flex flex-wrap gap-2.5 pt-1');
+      const saveBtn = el(
+        'button',
+        'px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
+        'Enregistrer les paramètres',
+      );
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        try {
+          const res = await saasApi.updateAdminAppSettings({
+            officialSiteUrl: siteIn.value.trim(),
+            apkUrl: apkUrlIn.value.trim() || (s.apkSource === 'uploaded' ? undefined : ''),
+            apkOfficialFileName: fileNameIn.value.trim(),
+            apkVersion: verIn.value.trim(),
+            apkSizeLabel: sizeIn.value.trim(),
+            apkUpdatedAt: dateIn.value.trim(),
+            apkChangelog: logIn.value.trim(),
+            apkSha256: shaIn.value.trim(),
+            apkEnabled: enabledCb.checked,
+          });
+          this.appSettings = res.settings;
+          this.message = { kind: 'ok', text: 'Paramètres enregistrés et mis à jour sur la page d’accueil.' };
+          await this.refreshData();
+          this.render();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur de sauvegarde.' };
+          this.render();
+        }
+      });
+
+      const verifyBtn = el(
+        'button',
+        'px-4 py-2.5 rounded-lg border border-[#10B981]/50 text-[#6EE7B7] text-xs font-bold hover:bg-[#10B981]/10 cursor-pointer',
+        'Vérifier l’existence du fichier APK',
+      );
+      verifyBtn.type = 'button';
+      verifyBtn.addEventListener('click', async () => {
+        verifyBtn.disabled = true;
+        verifyBtn.textContent = 'Vérification en cours…';
+        try {
+          const res = await saasApi.verifyAdminApk(apkUrlIn.value.trim() || undefined);
+          this.appSettings = res.settings;
+          this.message = { kind: res.ok ? 'ok' : 'err', text: res.summary };
+          await this.refreshData();
+          this.render();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Vérification échouée.' };
+          this.render();
+        }
+      });
+
+      actRow.append(saveBtn, verifyBtn);
+      box.append(urlGrid, metaGrid, fileMetaGrid, mkField('Note de mise à jour (changelog)', logIn), enabledLbl, actRow);
+
+      // Direct APK Binary Upload / Replace Card
+      const uploadBox = el('div', 'rounded-xl border border-dashed border-[#D4AF37]/40 bg-[#06080D]/60 p-5 space-y-3');
+      uploadBox.append(
+        el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Publier ou remplacer le fichier APK officiel (hébergement direct)'),
+        el(
+          'p',
+          'text-[11px] text-[#94A3B8]',
+          'Accepte uniquement les fichiers Android .apk valides (signature ZIP/APK vérifiée, SHA-256 et taille calculés automatiquement côté serveur, max 100 Mo).',
+        ),
+      );
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = '.apk,application/vnd.android.package-archive';
+      fileInput.className = 'block w-full text-xs text-[#CBD5E1] file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#D4AF37] file:text-[#06080D] hover:file:bg-[#E5C65C] cursor-pointer';
+
+      const upRow = el('div', 'flex flex-wrap items-center gap-2.5');
+      const uploadBtn = el(
+        'button',
+        'px-4 py-2 rounded-lg bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:bg-[#34D399] cursor-pointer',
+        'Publier le fichier .apk sélectionné',
+      );
+      uploadBtn.type = 'button';
+      uploadBtn.addEventListener('click', async () => {
+        const file = fileInput.files?.[0];
+        if (!file) {
+          this.message = { kind: 'err', text: 'Sélectionnez d’abord un fichier .apk officiel.' };
+          this.render();
+          return;
+        }
+        uploadBtn.disabled = true;
+        uploadBtn.textContent = 'Envoi & calcul SHA-256…';
+        try {
+          const res = await saasApi.uploadAdminApk(file, {
+            version: verIn.value.trim(),
+            updatedAt: dateIn.value.trim(),
+            changelog: logIn.value.trim(),
+            enableNow: enabledCb.checked,
+          });
+          this.appSettings = res.settings;
+          this.message = { kind: 'ok', text: res.message };
+          await this.refreshData();
+          this.render();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Échec de publication APK.' };
+          this.render();
+        }
+      });
+      upRow.appendChild(uploadBtn);
+
+      if (s.apkSource === 'uploaded') {
+        const delBtn = el(
+          'button',
+          'px-4 py-2 rounded-lg border border-[#EF4444]/40 text-[#FCA5A5] text-xs font-bold hover:bg-[#EF4444]/10 cursor-pointer',
+          'Supprimer l’APK hébergé',
+        );
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', async () => {
+          try {
+            const res = await saasApi.deleteAdminUploadedApk();
+            this.appSettings = res.settings;
+            this.message = { kind: 'ok', text: 'APK hébergé supprimé.' };
+            await this.refreshData();
+            this.render();
+          } catch (err) {
+            this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur suppression.' };
+            this.render();
+          }
+        });
+        upRow.appendChild(delBtn);
+      }
+
+      uploadBox.append(fileInput, upRow);
+      box.appendChild(uploadBox);
+      wrap.appendChild(box);
     } else if (this.subTab === 'audit') {
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');
       box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-2', 'Journal d’audit administratif (immuable)'));

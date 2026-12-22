@@ -1,9 +1,11 @@
 import type {
   AdminAuditLogDto,
+  AppDistributionSettingsDto,
   AuthSessionPayload,
   PaymentInvoiceDto,
   PaymentTransactionDto,
   ProfileDto,
+  PublicAppDistributionDto,
   PublicUserDto,
   SavedSignalDto,
   SubscriptionDto,
@@ -91,6 +93,7 @@ export interface PublicOverviewDto {
   }>;
   adminBootstrapRequired: boolean;
   smtpConfigured: boolean;
+  appDistribution: PublicAppDistributionDto;
 }
 
 export interface AdminStatsDto {
@@ -320,5 +323,99 @@ export const saasApi = {
 
   getAdminAuditLogs(): Promise<{ logs: AdminAuditLogDto[] }> {
     return saasFetch('/api/saas/admin/audit-logs');
+  },
+
+  getAdminAppSettings(): Promise<{
+    settings: AppDistributionSettingsDto;
+    publicDistribution: PublicAppDistributionDto;
+  }> {
+    return saasFetch('/api/saas/admin/app-settings');
+  },
+
+  updateAdminAppSettings(patch: {
+    officialSiteUrl?: string;
+    apkEnabled?: boolean;
+    apkUrl?: string;
+    apkOfficialFileName?: string;
+    apkVersion?: string;
+    apkSizeLabel?: string;
+    apkUpdatedAt?: string;
+    apkChangelog?: string;
+    apkSha256?: string;
+  }): Promise<{
+    settings: AppDistributionSettingsDto;
+    publicDistribution: PublicAppDistributionDto;
+  }> {
+    return saasFetch('/api/saas/admin/app-settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  verifyAdminApk(apkUrl?: string): Promise<{
+    ok: boolean;
+    summary: string;
+    settings: AppDistributionSettingsDto;
+    publicDistribution: PublicAppDistributionDto;
+  }> {
+    return saasFetch('/api/saas/admin/app-settings/verify-apk', {
+      method: 'POST',
+      body: JSON.stringify(apkUrl !== undefined ? { apkUrl } : {}),
+    });
+  },
+
+  async uploadAdminApk(
+    file: File,
+    meta: { version?: string; updatedAt?: string; changelog?: string; enableNow?: boolean },
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    settings: AppDistributionSettingsDto;
+    publicDistribution: PublicAppDistributionDto;
+  }> {
+    const response = await fetch('/api/saas/admin/app-settings/upload-apk', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        ...getAuthHeaders(),
+        'Content-Type': 'application/vnd.android.package-archive',
+        'X-Apk-Filename': file.name,
+        ...(meta.version ? { 'X-Apk-Version': meta.version } : {}),
+        ...(meta.updatedAt ? { 'X-Apk-Updated-At': meta.updatedAt } : {}),
+        ...(meta.changelog ? { 'X-Apk-Changelog': encodeURIComponent(meta.changelog) } : {}),
+        'X-Apk-Enabled': meta.enableNow === false ? 'false' : 'true',
+      },
+      body: file,
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+      settings: AppDistributionSettingsDto;
+      publicDistribution: PublicAppDistributionDto;
+    };
+    if (!response.ok) {
+      throw new ApiHttpError(
+        response.status,
+        data.error ?? `HTTP_${response.status}`,
+        data.message ?? data.error ?? 'Échec de publication du fichier APK.',
+      );
+    }
+    return {
+      ok: Boolean(data.ok),
+      message: data.message ?? 'APK publié.',
+      settings: data.settings,
+      publicDistribution: data.publicDistribution,
+    };
+  },
+
+  deleteAdminUploadedApk(): Promise<{
+    ok: boolean;
+    settings: AppDistributionSettingsDto;
+    publicDistribution: PublicAppDistributionDto;
+  }> {
+    return saasFetch('/api/saas/admin/app-settings/uploaded-apk', {
+      method: 'DELETE',
+    });
   },
 };
