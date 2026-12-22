@@ -1,0 +1,451 @@
+import { el } from './dom.ts';
+import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
+import type {
+  AdminAuditLogDto,
+  AuthSessionPayload,
+  PaymentInvoiceDto,
+  PaymentTransactionDto,
+  PublicUserDto,
+  SubscriptionDto,
+  UsdtNetwork,
+  WalletSettingDto,
+} from '../saas/types.ts';
+
+type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'audit';
+
+export function renderAdminClaimView(options: {
+  onClaimed: (payload: AuthSessionPayload) => void;
+  onCancel: () => void;
+}): HTMLElement {
+  const wrap = el('div', 'max-w-lg mx-auto rounded-2xl border border-[#D4AF37]/40 bg-[#0D1119] p-7 space-y-5');
+  wrap.append(
+    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'Configuration initiale sécurisée'),
+    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', 'Créer le compte Administrateur'),
+    el(
+      'p',
+      'text-xs text-[#94A3B8] leading-relaxed',
+      'Aucun mot de passe administrateur serveur n’est encore configuré. Cette étape unique verrouille définitivement le rôle ADMIN après création.',
+    ),
+  );
+  const errBox = el('div', 'hidden px-3 py-2 rounded-lg text-xs border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]');
+  wrap.appendChild(errBox);
+
+  const form = document.createElement('form');
+  form.className = 'space-y-3.5';
+  const mk = (type: string, ph: string) => {
+    const i = document.createElement('input');
+    i.type = type;
+    i.placeholder = ph;
+    i.className = 'w-full px-3.5 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-sm text-white';
+    return i;
+  };
+  const nameIn = mk('text', 'Nom complet');
+  const emailIn = mk('email', 'admin@votredomaine.com');
+  const pw1 = mk('password', 'Mot de passe (8+ caractères, lettre + chiffre)');
+  const pw2 = mk('password', 'Confirmer le mot de passe');
+
+  const btnRow = el('div', 'flex gap-2 pt-2');
+  const submit = el('button', 'flex-1 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer', 'ACTIVER L’ADMINISTRATEUR');
+  submit.type = 'submit';
+  const cancel = el('button', 'px-4 py-2.5 rounded-lg border border-white/[0.14] text-xs text-[#CBD5E1] cursor-pointer', 'Retour');
+  cancel.type = 'button';
+  cancel.addEventListener('click', options.onCancel);
+  btnRow.append(submit, cancel);
+
+  form.append(nameIn, emailIn, pw1, pw2, btnRow);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      const payload = await saasApi.claimFirstAdmin({
+        fullName: nameIn.value.trim(),
+        email: emailIn.value.trim(),
+        password: pw1.value,
+        confirmPassword: pw2.value,
+      });
+      options.onClaimed(payload);
+    } catch (err) {
+      errBox.classList.remove('hidden');
+      errBox.textContent = err instanceof Error ? err.message : 'Erreur de configuration.';
+      submit.disabled = false;
+    }
+  });
+  wrap.appendChild(form);
+  return wrap;
+}
+
+export class AdminPanelController {
+  private subTab: AdminSubTab = 'stats';
+  private search = '';
+  private stats: AdminStatsDto | null = null;
+  private users: Array<{ user: PublicUserDto; subscription: SubscriptionDto }> = [];
+  private payments: { invoices: PaymentInvoiceDto[]; transactions: PaymentTransactionDto[] } = {
+    invoices: [],
+    transactions: [],
+  };
+  private wallets: WalletSettingDto[] = [];
+  private logs: AdminAuditLogDto[] = [];
+  private message: { kind: 'ok' | 'err'; text: string } | null = null;
+  private host: HTMLElement | null = null;
+
+  async loadAndRender(host: HTMLElement): Promise<void> {
+    this.host = host;
+    await this.refreshData();
+    this.render();
+  }
+
+  private async refreshData(): Promise<void> {
+    try {
+      const [stats, usersRes, payRes, walRes, logRes] = await Promise.all([
+        saasApi.getAdminStats(),
+        saasApi.getAdminUsers(this.search),
+        saasApi.getAdminPayments(),
+        saasApi.getAdminWallets(),
+        saasApi.getAdminAuditLogs(),
+      ]);
+      this.stats = stats;
+      this.users = usersRes.users;
+      this.payments = payRes;
+      this.wallets = walRes.wallets;
+      this.logs = logRes.logs;
+    } catch (err) {
+      this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Accès administrateur refusé.' };
+    }
+  }
+
+  private render(): void {
+    if (!this.host) return;
+    this.host.replaceChildren();
+
+    const wrap = el('div', 'space-y-5');
+    const head = el('div', 'flex flex-wrap items-center justify-between gap-3');
+    head.append(
+      el('div', '', undefined),
+    );
+    const hl = head.lastChild as HTMLElement;
+    hl.append(
+      el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'Administration Sécurisée'),
+      el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', 'Panneau Administrateur NOVEXIA GOLD IA'),
+    );
+    const backupBtn = el(
+      'button',
+      'px-3.5 py-2 rounded-lg border border-[#D4AF37]/40 text-[#F0D98A] text-xs font-semibold hover:bg-[#D4AF37]/10 cursor-pointer',
+      'Exporter sauvegarde JSON',
+    );
+    backupBtn.type = 'button';
+    backupBtn.addEventListener('click', async () => {
+      try {
+        const resp = await fetch('/api/saas/admin/backup', {
+          credentials: 'same-origin',
+          headers: getAuthHeaders(),
+        });
+        if (!resp.ok) {
+          throw new Error(`Export refusé (HTTP ${resp.status}).`);
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `novexia-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        this.message = { kind: 'ok', text: 'Sauvegarde JSON téléchargée.' };
+        this.render();
+      } catch (err) {
+        this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur export.' };
+        this.render();
+      }
+    });
+    head.appendChild(backupBtn);
+    wrap.appendChild(head);
+
+    if (this.message) {
+      wrap.appendChild(
+        el(
+          'div',
+          `px-4 py-2.5 rounded-lg text-xs border ${this.message.kind === 'ok' ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'}`,
+          this.message.text,
+        ),
+      );
+    }
+
+    // Sub-tabs
+    const nav = el('div', 'flex flex-wrap gap-2 border-b border-white/[0.08] pb-3');
+    const tabs: Array<{ id: AdminSubTab; label: string }> = [
+      { id: 'stats', label: 'Statistiques & Revenus' },
+      { id: 'users', label: 'Utilisateurs & Abonnements' },
+      { id: 'payments', label: 'Paiements USDT' },
+      { id: 'wallets', label: 'Portefeuilles TRC20/BEP20/ERC20' },
+      { id: 'audit', label: 'Journal d’audit' },
+    ];
+    for (const t of tabs) {
+      const btn = el(
+        'button',
+        `px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer ${this.subTab === t.id ? 'bg-[#D4AF37] text-[#06080D]' : 'bg-[#0D1119] text-[#CBD5E1] border border-white/[0.08] hover:border-[#D4AF37]/40'}`,
+        t.label,
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        this.subTab = t.id;
+        this.message = null;
+        this.render();
+      });
+      nav.appendChild(btn);
+    }
+    wrap.appendChild(nav);
+
+    if (this.subTab === 'stats' && this.stats) {
+      const kGrid = el('div', 'grid grid-cols-2 lg:grid-cols-3 gap-4');
+      const kpi = (lbl: string, val: string, cls = 'text-white') => {
+        const c = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-4');
+        c.append(
+          el('div', 'text-[11px] text-[#94A3B8]', lbl),
+          el('div', `font-[Manrope] text-2xl font-extrabold mt-1 tabular-nums ${cls}`, val),
+        );
+        return c;
+      };
+      kGrid.append(
+        kpi('Total clients', String(this.stats.totalClients)),
+        kpi('Clients Premium actifs', String(this.stats.activePremium), 'text-[#6EE7B7]'),
+        kpi('Abonnements expirés', String(this.stats.expiredSubscriptions), 'text-[#FCA5A5]'),
+        kpi('Paiements en attente', String(this.stats.pendingPayments), 'text-[#FCD34D]'),
+        kpi('Paiements confirmés', String(this.stats.confirmedPayments), 'text-[#6EE7B7]'),
+        kpi('Revenus confirmés', `${this.stats.totalRevenueUsdt.toFixed(2)} USDT`, 'text-[#F0D98A]'),
+      );
+      wrap.appendChild(kGrid);
+
+      const revCard = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5');
+      revCard.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-3', 'Historique des revenus confirmés'));
+      if (this.stats.revenueHistory.length === 0) {
+        revCard.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucun paiement USDT confirmé pour le moment.'));
+      } else {
+        const list = el('div', 'space-y-2 text-xs font-mono');
+        for (const r of this.stats.revenueHistory) {
+          const row = el('div', 'flex flex-wrap items-center justify-between gap-2 py-2 border-b border-white/[0.06]');
+          row.append(
+            el('span', 'text-[#CBD5E1]', `${r.dateUtc} · ${r.userEmail}`),
+            el('span', 'text-[#F0D98A] font-semibold', `+${r.amountUsdt.toFixed(2)} USDT (${r.network})`),
+          );
+          list.appendChild(row);
+        }
+        revCard.appendChild(list);
+      }
+      wrap.appendChild(revCard);
+    } else if (this.subTab === 'users') {
+      const searchRow = el('div', 'flex gap-2');
+      const sInput = document.createElement('input');
+      sInput.type = 'search';
+      sInput.value = this.search;
+      sInput.placeholder = 'Rechercher par email ou nom…';
+      sInput.className = 'flex-1 px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.12] text-xs text-white';
+      const sBtn = el('button', 'px-4 py-2 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-bold cursor-pointer', 'Rechercher');
+      sBtn.type = 'button';
+      sBtn.addEventListener('click', async () => {
+        this.search = sInput.value.trim();
+        await this.refreshData();
+        this.render();
+      });
+      searchRow.append(sInput, sBtn);
+      wrap.appendChild(searchRow);
+
+      const list = el('div', 'space-y-3');
+      for (const entry of this.users) {
+        const u = entry.user;
+        const s = entry.subscription;
+        const card = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-4 space-y-3');
+        const top = el('div', 'flex flex-wrap items-center justify-between gap-2');
+        const left = el('div', 'text-xs');
+        left.append(
+          el('div', 'font-bold text-white', `${u.fullName} (${u.email}) — ${u.role}`),
+          el('div', 'font-mono text-[#94A3B8] mt-0.5', `Compte: ${u.accountStatus} · Abonnement: ${s.status} · Expire: ${s.expiresAtUtc ?? '—'}`),
+        );
+        top.appendChild(left);
+        card.appendChild(top);
+
+        const actions = el('div', 'flex flex-wrap items-center gap-2 text-[11px]');
+        const actBtn = (label: string, cls: string, fn: () => Promise<void>) => {
+          const b = el('button', `px-2.5 py-1.5 rounded border font-semibold cursor-pointer ${cls}`, label);
+          b.type = 'button';
+          b.addEventListener('click', async () => {
+            await fn();
+            await this.refreshData();
+            this.render();
+          });
+          return b;
+        };
+
+        const daysInput = document.createElement('input');
+        daysInput.type = 'number';
+        daysInput.min = '1';
+        daysInput.max = '365';
+        daysInput.value = '30';
+        daysInput.className = 'w-16 px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
+
+        const expInput = document.createElement('input');
+        expInput.type = 'date';
+        expInput.className = 'px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
+
+        const noteInput = document.createElement('input');
+        noteInput.type = 'text';
+        noteInput.placeholder = 'Note admin…';
+        noteInput.value = s.adminNote;
+        noteInput.className = 'flex-1 min-w-[140px] px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
+
+        actions.append(
+          daysInput,
+          actBtn('Activer / +Jours', 'border-[#10B981]/40 text-[#6EE7B7]', async () => {
+            await saasApi.updateAdminSubscription(u.id, {
+              action: 'ACTIVATE',
+              days: Number.parseInt(daysInput.value, 10) || 30,
+              note: noteInput.value,
+            });
+            this.message = { kind: 'ok', text: `Abonnement mis à jour pour ${u.email}.` };
+          }),
+          expInput,
+          actBtn('Fixer expiration', 'border-[#D4AF37]/40 text-[#F0D98A]', async () => {
+            if (!expInput.value) return;
+            await saasApi.updateAdminSubscription(u.id, {
+              action: 'SET_DATES',
+              expiresAtIso: `${expInput.value}T23:59:59.000Z`,
+              note: noteInput.value,
+            });
+            this.message = { kind: 'ok', text: `Date d’expiration modifiée pour ${u.email}.` };
+          }),
+          actBtn('Révoquer', 'border-[#F59E0B]/40 text-[#FCD34D]', async () => {
+            await saasApi.updateAdminSubscription(u.id, { action: 'REVOKE', note: noteInput.value });
+            this.message = { kind: 'ok', text: `Accès Premium révoqué pour ${u.email}.` };
+          }),
+          actBtn(
+            u.accountStatus === 'ACTIVE' ? 'Suspendre compte' : 'Réactiver compte',
+            'border-[#EF4444]/40 text-[#FCA5A5]',
+            async () => {
+              await saasApi.setAdminUserStatus(u.id, u.accountStatus === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE');
+              this.message = { kind: 'ok', text: `Statut du compte ${u.email} modifié.` };
+            },
+          ),
+          noteInput,
+        );
+        card.appendChild(actions);
+        list.appendChild(card);
+      }
+      wrap.appendChild(list);
+    } else if (this.subTab === 'payments') {
+      const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-3');
+      box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Factures & Vérifications USDT'));
+      if (this.payments.invoices.length === 0) {
+        box.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune facture enregistrée.'));
+      } else {
+        for (const inv of this.payments.invoices) {
+          const row = el('div', 'rounded-lg bg-[#06080D] border border-white/[0.06] p-3 flex flex-wrap items-center justify-between gap-3 text-xs');
+          const info = el('div', 'space-y-0.5');
+          info.append(
+            el('div', 'font-bold text-white', `${inv.userEmail ?? inv.userId} — ${inv.expectedAmountUsdt.toFixed(2)} USDT (${inv.network})`),
+            el('div', 'font-mono text-[#94A3B8] text-[11px] break-all', `Dest: ${inv.destinationAddress} · Tx: ${inv.submittedTxHash ?? '—'}`),
+            el('div', 'text-[11px] text-[#CBD5E1]', `Statut: ${inv.status} · ${inv.createdAtUtc}`),
+          );
+          row.appendChild(info);
+          if (inv.status !== 'CONFIRMED') {
+            const btns = el('div', 'flex gap-2');
+            const cBtn = el('button', 'px-3 py-1.5 rounded bg-[#10B981] text-[#06080D] text-[11px] font-bold cursor-pointer', 'Confirmer');
+            cBtn.type = 'button';
+            cBtn.addEventListener('click', async () => {
+              await saasApi.reviewAdminPayment(inv.id, 'CONFIRM', 'Confirmé après vérification manuelle.');
+              this.message = { kind: 'ok', text: `Facture ${inv.id} confirmée.` };
+              await this.refreshData();
+              this.render();
+            });
+            const rBtn = el('button', 'px-3 py-1.5 rounded border border-[#EF4444]/50 text-[#FCA5A5] text-[11px] font-bold cursor-pointer', 'Refuser');
+            rBtn.type = 'button';
+            rBtn.addEventListener('click', async () => {
+              await saasApi.reviewAdminPayment(inv.id, 'REJECT', 'Paiement refusé après contrôle.');
+              this.message = { kind: 'ok', text: `Facture ${inv.id} refusée.` };
+              await this.refreshData();
+              this.render();
+            });
+            btns.append(cBtn, rBtn);
+            row.appendChild(btns);
+          }
+          box.appendChild(row);
+        }
+      }
+      wrap.appendChild(box);
+    } else if (this.subTab === 'wallets') {
+      const grid = el('div', 'grid grid-cols-1 lg:grid-cols-3 gap-4');
+      for (const w of this.wallets) {
+        const card = el('div', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-3');
+        card.append(
+          el('h3', 'font-[Manrope] text-base font-extrabold text-white', w.chainName),
+          el('p', 'text-[10px] font-mono text-[#64748B] break-all', `Contrat officiel : ${w.tokenContract}`),
+        );
+        const addrIn = document.createElement('input');
+        addrIn.type = 'text';
+        addrIn.value = w.address;
+        addrIn.placeholder = w.network === 'TRC20' ? 'Adresse TRON (T...)' : 'Adresse 0x...';
+        addrIn.className = 'w-full px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs font-mono text-white';
+
+        const confIn = document.createElement('input');
+        confIn.type = 'number';
+        confIn.min = '1';
+        confIn.max = '200';
+        confIn.value = String(w.minConfirmations);
+        confIn.className = 'w-full px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs text-white';
+
+        const enLbl = el('label', 'flex items-center gap-2 text-xs text-[#E2E8F0] cursor-pointer');
+        const enCb = document.createElement('input');
+        enCb.type = 'checkbox';
+        enCb.checked = w.enabled;
+        enCb.className = 'accent-[#D4AF37]';
+        enLbl.append(enCb, el('span', '', 'Activer ce réseau pour les paiements'));
+
+        const saveBtn = el('button', 'w-full py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer', `Sauvegarder ${w.network}`);
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', async () => {
+          try {
+            await saasApi.updateAdminWallet(w.network as UsdtNetwork, {
+              address: addrIn.value.trim(),
+              enabled: enCb.checked,
+              minConfirmations: Number.parseInt(confIn.value, 10) || w.minConfirmations,
+            });
+            this.message = { kind: 'ok', text: `Portefeuille ${w.network} enregistré.` };
+            await this.refreshData();
+            this.render();
+          } catch (err) {
+            this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Adresse invalide.' };
+            this.render();
+          }
+        });
+
+        card.append(
+          el('label', 'block text-[11px] text-[#94A3B8]', 'Adresse destinataire'),
+          addrIn,
+          el('label', 'block text-[11px] text-[#94A3B8]', 'Confirmations minimales'),
+          confIn,
+          enLbl,
+          saveBtn,
+        );
+        grid.appendChild(card);
+      }
+      wrap.appendChild(grid);
+    } else if (this.subTab === 'audit') {
+      const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');
+      box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-2', 'Journal d’audit administratif (immuable)'));
+      if (this.logs.length === 0) {
+        box.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune action enregistrée.'));
+      } else {
+        for (const l of this.logs) {
+          const item = el('div', 'py-2 border-b border-white/[0.06] text-[11px] font-mono');
+          item.append(
+            el('div', 'text-[#F0D98A]', `${l.createdAtUtc} · ${l.adminEmail} · ${l.action} (${l.targetType}:${l.targetId})`),
+            el('div', 'text-[#94A3B8] break-all', `Avant: ${l.beforeValue || '—'} → Après: ${l.afterValue || '—'}`),
+          );
+          box.appendChild(item);
+        }
+      }
+      wrap.appendChild(box);
+    }
+
+    this.host.appendChild(wrap);
+  }
+}

@@ -1,0 +1,1355 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  INVOICE_EXPIRY_MS,
+  OFFICIAL_USDT_CONTRACTS,
+  RESET_TOKEN_EXPIRY_MS,
+  SUBSCRIPTION_DURATION_MS,
+  SUBSCRIPTION_PRICE_USD,
+  USDT_NETWORKS,
+  type AccountStatus,
+  type AdminAuditLogDto,
+  type InvoiceStatus,
+  type NotificationDto,
+  type PaymentInvoiceDto,
+  type PaymentTransactionDto,
+  type ProfileDto,
+  type PublicUserDto,
+  type SavedSignalDto,
+  type SubscriptionDto,
+  type SubscriptionStatus,
+  type TxVerificationStatus,
+  type UsdtNetwork,
+  type UserRole,
+  type WalletSettingDto,
+} from '../../src/saas/types.ts';
+import { formatDualTimestamp } from '../../src/xauusd/timeframes.ts';
+import {
+  generateOpaqueToken,
+  hashPassword,
+  normalizeEmail,
+  sha256,
+  verifyPassword,
+} from './security.ts';
+
+interface StoredUser {
+  id: string;
+  email: string;
+  fullName: string;
+  passwordHash: string;
+  emailVerified: boolean;
+  emailVerifyTokenHash: string | null;
+  role: UserRole;
+  accountStatus: AccountStatus;
+  authProvider: 'email' | 'google';
+  googleSub: string | null;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+}
+
+interface StoredSession {
+  tokenHash: string;
+  userId: string;
+  expiresAtMs: number;
+  createdAtUtc: string;
+  userAgent: string;
+}
+
+interface StoredResetToken {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAtMs: number;
+  usedAtUtc: string | null;
+  createdAtUtc: string;
+}
+
+interface StoredSubscription {
+  id: string;
+  userId: string;
+  status: SubscriptionStatus;
+  planName: string;
+  priceUsd: number;
+  startAtMs: number | null;
+  startAtUtc: string | null;
+  expiresAtMs: number | null;
+  expiresAtUtc: string | null;
+  lastRenewedAtUtc: string | null;
+  adminNote: string;
+  updatedAtUtc: string;
+}
+
+interface StoredInvoice {
+  id: string;
+  userId: string;
+  network: UsdtNetwork;
+  chainName: string;
+  tokenContract: string;
+  destinationAddress: string;
+  expectedAmountUsdt: number;
+  status: InvoiceStatus;
+  submittedTxHash: string | null;
+  createdAtMs: number;
+  createdAtUtc: string;
+  expiresAtMs: number;
+  expiresAtUtc: string;
+  confirmedAtUtc: string | null;
+  lastError: string | null;
+}
+
+interface StoredTransaction {
+  id: string;
+  invoiceId: string;
+  userId: string;
+  network: UsdtNetwork;
+  txHash: string;
+  uniqueKey: string; // `${network}:${txHash.toLowerCase()}`
+  tokenContract: string;
+  fromAddress: string;
+  toAddress: string;
+  amountUsdt: number;
+  confirmations: number;
+  blockNumber: number | null;
+  status: TxVerificationStatus;
+  summary: string;
+  verifiedAtUtc: string;
+}
+
+interface StoredNotification {
+  id: string;
+  userId: string;
+  kind: NotificationDto['kind'];
+  title: string;
+  message: string;
+  read: boolean;
+  createdAtUtc: string;
+}
+
+interface SaasDatabase {
+  version: number;
+  users: StoredUser[];
+  profiles: ProfileDto[];
+  subscriptions: StoredSubscription[];
+  paymentInvoices: StoredInvoice[];
+  paymentTransactions: StoredTransaction[];
+  walletSettings: WalletSettingDto[];
+  adminUsers: Array<{ userId: string; grantedBy: string; createdAtUtc: string }>;
+  adminAuditLogs: AdminAuditLogDto[];
+  passwordResetTokens: StoredResetToken[];
+  signalHistory: SavedSignalDto[];
+  sessions: StoredSession[];
+  notifications: StoredNotification[];
+  bootstrapAdminHash: string | null;
+}
+
+const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const STORE_PATH = path.resolve(process.cwd(), 'data', 'novexia-saas.json');
+const BACKUP_DIR = path.resolve(process.cwd(), 'data', 'backups');
+const MAX_BACKUPS = 5;
+
+function nowUtc(nowMs = Date.now()): string {
+  return formatDualTimestamp(nowMs).utc;
+}
+
+function defaultWallets(): WalletSettingDto[] {
+  const utc = nowUtc();
+  return USDT_NETWORKS.map((network) => {
+    const meta = OFFICIAL_USDT_CONTRACTS[network];
+    const envAddr = (process.env[`USDT_${network}_ADDRESS`] ?? '').trim();
+    return {
+      network,
+      chainName: meta.chainName,
+      enabled: envAddr.length > 0,
+      configured: envAddr.length > 0,
+      address: envAddr,
+      tokenContract: meta.tokenContract,
+      decimals: meta.decimals,
+      minConfirmations: meta.defaultMinConfirmations,
+      updatedBy: envAddr ? 'env' : 'system',
+      updatedAtUtc: utc,
+    };
+  });
+}
+
+function emptyDb(): SaasDatabase {
+  return {
+    version: 1,
+    users: [],
+    profiles: [],
+    subscriptions: [],
+    paymentInvoices: [],
+    paymentTransactions: [],
+    walletSettings: defaultWallets(),
+    adminUsers: [],
+    adminAuditLogs: [],
+    passwordResetTokens: [],
+    signalHistory: [],
+    sessions: [],
+    notifications: [],
+    bootstrapAdminHash: null,
+  };
+}
+
+export class SaasStore {
+  private db: SaasDatabase;
+  private readonly diskDisabled: boolean;
+
+  constructor(options?: { disableDisk?: boolean }) {
+    this.diskDisabled = options?.disableDisk ?? process.env.NOVEXIA_DISABLE_DISK_STORE === '1';
+    this.db = this.loadFromDisk();
+    this.syncEnvWalletDefaults();
+  }
+
+  private loadFromDisk(): SaasDatabase {
+    if (this.diskDisabled) return emptyDb();
+    try {
+      if (!fs.existsSync(STORE_PATH)) return emptyDb();
+      const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<SaasDatabase>;
+      const base = emptyDb();
+      return {
+        ...base,
+        ...parsed,
+        users: Array.isArray(parsed.users) ? parsed.users : [],
+        profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
+        subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
+        paymentInvoices: Array.isArray(parsed.paymentInvoices) ? parsed.paymentInvoices : [],
+        paymentTransactions: Array.isArray(parsed.paymentTransactions) ? parsed.paymentTransactions : [],
+        walletSettings:
+          Array.isArray(parsed.walletSettings) && parsed.walletSettings.length === 3
+            ? parsed.walletSettings
+            : base.walletSettings,
+        adminUsers: Array.isArray(parsed.adminUsers) ? parsed.adminUsers : [],
+        adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
+        passwordResetTokens: Array.isArray(parsed.passwordResetTokens) ? parsed.passwordResetTokens : [],
+        signalHistory: Array.isArray(parsed.signalHistory) ? parsed.signalHistory : [],
+        sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+        bootstrapAdminHash: typeof parsed.bootstrapAdminHash === 'string' ? parsed.bootstrapAdminHash : null,
+      };
+    } catch {
+      return emptyDb();
+    }
+  }
+
+  private syncEnvWalletDefaults(): void {
+    for (const network of USDT_NETWORKS) {
+      const existing = this.db.walletSettings.find((w) => w.network === network);
+      const meta = OFFICIAL_USDT_CONTRACTS[network];
+      const envAddr = (process.env[`USDT_${network}_ADDRESS`] ?? '').trim();
+      if (!existing) {
+        this.db.walletSettings.push({
+          network,
+          chainName: meta.chainName,
+          enabled: envAddr.length > 0,
+          configured: envAddr.length > 0,
+          address: envAddr,
+          tokenContract: meta.tokenContract,
+          decimals: meta.decimals,
+          minConfirmations: meta.defaultMinConfirmations,
+          updatedBy: envAddr ? 'env' : 'system',
+          updatedAtUtc: nowUtc(),
+        });
+      } else {
+        // Enforce official USDT contract always
+        existing.tokenContract = meta.tokenContract;
+        existing.decimals = meta.decimals;
+        if (!existing.address && envAddr) {
+          existing.address = envAddr;
+          existing.configured = true;
+          existing.enabled = true;
+          existing.updatedBy = 'env';
+        } else {
+          existing.configured = existing.address.trim().length > 0;
+        }
+      }
+    }
+  }
+
+  private persist(): void {
+    if (this.diskDisabled) return;
+    try {
+      const dir = path.dirname(STORE_PATH);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${STORE_PATH}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2), 'utf8');
+      fs.renameSync(tmp, STORE_PATH);
+    } catch {
+      // Never crash request handlers on read-only containers
+    }
+  }
+
+  createBackup(): { ok: boolean; filename?: string; snapshot: SaasDatabase } {
+    const safeSnapshot: SaasDatabase = {
+      ...structuredClone(this.db),
+      users: this.db.users.map((u) => ({ ...u, passwordHash: '[REDACTED]', emailVerifyTokenHash: null })),
+      sessions: [],
+      passwordResetTokens: [],
+      bootstrapAdminHash: null,
+    };
+    if (!this.diskDisabled) {
+      try {
+        fs.mkdirSync(BACKUP_DIR, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const filename = `novexia-backup-${stamp}.json`;
+        const full = path.join(BACKUP_DIR, filename);
+        fs.writeFileSync(full, JSON.stringify(safeSnapshot, null, 2), 'utf8');
+        const files = fs
+          .readdirSync(BACKUP_DIR)
+          .filter((f) => f.startsWith('novexia-backup-'))
+          .sort()
+          .reverse();
+        for (const old of files.slice(MAX_BACKUPS)) {
+          fs.unlinkSync(path.join(BACKUP_DIR, old));
+        }
+        return { ok: true, filename, snapshot: safeSnapshot };
+      } catch {
+        return { ok: false, snapshot: safeSnapshot };
+      }
+    }
+    return { ok: true, snapshot: safeSnapshot };
+  }
+
+  // ── DTO helpers ──────────────────────────────────────────────────
+  toPublicUser(u: StoredUser): PublicUserDto {
+    return {
+      id: u.id,
+      email: u.email,
+      fullName: u.fullName,
+      emailVerified: u.emailVerified,
+      role: u.role,
+      accountStatus: u.accountStatus,
+      createdAtUtc: u.createdAtUtc,
+      authProvider: u.authProvider,
+    };
+  }
+
+  toSubscriptionDto(sub: StoredSubscription, nowMs = Date.now()): SubscriptionDto {
+    const effective = this.evaluateAndPersistExpiry(sub, nowMs);
+    const active =
+      effective.status === 'ACTIVE' &&
+      effective.expiresAtMs !== null &&
+      effective.expiresAtMs > nowMs;
+    const daysRemaining =
+      active && effective.expiresAtMs !== null
+        ? Math.max(0, Math.ceil((effective.expiresAtMs - nowMs) / (24 * 60 * 60 * 1000)))
+        : 0;
+    return {
+      id: effective.id,
+      userId: effective.userId,
+      status: effective.status,
+      planName: effective.planName,
+      priceUsd: effective.priceUsd,
+      startAtMs: effective.startAtMs,
+      startAtUtc: effective.startAtUtc,
+      expiresAtMs: effective.expiresAtMs,
+      expiresAtUtc: effective.expiresAtUtc,
+      daysRemaining,
+      isPremiumActive: active,
+      isExpiringSoon: active && daysRemaining > 0 && daysRemaining <= 3,
+      lastRenewedAtUtc: effective.lastRenewedAtUtc,
+      adminNote: effective.adminNote,
+      updatedAtUtc: effective.updatedAtUtc,
+    };
+  }
+
+  toInvoiceDto(inv: StoredInvoice): PaymentInvoiceDto {
+    const meta = OFFICIAL_USDT_CONTRACTS[inv.network];
+    const user = this.db.users.find((u) => u.id === inv.userId);
+    return {
+      id: inv.id,
+      userId: inv.userId,
+      userEmail: user?.email,
+      network: inv.network,
+      chainName: inv.chainName,
+      tokenContract: inv.tokenContract,
+      destinationAddress: inv.destinationAddress,
+      expectedAmountUsdt: inv.expectedAmountUsdt,
+      status: inv.status,
+      submittedTxHash: inv.submittedTxHash,
+      qrCodeDataUrl: null,
+      createdAtUtc: inv.createdAtUtc,
+      expiresAtUtc: inv.expiresAtUtc,
+      confirmedAtUtc: inv.confirmedAtUtc,
+      lastError: inv.lastError,
+      explorerTxUrl: inv.submittedTxHash ? `${meta.explorerTxPrefix}${inv.submittedTxHash}` : null,
+    };
+  }
+
+  private evaluateAndPersistExpiry(sub: StoredSubscription, nowMs: number): StoredSubscription {
+    if (sub.status === 'ACTIVE' && sub.expiresAtMs !== null && sub.expiresAtMs <= nowMs) {
+      sub.status = 'EXPIRED';
+      sub.updatedAtUtc = nowUtc(nowMs);
+      this.pushNotification(
+        sub.userId,
+        'SUBSCRIPTION_EXPIRED',
+        'Abonnement Premium expiré',
+        'Votre accès Premium NOVEXIA GOLD IA a expiré. Renouvelez en USDT (9 USD / 30 jours) pour réactiver les signaux.',
+        nowMs,
+      );
+      this.persist();
+    } else if (sub.status === 'ACTIVE' && sub.expiresAtMs !== null) {
+      const remainingMs = sub.expiresAtMs - nowMs;
+      if (remainingMs > 0 && remainingMs <= 3 * 24 * 60 * 60 * 1000) {
+        const already = this.db.notifications.some(
+          (n) =>
+            n.userId === sub.userId &&
+            n.kind === 'SUBSCRIPTION_EXPIRING' &&
+            n.message.includes(sub.expiresAtUtc ?? ''),
+        );
+        if (!already) {
+          this.pushNotification(
+            sub.userId,
+            'SUBSCRIPTION_EXPIRING',
+            'Abonnement bientôt expiré',
+            `Votre abonnement Premium expire le ${sub.expiresAtUtc}. Pensez à le renouveler (paiement USDT manuel requis).`,
+            nowMs,
+          );
+          this.persist();
+        }
+      }
+    }
+    return sub;
+  }
+
+  // ── Notifications ────────────────────────────────────────────────
+  pushNotification(
+    userId: string,
+    kind: NotificationDto['kind'],
+    title: string,
+    message: string,
+    nowMs = Date.now(),
+  ): NotificationDto {
+    const item: StoredNotification = {
+      id: `notif_${crypto.randomUUID()}`,
+      userId,
+      kind,
+      title,
+      message,
+      read: false,
+      createdAtUtc: nowUtc(nowMs),
+    };
+    this.db.notifications.unshift(item);
+    if (this.db.notifications.length > 1000) {
+      this.db.notifications = this.db.notifications.slice(0, 1000);
+    }
+    return {
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      message: item.message,
+      read: item.read,
+      createdAtUtc: item.createdAtUtc,
+    };
+  }
+
+  listNotifications(userId: string, limit = 30): NotificationDto[] {
+    return this.db.notifications
+      .filter((n) => n.userId === userId)
+      .slice(0, limit)
+      .map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        title: n.title,
+        message: n.message,
+        read: n.read,
+        createdAtUtc: n.createdAtUtc,
+      }));
+  }
+
+  markNotificationRead(userId: string, notifId: string): boolean {
+    const n = this.db.notifications.find((x) => x.id === notifId && x.userId === userId);
+    if (!n) return false;
+    n.read = true;
+    this.persist();
+    return true;
+  }
+
+  markAllNotificationsRead(userId: string): void {
+    for (const n of this.db.notifications) {
+      if (n.userId === userId) n.read = true;
+    }
+    this.persist();
+  }
+
+  // ── Users & Auth ─────────────────────────────────────────────────
+  findUserByEmail(email: string): StoredUser | undefined {
+    const norm = normalizeEmail(email);
+    return this.db.users.find((u) => u.email === norm);
+  }
+
+  findUserById(id: string): StoredUser | undefined {
+    return this.db.users.find((u) => u.id === id);
+  }
+
+  registerUser(input: {
+    email: string;
+    fullName: string;
+    password: string;
+    nowMs?: number;
+  }): { user: PublicUserDto; verifyToken: string } | { error: 'EMAIL_EXISTS' } {
+    const normEmail = normalizeEmail(input.email);
+    if (this.findUserByEmail(normEmail)) {
+      return { error: 'EMAIL_EXISTS' };
+    }
+    const nowMs = input.nowMs ?? Date.now();
+    const utc = nowUtc(nowMs);
+    const id = `usr_${crypto.randomUUID()}`;
+    const verifyToken = generateOpaqueToken(24);
+
+    const user: StoredUser = {
+      id,
+      email: normEmail,
+      fullName: input.fullName.trim(),
+      passwordHash: hashPassword(input.password),
+      emailVerified: false,
+      emailVerifyTokenHash: sha256(verifyToken),
+      role: 'USER',
+      accountStatus: 'ACTIVE',
+      authProvider: 'email',
+      googleSub: null,
+      createdAtUtc: utc,
+      updatedAtUtc: utc,
+    };
+
+    const profile: ProfileDto = {
+      userId: id,
+      displayName: user.fullName,
+      preferredTimeframe: 'M15',
+      timezone: 'Africa/Algiers',
+      updatedAtUtc: utc,
+    };
+
+    const sub: StoredSubscription = {
+      id: `sub_${crypto.randomUUID()}`,
+      userId: id,
+      status: 'FREE',
+      planName: 'NOVEXIA GOLD IA Premium',
+      priceUsd: SUBSCRIPTION_PRICE_USD,
+      startAtMs: null,
+      startAtUtc: null,
+      expiresAtMs: null,
+      expiresAtUtc: null,
+      lastRenewedAtUtc: null,
+      adminNote: '',
+      updatedAtUtc: utc,
+    };
+
+    this.db.users.push(user);
+    this.db.profiles.push(profile);
+    this.db.subscriptions.push(sub);
+    this.pushNotification(
+      id,
+      'SECURITY',
+      'Bienvenue sur NOVEXIA GOLD IA',
+      'Votre compte est créé. Activez votre abonnement Premium (9 USD / 30 jours en USDT) pour accéder aux analyses et signaux XAUUSD.',
+      nowMs,
+    );
+    this.persist();
+    return { user: this.toPublicUser(user), verifyToken };
+  }
+
+  upsertGoogleUser(input: { email: string; fullName: string; sub: string; emailVerified: boolean; nowMs?: number }): StoredUser {
+    const nowMs = input.nowMs ?? Date.now();
+    const utc = nowUtc(nowMs);
+    const normEmail = normalizeEmail(input.email);
+    let user = this.findUserByEmail(normEmail);
+    if (user) {
+      if (!user.googleSub) user.googleSub = input.sub;
+      if (input.emailVerified) user.emailVerified = true;
+      user.updatedAtUtc = utc;
+      this.persist();
+      return user;
+    }
+    const id = `usr_${crypto.randomUUID()}`;
+    user = {
+      id,
+      email: normEmail,
+      fullName: input.fullName.trim() || normEmail.split('@')[0],
+      passwordHash: '',
+      emailVerified: input.emailVerified,
+      emailVerifyTokenHash: null,
+      role: 'USER',
+      accountStatus: 'ACTIVE',
+      authProvider: 'google',
+      googleSub: input.sub,
+      createdAtUtc: utc,
+      updatedAtUtc: utc,
+    };
+    this.db.users.push(user);
+    this.db.profiles.push({
+      userId: id,
+      displayName: user.fullName,
+      preferredTimeframe: 'M15',
+      timezone: 'Africa/Algiers',
+      updatedAtUtc: utc,
+    });
+    this.db.subscriptions.push({
+      id: `sub_${crypto.randomUUID()}`,
+      userId: id,
+      status: 'FREE',
+      planName: 'NOVEXIA GOLD IA Premium',
+      priceUsd: SUBSCRIPTION_PRICE_USD,
+      startAtMs: null,
+      startAtUtc: null,
+      expiresAtMs: null,
+      expiresAtUtc: null,
+      lastRenewedAtUtc: null,
+      adminNote: '',
+      updatedAtUtc: utc,
+    });
+    this.persist();
+    return user;
+  }
+
+  verifyCredentials(email: string, password: string): { user: StoredUser } | { error: 'INVALID_CREDENTIALS' | 'SUSPENDED' } {
+    const user = this.findUserByEmail(email);
+    if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+      return { error: 'INVALID_CREDENTIALS' };
+    }
+    if (user.accountStatus === 'SUSPENDED') {
+      return { error: 'SUSPENDED' };
+    }
+    return { user };
+  }
+
+  verifyEmailByToken(token: string): PublicUserDto | null {
+    const hash = sha256(token.trim());
+    const user = this.db.users.find((u) => u.emailVerifyTokenHash === hash);
+    if (!user) return null;
+    user.emailVerified = true;
+    user.emailVerifyTokenHash = null;
+    user.updatedAtUtc = nowUtc();
+    this.persist();
+    return this.toPublicUser(user);
+  }
+
+  createPasswordResetToken(email: string, nowMs = Date.now()): { token: string; user: PublicUserDto } | null {
+    const user = this.findUserByEmail(email);
+    if (!user || user.accountStatus === 'SUSPENDED') return null;
+    const token = generateOpaqueToken(24);
+    this.db.passwordResetTokens.push({
+      id: `rst_${crypto.randomUUID()}`,
+      userId: user.id,
+      tokenHash: sha256(token),
+      expiresAtMs: nowMs + RESET_TOKEN_EXPIRY_MS,
+      usedAtUtc: null,
+      createdAtUtc: nowUtc(nowMs),
+    });
+    this.persist();
+    return { token, user: this.toPublicUser(user) };
+  }
+
+  consumePasswordResetToken(token: string, newPassword: string, nowMs = Date.now()): { ok: true; user: PublicUserDto } | { error: 'INVALID_OR_EXPIRED' } {
+    const hash = sha256(token.trim());
+    const entry = this.db.passwordResetTokens.find((t) => t.tokenHash === hash);
+    if (!entry || entry.usedAtUtc !== null || entry.expiresAtMs <= nowMs) {
+      return { error: 'INVALID_OR_EXPIRED' };
+    }
+    const user = this.findUserById(entry.userId);
+    if (!user) return { error: 'INVALID_OR_EXPIRED' };
+    entry.usedAtUtc = nowUtc(nowMs);
+    user.passwordHash = hashPassword(newPassword);
+    user.updatedAtUtc = nowUtc(nowMs);
+    // Revoke existing sessions after password change
+    this.db.sessions = this.db.sessions.filter((s) => s.userId !== user.id);
+    this.pushNotification(
+      user.id,
+      'SECURITY',
+      'Mot de passe modifié',
+      'Votre mot de passe a été réinitialisé avec succès. Toutes les sessions précédentes ont été déconnectées.',
+      nowMs,
+    );
+    this.persist();
+    return { ok: true, user: this.toPublicUser(user) };
+  }
+
+  // ── Sessions ─────────────────────────────────────────────────────
+  createSession(userId: string, userAgent: string, nowMs = Date.now()): string {
+    const token = generateOpaqueToken(32);
+    this.db.sessions.push({
+      tokenHash: sha256(token),
+      userId,
+      expiresAtMs: nowMs + SESSION_TTL_MS,
+      createdAtUtc: nowUtc(nowMs),
+      userAgent: userAgent.slice(0, 180),
+    });
+    // Prune expired sessions
+    this.db.sessions = this.db.sessions.filter((s) => s.expiresAtMs > nowMs);
+    this.persist();
+    return token;
+  }
+
+  resolveSession(token: string, nowMs = Date.now()): StoredUser | null {
+    if (!token) return null;
+    const hash = sha256(token);
+    const session = this.db.sessions.find((s) => s.tokenHash === hash);
+    if (!session || session.expiresAtMs <= nowMs) return null;
+    const user = this.findUserById(session.userId);
+    if (!user || user.accountStatus === 'SUSPENDED') return null;
+    return user;
+  }
+
+  revokeSession(token: string): void {
+    const hash = sha256(token);
+    this.db.sessions = this.db.sessions.filter((s) => s.tokenHash !== hash);
+    this.persist();
+  }
+
+  // ── Profiles ─────────────────────────────────────────────────────
+  getProfile(userId: string): ProfileDto {
+    let p = this.db.profiles.find((x) => x.userId === userId);
+    if (!p) {
+      const u = this.findUserById(userId);
+      p = {
+        userId,
+        displayName: u?.fullName ?? 'Membre NOVEXIA',
+        preferredTimeframe: 'M15',
+        timezone: 'Africa/Algiers',
+        updatedAtUtc: nowUtc(),
+      };
+      this.db.profiles.push(p);
+      this.persist();
+    }
+    return p;
+  }
+
+  updateProfile(userId: string, patch: Partial<Pick<ProfileDto, 'displayName' | 'preferredTimeframe' | 'timezone'>>): ProfileDto {
+    const p = this.getProfile(userId);
+    if (patch.displayName) p.displayName = patch.displayName.trim().slice(0, 120);
+    if (patch.preferredTimeframe) p.preferredTimeframe = patch.preferredTimeframe;
+    if (patch.timezone) p.timezone = patch.timezone.trim().slice(0, 64);
+    p.updatedAtUtc = nowUtc();
+    const u = this.findUserById(userId);
+    if (u && patch.displayName) {
+      u.fullName = p.displayName;
+      u.updatedAtUtc = p.updatedAtUtc;
+    }
+    this.persist();
+    return p;
+  }
+
+  // ── Subscriptions ────────────────────────────────────────────────
+  getSubscription(userId: string, nowMs = Date.now()): SubscriptionDto {
+    let sub = this.db.subscriptions.find((s) => s.userId === userId);
+    if (!sub) {
+      sub = {
+        id: `sub_${crypto.randomUUID()}`,
+        userId,
+        status: 'FREE',
+        planName: 'NOVEXIA GOLD IA Premium',
+        priceUsd: SUBSCRIPTION_PRICE_USD,
+        startAtMs: null,
+        startAtUtc: null,
+        expiresAtMs: null,
+        expiresAtUtc: null,
+        lastRenewedAtUtc: null,
+        adminNote: '',
+        updatedAtUtc: nowUtc(nowMs),
+      };
+      this.db.subscriptions.push(sub);
+      this.persist();
+    }
+    return this.toSubscriptionDto(sub, nowMs);
+  }
+
+  hasActivePremium(userId: string, nowMs = Date.now()): boolean {
+    const user = this.findUserById(userId);
+    if (!user || user.accountStatus === 'SUSPENDED') return false;
+    if (user.role === 'ADMIN') return true;
+    return this.getSubscription(userId, nowMs).isPremiumActive;
+  }
+
+  private activateOrExtendSubscriptionInternal(userId: string, durationMs: number, nowMs: number, note?: string): StoredSubscription {
+    let sub = this.db.subscriptions.find((s) => s.userId === userId);
+    if (!sub) {
+      this.getSubscription(userId, nowMs);
+      sub = this.db.subscriptions.find((s) => s.userId === userId)!;
+    }
+    const baseMs =
+      sub.status === 'ACTIVE' && sub.expiresAtMs !== null && sub.expiresAtMs > nowMs
+        ? sub.expiresAtMs
+        : nowMs;
+    const newStartMs = sub.status === 'ACTIVE' && sub.startAtMs !== null && sub.expiresAtMs !== null && sub.expiresAtMs > nowMs
+      ? sub.startAtMs
+      : nowMs;
+    const newExpiryMs = baseMs + durationMs;
+
+    sub.status = 'ACTIVE';
+    sub.startAtMs = newStartMs;
+    sub.startAtUtc = nowUtc(newStartMs);
+    sub.expiresAtMs = newExpiryMs;
+    sub.expiresAtUtc = nowUtc(newExpiryMs);
+    sub.lastRenewedAtUtc = nowUtc(nowMs);
+    if (note !== undefined) sub.adminNote = note;
+    sub.updatedAtUtc = nowUtc(nowMs);
+    return sub;
+  }
+
+  // ── Wallets ──────────────────────────────────────────────────────
+  getWallets(): WalletSettingDto[] {
+    this.syncEnvWalletDefaults();
+    return this.db.walletSettings.map((w) => ({ ...w }));
+  }
+
+  getWallet(network: UsdtNetwork): WalletSettingDto {
+    this.syncEnvWalletDefaults();
+    return { ...this.db.walletSettings.find((w) => w.network === network)! };
+  }
+
+  updateWallet(
+    network: UsdtNetwork,
+    patch: { address?: string; enabled?: boolean; minConfirmations?: number },
+    admin: PublicUserDto,
+  ): WalletSettingDto {
+    const wallet = this.db.walletSettings.find((w) => w.network === network)!;
+    const before = JSON.stringify({ address: wallet.address, enabled: wallet.enabled, minConfirmations: wallet.minConfirmations });
+    if (patch.address !== undefined) {
+      wallet.address = patch.address.trim();
+      wallet.configured = wallet.address.length > 0;
+      if (!wallet.configured) wallet.enabled = false;
+    }
+    if (patch.enabled !== undefined) {
+      wallet.enabled = patch.enabled && wallet.configured;
+    }
+    if (patch.minConfirmations !== undefined) {
+      wallet.minConfirmations = Math.max(1, Math.min(200, Math.round(patch.minConfirmations)));
+    }
+    wallet.updatedBy = admin.email;
+    wallet.updatedAtUtc = nowUtc();
+    const after = JSON.stringify({ address: wallet.address, enabled: wallet.enabled, minConfirmations: wallet.minConfirmations });
+    this.logAdminAction(admin, 'WALLET_UPDATED', 'wallet_settings', network, before, after);
+    this.persist();
+    return { ...wallet };
+  }
+
+  // ── Payments (Transactional & Idempotent) ────────────────────────
+  createInvoice(userId: string, network: UsdtNetwork, nowMs = Date.now()): { invoice: PaymentInvoiceDto } | { error: 'NETWORK_UNAVAILABLE' } {
+    const wallet = this.getWallet(network);
+    if (!wallet.enabled || !wallet.configured || !wallet.address) {
+      return { error: 'NETWORK_UNAVAILABLE' };
+    }
+    const meta = OFFICIAL_USDT_CONTRACTS[network];
+    const inv: StoredInvoice = {
+      id: `inv_${crypto.randomUUID()}`,
+      userId,
+      network,
+      chainName: meta.chainName,
+      tokenContract: meta.tokenContract,
+      destinationAddress: wallet.address,
+      expectedAmountUsdt: SUBSCRIPTION_PRICE_USD,
+      status: 'PENDING',
+      submittedTxHash: null,
+      createdAtMs: nowMs,
+      createdAtUtc: nowUtc(nowMs),
+      expiresAtMs: nowMs + INVOICE_EXPIRY_MS,
+      expiresAtUtc: nowUtc(nowMs + INVOICE_EXPIRY_MS),
+      confirmedAtUtc: null,
+      lastError: null,
+    };
+    this.db.paymentInvoices.unshift(inv);
+    const sub = this.db.subscriptions.find((s) => s.userId === userId);
+    if (sub && (sub.status === 'FREE' || sub.status === 'EXPIRED')) {
+      sub.status = 'PENDING_PAYMENT';
+      sub.updatedAtUtc = nowUtc(nowMs);
+    }
+    this.persist();
+    return { invoice: this.toInvoiceDto(inv) };
+  }
+
+  listUserInvoices(userId: string): PaymentInvoiceDto[] {
+    return this.db.paymentInvoices
+      .filter((i) => i.userId === userId)
+      .slice(0, 30)
+      .map((i) => this.toInvoiceDto(i));
+  }
+
+  getInvoiceById(id: string): StoredInvoice | undefined {
+    return this.db.paymentInvoices.find((i) => i.id === id);
+  }
+
+  isTxAlreadyUsed(network: UsdtNetwork, txHash: string): boolean {
+    const key = `${network}:${txHash.toLowerCase()}`;
+    return this.db.paymentTransactions.some((t) => t.uniqueKey === key && t.status === 'CONFIRMED');
+  }
+
+  recordPaymentVerification(input: {
+    invoiceId: string;
+    network: UsdtNetwork;
+    txHash: string;
+    fromAddress: string;
+    toAddress: string;
+    amountUsdt: number;
+    confirmations: number;
+    blockNumber: number | null;
+    status: TxVerificationStatus;
+    summary: string;
+    nowMs?: number;
+  }): {
+    ok: boolean;
+    invoice: PaymentInvoiceDto;
+    subscription: SubscriptionDto;
+    duplicate?: boolean;
+  } {
+    const nowMs = input.nowMs ?? Date.now();
+    const inv = this.getInvoiceById(input.invoiceId);
+    if (!inv) {
+      throw new Error('Invoice not found');
+    }
+    const txLower = input.txHash.toLowerCase();
+    const uniqueKey = `${input.network}:${txLower}`;
+
+    // Idempotency: if this invoice is already confirmed with this exact txHash, return safely without granting extra 30 days
+    if (inv.status === 'CONFIRMED' && inv.submittedTxHash?.toLowerCase() === txLower) {
+      return {
+        ok: true,
+        invoice: this.toInvoiceDto(inv),
+        subscription: this.getSubscription(inv.userId, nowMs),
+      };
+    }
+
+    // Double-spend guard: reject any txHash already confirmed on this network
+    if (this.isTxAlreadyUsed(input.network, txLower)) {
+      inv.status = 'REJECTED';
+      inv.lastError = 'Cette transaction a déjà été utilisée pour un autre paiement.';
+      this.persist();
+      return {
+        ok: false,
+        duplicate: true,
+        invoice: this.toInvoiceDto(inv),
+        subscription: this.getSubscription(inv.userId, nowMs),
+      };
+    }
+
+    inv.submittedTxHash = txLower;
+    const utc = nowUtc(nowMs);
+
+    const txRecord: StoredTransaction = {
+      id: `tx_${crypto.randomUUID()}`,
+      invoiceId: inv.id,
+      userId: inv.userId,
+      network: input.network,
+      txHash: txLower,
+      uniqueKey,
+      tokenContract: inv.tokenContract,
+      fromAddress: input.fromAddress,
+      toAddress: input.toAddress,
+      amountUsdt: input.amountUsdt,
+      confirmations: input.confirmations,
+      blockNumber: input.blockNumber,
+      status: input.status,
+      summary: input.summary,
+      verifiedAtUtc: utc,
+    };
+    this.db.paymentTransactions.unshift(txRecord);
+
+    if (input.status === 'CONFIRMED') {
+      inv.status = 'CONFIRMED';
+      inv.confirmedAtUtc = utc;
+      inv.lastError = null;
+      const sub = this.activateOrExtendSubscriptionInternal(inv.userId, SUBSCRIPTION_DURATION_MS, nowMs);
+      this.pushNotification(
+        inv.userId,
+        'PAYMENT_CONFIRMED',
+        'Paiement USDT confirmé',
+        `${input.amountUsdt.toFixed(2)} USDT (${input.network}) confirmé sur la blockchain (${input.confirmations} confirmations).`,
+        nowMs,
+      );
+      this.pushNotification(
+        inv.userId,
+        'SUBSCRIPTION_ACTIVATED',
+        'Abonnement Premium activé',
+        `Votre accès Premium est actif jusqu'au ${sub.expiresAtUtc}.`,
+        nowMs,
+      );
+      this.persist();
+      return {
+        ok: true,
+        invoice: this.toInvoiceDto(inv),
+        subscription: this.toSubscriptionDto(sub, nowMs),
+      };
+    }
+
+    if (input.status === 'UNDERPAID') {
+      inv.status = 'UNDERPAID';
+      inv.lastError = input.summary;
+      const sub = this.db.subscriptions.find((s) => s.userId === inv.userId);
+      if (sub && sub.status !== 'ACTIVE') sub.status = 'PAYMENT_REVIEW';
+    } else if (input.status === 'PENDING_VERIFICATION') {
+      inv.status = 'VERIFYING';
+      inv.lastError = input.summary;
+      this.pushNotification(
+        inv.userId,
+        'PAYMENT_RECEIVED',
+        'Transaction en cours de vérification',
+        input.summary,
+        nowMs,
+      );
+    } else {
+      inv.status = 'REJECTED';
+      inv.lastError = input.summary;
+    }
+
+    this.persist();
+    return {
+      ok: false,
+      invoice: this.toInvoiceDto(inv),
+      subscription: this.getSubscription(inv.userId, nowMs),
+    };
+  }
+
+  // ── Signal History ───────────────────────────────────────────────
+  saveSignalSnapshot(userId: string, signal: Omit<SavedSignalDto, 'id' | 'userId'>): SavedSignalDto {
+    const rec: SavedSignalDto = {
+      id: `sig_${crypto.randomUUID()}`,
+      userId,
+      ...signal,
+    };
+    this.db.signalHistory.unshift(rec);
+    if (this.db.signalHistory.length > 500) {
+      this.db.signalHistory = this.db.signalHistory.slice(0, 500);
+    }
+    this.persist();
+    return rec;
+  }
+
+  listUserSignals(userId: string, limit = 50): SavedSignalDto[] {
+    return this.db.signalHistory.filter((s) => s.userId === userId).slice(0, limit);
+  }
+
+  // ── Admin Bootstrap & Operations ─────────────────────────────────
+  hasAdminAccount(): boolean {
+    return this.db.users.some((u) => u.role === 'ADMIN') || Boolean(this.db.bootstrapAdminHash);
+  }
+
+  getBootstrapAdminHash(): string | null {
+    return this.db.bootstrapAdminHash;
+  }
+
+  claimFirstAdmin(input: { email: string; fullName: string; password: string }): { user: PublicUserDto } | { error: 'ALREADY_CLAIMED' } {
+    if (this.hasAdminAccount()) {
+      return { error: 'ALREADY_CLAIMED' };
+    }
+    const normEmail = normalizeEmail(input.email);
+    const utc = nowUtc();
+    const pwHash = hashPassword(input.password);
+    this.db.bootstrapAdminHash = pwHash;
+
+    let user = this.findUserByEmail(normEmail);
+    if (user) {
+      user.role = 'ADMIN';
+      user.emailVerified = true;
+      user.passwordHash = pwHash;
+      user.accountStatus = 'ACTIVE';
+      user.updatedAtUtc = utc;
+    } else {
+      const id = `adm_${crypto.randomUUID()}`;
+      user = {
+        id,
+        email: normEmail,
+        fullName: input.fullName.trim() || 'Administrateur NOVEXIA',
+        passwordHash: pwHash,
+        emailVerified: true,
+        emailVerifyTokenHash: null,
+        role: 'ADMIN',
+        accountStatus: 'ACTIVE',
+        authProvider: 'email',
+        googleSub: null,
+        createdAtUtc: utc,
+        updatedAtUtc: utc,
+      };
+      this.db.users.push(user);
+      this.db.profiles.push({
+        userId: id,
+        displayName: user.fullName,
+        preferredTimeframe: 'M15',
+        timezone: 'Africa/Algiers',
+        updatedAtUtc: utc,
+      });
+      this.db.subscriptions.push({
+        id: `sub_${crypto.randomUUID()}`,
+        userId: id,
+        status: 'ACTIVE',
+        planName: 'Admin Access',
+        priceUsd: 0,
+        startAtMs: Date.now(),
+        startAtUtc: utc,
+        expiresAtMs: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000,
+        expiresAtUtc: nowUtc(Date.now() + 10 * 365 * 24 * 60 * 60 * 1000),
+        lastRenewedAtUtc: utc,
+        adminNote: 'Compte administrateur principal',
+        updatedAtUtc: utc,
+      });
+    }
+
+    this.db.adminUsers.push({ userId: user.id, grantedBy: 'first-run-claim', createdAtUtc: utc });
+    this.logAdminAction(this.toPublicUser(user), 'ADMIN_CLAIMED', 'admin_users', user.id, 'none', user.email);
+    this.persist();
+    return { user: this.toPublicUser(user) };
+  }
+
+  grantOrEnsureEnvAdmin(email: string, passcode: string): StoredUser {
+    const normEmail = normalizeEmail(email);
+    let user = this.findUserByEmail(normEmail);
+    const utc = nowUtc();
+    if (!user) {
+      const id = `adm_${crypto.randomUUID()}`;
+      user = {
+        id,
+        email: normEmail,
+        fullName: 'Administrateur NOVEXIA',
+        passwordHash: hashPassword(passcode),
+        emailVerified: true,
+        emailVerifyTokenHash: null,
+        role: 'ADMIN',
+        accountStatus: 'ACTIVE',
+        authProvider: 'email',
+        googleSub: null,
+        createdAtUtc: utc,
+        updatedAtUtc: utc,
+      };
+      this.db.users.push(user);
+      this.db.profiles.push({
+        userId: id,
+        displayName: user.fullName,
+        preferredTimeframe: 'M15',
+        timezone: 'Africa/Algiers',
+        updatedAtUtc: utc,
+      });
+    } else {
+      user.role = 'ADMIN';
+      user.accountStatus = 'ACTIVE';
+    }
+    if (!this.db.adminUsers.some((a) => a.userId === user!.id)) {
+      this.db.adminUsers.push({ userId: user.id, grantedBy: 'env', createdAtUtc: utc });
+    }
+    this.persist();
+    return user;
+  }
+
+  logAdminAction(
+    admin: PublicUserDto,
+    action: string,
+    targetType: string,
+    targetId: string,
+    beforeValue: string,
+    afterValue: string,
+  ): void {
+    this.db.adminAuditLogs.unshift({
+      id: `aud_${crypto.randomUUID()}`,
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      action,
+      targetType,
+      targetId,
+      beforeValue: beforeValue.slice(0, 500),
+      afterValue: afterValue.slice(0, 500),
+      createdAtUtc: nowUtc(),
+    });
+    if (this.db.adminAuditLogs.length > 1000) {
+      this.db.adminAuditLogs = this.db.adminAuditLogs.slice(0, 1000);
+    }
+  }
+
+  adminListUsers(search = ''): Array<{ user: PublicUserDto; subscription: SubscriptionDto }> {
+    const q = search.trim().toLowerCase();
+    return this.db.users
+      .filter((u) => !q || u.email.toLowerCase().includes(q) || u.fullName.toLowerCase().includes(q))
+      .map((u) => ({
+        user: this.toPublicUser(u),
+        subscription: this.getSubscription(u.id),
+      }));
+  }
+
+  adminSetUserAccountStatus(
+    admin: PublicUserDto,
+    targetUserId: string,
+    status: AccountStatus,
+  ): PublicUserDto | null {
+    const target = this.findUserById(targetUserId);
+    if (!target) return null;
+    const before = target.accountStatus;
+    target.accountStatus = status;
+    target.updatedAtUtc = nowUtc();
+    if (status === 'SUSPENDED') {
+      this.db.sessions = this.db.sessions.filter((s) => s.userId !== targetUserId);
+      const sub = this.db.subscriptions.find((s) => s.userId === targetUserId);
+      if (sub) {
+        sub.status = 'SUSPENDED';
+        sub.updatedAtUtc = nowUtc();
+      }
+    }
+    this.logAdminAction(admin, status === 'SUSPENDED' ? 'USER_SUSPENDED' : 'USER_REACTIVATED', 'users', targetUserId, before, status);
+    this.persist();
+    return this.toPublicUser(target);
+  }
+
+  adminUpdateSubscription(
+    admin: PublicUserDto,
+    targetUserId: string,
+    patch: {
+      action: 'ACTIVATE' | 'EXTEND_DAYS' | 'SET_DATES' | 'SUSPEND' | 'REVOKE';
+      days?: number;
+      startAtIso?: string;
+      expiresAtIso?: string;
+      note?: string;
+    },
+    nowMs = Date.now(),
+  ): SubscriptionDto | null {
+    const target = this.findUserById(targetUserId);
+    if (!target) return null;
+    this.getSubscription(targetUserId, nowMs);
+    const sub = this.db.subscriptions.find((s) => s.userId === targetUserId)!;
+    const before = JSON.stringify({ status: sub.status, startAtUtc: sub.startAtUtc, expiresAtUtc: sub.expiresAtUtc, adminNote: sub.adminNote });
+
+    if (patch.action === 'ACTIVATE') {
+      const days = Math.max(1, Math.min(3650, patch.days ?? 30));
+      this.activateOrExtendSubscriptionInternal(targetUserId, days * 24 * 60 * 60 * 1000, nowMs, patch.note);
+      this.pushNotification(
+        targetUserId,
+        'SUBSCRIPTION_ACTIVATED',
+        'Abonnement activé par l’administrateur',
+        `Votre accès Premium est actif pour ${days} jour(s).`,
+        nowMs,
+      );
+    } else if (patch.action === 'EXTEND_DAYS') {
+      const days = Math.max(1, Math.min(3650, patch.days ?? 30));
+      this.activateOrExtendSubscriptionInternal(targetUserId, days * 24 * 60 * 60 * 1000, nowMs, patch.note);
+    } else if (patch.action === 'SET_DATES') {
+      const startMs = patch.startAtIso ? Date.parse(patch.startAtIso) : sub.startAtMs ?? nowMs;
+      const expMs = patch.expiresAtIso ? Date.parse(patch.expiresAtIso) : sub.expiresAtMs ?? nowMs + SUBSCRIPTION_DURATION_MS;
+      if (Number.isFinite(startMs) && Number.isFinite(expMs)) {
+        sub.startAtMs = startMs;
+        sub.startAtUtc = nowUtc(startMs);
+        sub.expiresAtMs = expMs;
+        sub.expiresAtUtc = nowUtc(expMs);
+        sub.status = expMs > nowMs ? 'ACTIVE' : 'EXPIRED';
+      }
+      if (patch.note !== undefined) sub.adminNote = patch.note;
+      sub.updatedAtUtc = nowUtc(nowMs);
+    } else if (patch.action === 'SUSPEND') {
+      sub.status = 'SUSPENDED';
+      if (patch.note !== undefined) sub.adminNote = patch.note;
+      sub.updatedAtUtc = nowUtc(nowMs);
+    } else if (patch.action === 'REVOKE') {
+      sub.status = 'EXPIRED';
+      sub.expiresAtMs = nowMs;
+      sub.expiresAtUtc = nowUtc(nowMs);
+      if (patch.note !== undefined) sub.adminNote = patch.note;
+      sub.updatedAtUtc = nowUtc(nowMs);
+    }
+
+    const after = JSON.stringify({ status: sub.status, startAtUtc: sub.startAtUtc, expiresAtUtc: sub.expiresAtUtc, adminNote: sub.adminNote });
+    this.logAdminAction(admin, `SUB_${patch.action}`, 'subscriptions', targetUserId, before, after);
+    this.persist();
+    return this.toSubscriptionDto(sub, nowMs);
+  }
+
+  adminReviewPayment(
+    admin: PublicUserDto,
+    invoiceId: string,
+    decision: 'CONFIRM' | 'REJECT',
+    note = '',
+    nowMs = Date.now(),
+  ): { invoice: PaymentInvoiceDto; subscription: SubscriptionDto } | null {
+    const inv = this.getInvoiceById(invoiceId);
+    if (!inv) return null;
+    const before = JSON.stringify({ status: inv.status, lastError: inv.lastError });
+    if (decision === 'CONFIRM' && inv.status !== 'CONFIRMED') {
+      inv.status = 'CONFIRMED';
+      inv.confirmedAtUtc = nowUtc(nowMs);
+      inv.lastError = null;
+      this.activateOrExtendSubscriptionInternal(inv.userId, SUBSCRIPTION_DURATION_MS, nowMs, note || 'Confirmé manuellement par admin');
+      this.pushNotification(
+        inv.userId,
+        'PAYMENT_CONFIRMED',
+        'Paiement confirmé par l’administrateur',
+        `Votre paiement ${inv.expectedAmountUsdt.toFixed(2)} USDT (${inv.network}) a été vérifié et validé.`,
+        nowMs,
+      );
+    } else if (decision === 'REJECT' && inv.status !== 'CONFIRMED') {
+      inv.status = 'REJECTED';
+      inv.lastError = note || 'Refusé après vérification administrative.';
+    }
+    const after = JSON.stringify({ status: inv.status, lastError: inv.lastError });
+    this.logAdminAction(admin, `PAYMENT_${decision}`, 'payment_invoices', invoiceId, before, after);
+    this.persist();
+    return {
+      invoice: this.toInvoiceDto(inv),
+      subscription: this.getSubscription(inv.userId, nowMs),
+    };
+  }
+
+  adminListPayments(): { invoices: PaymentInvoiceDto[]; transactions: PaymentTransactionDto[] } {
+    return {
+      invoices: this.db.paymentInvoices.slice(0, 200).map((i) => this.toInvoiceDto(i)),
+      transactions: this.db.paymentTransactions.slice(0, 200).map((t) => {
+        const user = this.db.users.find((u) => u.id === t.userId);
+        return {
+          id: t.id,
+          invoiceId: t.invoiceId,
+          userId: t.userId,
+          userEmail: user?.email,
+          network: t.network,
+          txHash: t.txHash,
+          tokenContract: t.tokenContract,
+          fromAddress: t.fromAddress,
+          toAddress: t.toAddress,
+          amountUsdt: t.amountUsdt,
+          confirmations: t.confirmations,
+          blockNumber: t.blockNumber,
+          status: t.status,
+          summary: t.summary,
+          verifiedAtUtc: t.verifiedAtUtc,
+        };
+      }),
+    };
+  }
+
+  adminGetStats(nowMs = Date.now()): {
+    totalClients: number;
+    activePremium: number;
+    expiredSubscriptions: number;
+    pendingPayments: number;
+    confirmedPayments: number;
+    totalRevenueUsdt: number;
+    revenueHistory: Array<{ dateUtc: string; network: UsdtNetwork; amountUsdt: number; userEmail: string; txHash: string | null }>;
+  } {
+    const clients = this.db.users.filter((u) => u.role === 'USER');
+    let activePremium = 0;
+    let expiredSubscriptions = 0;
+    for (const u of clients) {
+      const s = this.getSubscription(u.id, nowMs);
+      if (s.isPremiumActive) activePremium += 1;
+      else if (s.status === 'EXPIRED') expiredSubscriptions += 1;
+    }
+    const pendingPayments = this.db.paymentInvoices.filter(
+      (i) => i.status === 'PENDING' || i.status === 'VERIFYING' || i.status === 'PAYMENT_REVIEW',
+    ).length;
+    const confirmedInvoices = this.db.paymentInvoices.filter((i) => i.status === 'CONFIRMED');
+    const totalRevenueUsdt = Math.round(confirmedInvoices.reduce((acc, i) => acc + i.expectedAmountUsdt, 0) * 100) / 100;
+    const revenueHistory = confirmedInvoices.slice(0, 50).map((i) => ({
+      dateUtc: i.confirmedAtUtc ?? i.createdAtUtc,
+      network: i.network,
+      amountUsdt: i.expectedAmountUsdt,
+      userEmail: this.db.users.find((u) => u.id === i.userId)?.email ?? '—',
+      txHash: i.submittedTxHash,
+    }));
+    return {
+      totalClients: clients.length,
+      activePremium,
+      expiredSubscriptions,
+      pendingPayments,
+      confirmedPayments: confirmedInvoices.length,
+      totalRevenueUsdt,
+      revenueHistory,
+    };
+  }
+
+  adminListAuditLogs(limit = 100): AdminAuditLogDto[] {
+    return this.db.adminAuditLogs.slice(0, limit);
+  }
+}
+
+export const saasStore = new SaasStore();

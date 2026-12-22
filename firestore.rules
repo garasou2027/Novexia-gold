@@ -1,0 +1,159 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Reusable Primitives ─────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'garasou2008@hotmail.fr'
+      );
+    }
+
+    // ── Validation Blueprints (Anti-Update-Gap) ─────────────────────
+    function isValidProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'preferredTimeframe', 'timezone', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'preferredTimeframe', 'timezone', 'updatedAt'])
+        && data.userId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.preferredTimeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
+        && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
+        && data.updatedAt == request.time;
+    }
+
+    function isValidNotificationReadUpdate(data) {
+      return data.keys().hasAll(['userId', 'kind', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'kind', 'title', 'message', 'read', 'createdAt'])
+        && data.userId == existing().userId
+        && data.kind == existing().kind
+        && data.title == existing().title
+        && data.message == existing().message
+        && data.createdAt == existing().createdAt
+        && data.read is bool;
+    }
+
+    function isValidSignal(data) {
+      return data.keys().hasAll(['userId', 'symbol', 'direction', 'timeframe', 'confluenceScore', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'symbol', 'direction', 'timeframe', 'confluenceScore', 'createdAt'])
+        && data.userId == request.auth.uid
+        && data.symbol == 'XAUUSD'
+        && data.direction in ['BUY', 'SELL', 'NO TRADE']
+        && data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
+        && data.confluenceScore is number && data.confluenceScore >= 0 && data.confluenceScore <= 100
+        && data.createdAt == request.time;
+    }
+
+    // ── Collections ─────────────────────────────────────────────────
+
+    // PII strictly isolated to owner or admin; writes strictly server/admin
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // User-editable preferences only (never RBAC or subscription fields)
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId) && isValidProfile(incoming(), userId);
+      allow update: if isVerified() && isValidId(userId) && (
+        (isOwner(userId) && isValidProfile(incoming(), userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredTimeframe', 'timezone', 'updatedAt'])) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Subscriptions: read own or admin; mutations strictly server/admin only
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Payment invoices: owner reads own; writes strictly server-side
+    match /payment_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Verified payment transactions: owner reads own; writes strictly server-side
+    match /payment_transactions/{txKey} {
+      allow get: if isValidId(txKey) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Wallet settings: authenticated read, admin-only write via backend
+    match /wallet_settings/{network} {
+      allow get: if isSignedIn() && network in ['TRC20', 'BEP20', 'ERC20'];
+      allow list: if isSignedIn();
+      allow create, update, delete: if false;
+    }
+
+    // Admin membership table: read-only for self/admin, writes strictly server-side
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Immutable admin audit log
+    match /admin_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Per-user XAUUSD signal history
+    match /signal_history/{signalId} {
+      allow get: if isValidId(signalId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(signalId) && isValidSignal(incoming());
+      allow update, delete: if isAdmin();
+    }
+
+    // Per-user notifications (client may only toggle `read`)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create, delete: if false;
+      allow update: if isVerified() && isValidId(notificationId) && isOwner(existing().userId)
+        && isValidNotificationReadUpdate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+    }
+
+    // Health-check doc path (read-only ping)
+    match /test/connection {
+      allow get: if false;
+    }
+  }
+}

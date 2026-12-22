@@ -1,0 +1,6 @@
+{
+  "name": "NOVEXIA XAUUSD PRO AI",
+  "description": "Professional XAUUSD gold market analysis engine with validated market data, quantitative indicators, institutional structure, decision engine, realistic backtest, and Gemini AI explanations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

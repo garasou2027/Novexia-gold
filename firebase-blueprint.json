@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Core SaaS user record isolated per owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "emailVerified": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "emailVerified", "role", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "User-editable preferences and display profile.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "preferredTimeframe": { "type": "string", "enum": ["M1", "M5", "M15", "M30", "H1", "H4", "D1"] },
+        "timezone": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "preferredTimeframe", "timezone", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Server-controlled 9 USD / 30 days Premium subscription state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["FREE", "PENDING_PAYMENT", "ACTIVE", "EXPIRED", "SUSPENDED", "PAYMENT_REVIEW"] },
+        "priceUsd": { "type": "number" },
+        "startAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "status", "priceUsd", "updatedAt"]
+    },
+    "PaymentInvoice": {
+      "title": "PaymentInvoice",
+      "description": "Unique USDT payment invoice bound to a user and network.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "network": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "tokenContract": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "destinationAddress": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "expectedAmountUsdt": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "VERIFYING", "CONFIRMED", "UNDERPAID", "REJECTED", "EXPIRED", "PAYMENT_REVIEW"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "network", "tokenContract", "destinationAddress", "expectedAmountUsdt", "status", "createdAt"]
+    },
+    "PaymentTransaction": {
+      "title": "PaymentTransaction",
+      "description": "Verified on-chain USDT transfer unique by network and txHash.",
+      "type": "object",
+      "properties": {
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "network": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "txHash": { "type": "string", "minLength": 20, "maxLength": 128 },
+        "amountUsdt": { "type": "number" },
+        "confirmations": { "type": "number" },
+        "status": { "type": "string", "enum": ["CONFIRMED", "REJECTED", "PENDING_VERIFICATION", "UNDERPAID"] },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceId", "userId", "network", "txHash", "amountUsdt", "confirmations", "status", "verifiedAt"]
+    },
+    "WalletSettings": {
+      "title": "WalletSettings",
+      "description": "Admin-managed USDT recipient addresses per network.",
+      "type": "object",
+      "properties": {
+        "network": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "enabled": { "type": "boolean" },
+        "address": { "type": "string", "maxLength": 128 },
+        "tokenContract": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "minConfirmations": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["network", "enabled", "address", "tokenContract", "minConfirmations", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable log of administrative mutations.",
+      "type": "object",
+      "properties": {
+        "adminUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUserId", "action", "createdAt"]
+    },
+    "SignalHistory": {
+      "title": "SignalHistory",
+      "description": "Saved XAUUSD analysis signal snapshots scoped to the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "enum": ["XAUUSD"] },
+        "direction": { "type": "string", "enum": ["BUY", "SELL", "NO TRADE"] },
+        "timeframe": { "type": "string", "enum": ["M1", "M5", "M15", "M30", "H1", "H4", "D1"] },
+        "confluenceScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "direction", "timeframe", "confluenceScore", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user subscription and payment notifications.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "kind", "title", "message", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Private user account record (PII isolated to owner or admin)." },
+    "/profiles/{userId}": { "schema": { "$ref": "#/entities/Profile" }, "description": "User-editable preferences." },
+    "/subscriptions/{userId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Read-only for client; mutations strictly server/admin controlled." },
+    "/payment_invoices/{invoiceId}": { "schema": { "$ref": "#/entities/PaymentInvoice" }, "description": "User can read own invoices; writes strictly server/admin controlled." },
+    "/payment_transactions/{txKey}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Unique key network_txHash; writes strictly server/admin controlled." },
+    "/wallet_settings/{network}": { "schema": { "$ref": "#/entities/WalletSettings" }, "description": "Admin-managed wallet settings; read by authenticated users/admin." },
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Admin role membership lookup collection." },
+    "/admin_audit_logs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Immutable admin audit log." },
+    "/signal_history/{signalId}": { "schema": { "$ref": "#/entities/SignalHistory" }, "description": "Per-user saved XAUUSD signals." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Per-user billing and signal alerts." }
+  }
+}

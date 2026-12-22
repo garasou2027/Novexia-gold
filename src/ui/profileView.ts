@@ -1,0 +1,153 @@
+import { el } from './dom.ts';
+import { saasApi } from '../services/saasApi.ts';
+import { TIMEFRAMES, type Timeframe } from '../xauusd/types.ts';
+import type {
+  NotificationDto,
+  PaymentInvoiceDto,
+  ProfileDto,
+  PublicUserDto,
+  SubscriptionDto,
+} from '../saas/types.ts';
+
+export function renderProfileView(options: {
+  user: PublicUserDto;
+  profile: ProfileDto;
+  subscription: SubscriptionDto;
+  invoices: PaymentInvoiceDto[];
+  notifications: NotificationDto[];
+  onProfileUpdated: (profile: ProfileDto) => void;
+  onRenew: () => void;
+  onLogout: () => void;
+}): HTMLElement {
+  const wrap = el('div', 'max-w-5xl mx-auto space-y-5');
+
+  const grid = el('div', 'grid grid-cols-1 lg:grid-cols-2 gap-5');
+
+  // Account & Subscription Card
+  const subCard = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-[#0D1119] p-6 space-y-4');
+  subCard.append(
+    el('h2', 'font-[Manrope] text-lg font-extrabold text-white', 'Profil & Abonnement Premium'),
+  );
+  const kv = (k: string, v: string, cls = 'text-white') => {
+    const row = el('div', 'flex items-center justify-between gap-3 py-2 border-b border-white/[0.06] text-xs');
+    row.append(el('span', 'text-[#94A3B8]', k), el('span', `font-mono font-medium text-right ${cls}`, v));
+    return row;
+  };
+  const s = options.subscription;
+  subCard.append(
+    kv('Nom complet', options.user.fullName),
+    kv('Adresse email', options.user.email),
+    kv('Email vérifié', options.user.emailVerified ? 'Oui ✓' : 'En attente', options.user.emailVerified ? 'text-[#6EE7B7]' : 'text-[#FCD34D]'),
+    kv('Rôle', options.user.role === 'ADMIN' ? 'ADMINISTRATEUR' : 'CLIENT'),
+    kv('Inscription', options.user.createdAtUtc),
+    kv(
+      'Statut abonnement',
+      s.status,
+      s.isPremiumActive ? 'text-[#6EE7B7]' : s.status === 'EXPIRED' ? 'text-[#FCA5A5]' : 'text-[#FCD34D]',
+    ),
+    kv('Début', s.startAtUtc ?? '—'),
+    kv('Expiration', s.expiresAtUtc ?? '—'),
+    kv('Jours restants', s.isPremiumActive ? `${s.daysRemaining} jour(s)` : '0'),
+  );
+
+  const btnRow = el('div', 'flex flex-wrap gap-2 pt-2');
+  const renewBtn = el(
+    'button',
+    'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
+    s.isPremiumActive ? 'PROLONGER (+30 JOURS EN USDT)' : 'RENOUVELER MON ABONNEMENT',
+  );
+  renewBtn.type = 'button';
+  renewBtn.addEventListener('click', options.onRenew);
+
+  const outBtn = el(
+    'button',
+    'px-4 py-2.5 rounded-lg border border-[#EF4444]/40 text-[#FCA5A5] text-xs font-semibold hover:bg-[#EF4444]/10 cursor-pointer',
+    'DÉCONNEXION',
+  );
+  outBtn.type = 'button';
+  outBtn.addEventListener('click', options.onLogout);
+  btnRow.append(renewBtn, outBtn);
+  subCard.appendChild(btnRow);
+
+  // Edit Preferences Card
+  const prefCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-4');
+  prefCard.append(el('h2', 'font-[Manrope] text-lg font-bold text-white', 'Préférences du compte'));
+  const msg = el('div', 'hidden text-xs px-3 py-2 rounded-lg border');
+
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.value = options.profile.displayName;
+  nameInput.className = 'w-full px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.14] text-sm text-white';
+
+  const tfSelect = document.createElement('select');
+  tfSelect.className = 'w-full px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.14] text-sm text-white';
+  for (const tf of TIMEFRAMES) {
+    const opt = document.createElement('option');
+    opt.value = tf;
+    opt.textContent = tf;
+    opt.selected = opt.value === options.profile.preferredTimeframe;
+    tfSelect.appendChild(opt);
+  }
+
+  const tzInput = document.createElement('input');
+  tzInput.type = 'text';
+  tzInput.value = options.profile.timezone;
+  tzInput.className = 'w-full px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.14] text-sm text-white';
+
+  const saveBtn = el(
+    'button',
+    'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
+    'Enregistrer les préférences',
+  );
+  saveBtn.type = 'button';
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    try {
+      const res = await saasApi.updateProfile({
+        displayName: nameInput.value.trim(),
+        preferredTimeframe: tfSelect.value as Timeframe,
+        timezone: tzInput.value.trim(),
+      });
+      msg.className = 'text-xs px-3 py-2 rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]';
+      msg.textContent = 'Préférences enregistrées.';
+      options.onProfileUpdated(res.profile);
+    } catch (err) {
+      msg.className = 'text-xs px-3 py-2 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]';
+      msg.textContent = err instanceof Error ? err.message : 'Erreur de sauvegarde.';
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  const fld = (lbl: string, node: HTMLElement) => {
+    const d = el('div', 'space-y-1');
+    d.append(el('label', 'text-xs text-[#CBD5E1]', lbl), node);
+    return d;
+  };
+  prefCard.append(msg, fld('Nom affiché', nameInput), fld('Unité de temps préférée', tfSelect), fld('Fuseau horaire', tzInput), saveBtn);
+
+  grid.append(subCard, prefCard);
+  wrap.appendChild(grid);
+
+  // Notifications
+  const notifCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-3');
+  const nHead = el('div', 'flex items-center justify-between');
+  nHead.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Notifications du compte'));
+  notifCard.appendChild(nHead);
+  if (options.notifications.length === 0) {
+    notifCard.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune notification.'));
+  } else {
+    for (const n of options.notifications.slice(0, 12)) {
+      const item = el('div', 'py-2 border-b border-white/[0.06] text-xs');
+      item.append(
+        el('div', 'flex items-center justify-between gap-2 font-semibold text-white', n.title),
+        el('p', 'text-[#CBD5E1] mt-0.5', n.message),
+        el('span', 'text-[10px] font-mono text-[#64748B]', n.createdAtUtc),
+      );
+      notifCard.appendChild(item);
+    }
+  }
+  wrap.appendChild(notifCard);
+
+  return wrap;
+}

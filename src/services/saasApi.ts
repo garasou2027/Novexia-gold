@@ -1,0 +1,324 @@
+import type {
+  AdminAuditLogDto,
+  AuthSessionPayload,
+  PaymentInvoiceDto,
+  PaymentTransactionDto,
+  ProfileDto,
+  PublicUserDto,
+  SavedSignalDto,
+  SubscriptionDto,
+  UsdtNetwork,
+  WalletSettingDto,
+} from '../saas/types.ts';
+
+// Strictly held in JS memory only (never stored in localStorage/sessionStorage)
+let inMemoryToken: string | null = null;
+let onSubscriptionBlockedCb: ((status: string, message: string) => void) | null = null;
+
+export function setSessionToken(token: string | null): void {
+  inMemoryToken = token;
+}
+
+export function getAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'novexia-web',
+  };
+  if (inMemoryToken) {
+    headers.Authorization = `Bearer ${inMemoryToken}`;
+  }
+  return headers;
+}
+
+export function registerSubscriptionBlockedHandler(cb: (status: string, message: string) => void): void {
+  onSubscriptionBlockedCb = cb;
+}
+
+export function notifySubscriptionBlocked(status: string, message: string): void {
+  onSubscriptionBlockedCb?.(status, message);
+}
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function saasFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...getAuthHeaders(),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+    message?: string;
+    subscriptionStatus?: string;
+  };
+  if (!response.ok) {
+    if (response.status === 402) {
+      notifySubscriptionBlocked(data.subscriptionStatus ?? 'EXPIRED', data.message ?? 'Abonnement Premium requis.');
+    }
+    throw new ApiHttpError(
+      response.status,
+      data.error ?? `HTTP_${response.status}`,
+      data.message ?? data.error ?? `Erreur HTTP ${response.status}`,
+    );
+  }
+  return data;
+}
+
+export interface PublicOverviewDto {
+  brand: string;
+  instrument: string;
+  priceUsd: number;
+  durationDays: number;
+  networks: Array<{
+    network: UsdtNetwork;
+    chainName: string;
+    enabled: boolean;
+    configured: boolean;
+    tokenContract: string;
+  }>;
+  adminBootstrapRequired: boolean;
+  smtpConfigured: boolean;
+}
+
+export interface AdminStatsDto {
+  totalClients: number;
+  activePremium: number;
+  expiredSubscriptions: number;
+  pendingPayments: number;
+  confirmedPayments: number;
+  totalRevenueUsdt: number;
+  revenueHistory: Array<{
+    dateUtc: string;
+    network: UsdtNetwork;
+    amountUsdt: number;
+    userEmail: string;
+    txHash: string | null;
+  }>;
+}
+
+export const saasApi = {
+  getOverview(): Promise<PublicOverviewDto> {
+    return saasFetch('/api/saas/overview');
+  },
+
+  register(input: {
+    fullName: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    website?: string;
+  }): Promise<AuthSessionPayload & { emailVerificationNotice?: string }> {
+    return saasFetch('/api/saas/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  login(email: string, password: string): Promise<AuthSessionPayload> {
+    return saasFetch('/api/saas/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  },
+
+  loginWithGoogleIdToken(idToken: string): Promise<AuthSessionPayload> {
+    return saasFetch('/api/saas/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
+    });
+  },
+
+  logout(): Promise<{ ok: boolean }> {
+    return saasFetch('/api/saas/auth/logout', { method: 'POST' });
+  },
+
+  getSession(): Promise<({ authenticated: true } & AuthSessionPayload) | { authenticated: false }> {
+    return saasFetch('/api/saas/auth/session');
+  },
+
+  getMe(): Promise<AuthSessionPayload> {
+    return saasFetch('/api/saas/auth/me');
+  },
+
+  verifyEmail(token: string): Promise<{ ok: boolean; user: PublicUserDto }> {
+    return saasFetch('/api/saas/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  },
+
+  forgotPassword(email: string): Promise<{ ok: boolean; smtpConfigured: boolean; message: string }> {
+    return saasFetch('/api/saas/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  resetPassword(input: {
+    token: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    return saasFetch('/api/saas/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateProfile(patch: Partial<Pick<ProfileDto, 'displayName' | 'preferredTimeframe' | 'timezone'>>): Promise<{ profile: ProfileDto }> {
+    return saasFetch('/api/saas/profile', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  markNotificationRead(id: string): Promise<{ ok: boolean }> {
+    return saasFetch(`/api/saas/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+  },
+
+  markAllNotificationsRead(): Promise<{ ok: boolean }> {
+    return saasFetch('/api/saas/notifications/read-all', { method: 'POST' });
+  },
+
+  getUserSignals(): Promise<{ signals: SavedSignalDto[] }> {
+    return saasFetch('/api/saas/signals');
+  },
+
+  getPaymentNetworks(): Promise<{
+    priceUsd: number;
+    durationDays: number;
+    networks: Array<{
+      network: UsdtNetwork;
+      chainName: string;
+      enabled: boolean;
+      configured: boolean;
+      tokenContract: string;
+      minConfirmations: number;
+    }>;
+  }> {
+    return saasFetch('/api/saas/payments/networks');
+  },
+
+  createInvoice(network: UsdtNetwork): Promise<{ invoice: PaymentInvoiceDto; subscription: SubscriptionDto }> {
+    return saasFetch('/api/saas/payments/invoices', {
+      method: 'POST',
+      body: JSON.stringify({ network }),
+    });
+  },
+
+  listInvoices(): Promise<{ invoices: PaymentInvoiceDto[] }> {
+    return saasFetch('/api/saas/payments/invoices');
+  },
+
+  verifyInvoicePayment(
+    invoiceId: string,
+    txHash: string,
+  ): Promise<{
+    ok: boolean;
+    verificationStatus: string;
+    message: string;
+    confirmations: number;
+    amountUsdt: number;
+    invoice: PaymentInvoiceDto;
+    subscription: SubscriptionDto;
+  }> {
+    return saasFetch(`/api/saas/payments/invoices/${encodeURIComponent(invoiceId)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ txHash }),
+    });
+  },
+
+  // Admin
+  getAdminBootstrapStatus(): Promise<{ claimRequired: boolean; envManaged: boolean }> {
+    return saasFetch('/api/saas/admin/bootstrap-status');
+  },
+
+  claimFirstAdmin(input: {
+    fullName: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+  }): Promise<AuthSessionPayload> {
+    return saasFetch('/api/saas/admin/claim', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getAdminStats(): Promise<AdminStatsDto> {
+    return saasFetch('/api/saas/admin/stats');
+  },
+
+  getAdminUsers(q = ''): Promise<{ users: Array<{ user: PublicUserDto; subscription: SubscriptionDto }> }> {
+    return saasFetch(`/api/saas/admin/users?q=${encodeURIComponent(q)}`);
+  },
+
+  setAdminUserStatus(userId: string, status: 'ACTIVE' | 'SUSPENDED'): Promise<{ user: PublicUserDto }> {
+    return saasFetch(`/api/saas/admin/users/${encodeURIComponent(userId)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  updateAdminSubscription(
+    userId: string,
+    patch: {
+      action: 'ACTIVATE' | 'EXTEND_DAYS' | 'SET_DATES' | 'SUSPEND' | 'REVOKE';
+      days?: number;
+      startAtIso?: string;
+      expiresAtIso?: string;
+      note?: string;
+    },
+  ): Promise<{ subscription: SubscriptionDto }> {
+    return saasFetch(`/api/saas/admin/subscriptions/${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  getAdminPayments(): Promise<{ invoices: PaymentInvoiceDto[]; transactions: PaymentTransactionDto[] }> {
+    return saasFetch('/api/saas/admin/payments');
+  },
+
+  reviewAdminPayment(
+    invoiceId: string,
+    decision: 'CONFIRM' | 'REJECT',
+    note = '',
+  ): Promise<{ invoice: PaymentInvoiceDto; subscription: SubscriptionDto }> {
+    return saasFetch(`/api/saas/admin/payments/${encodeURIComponent(invoiceId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, note }),
+    });
+  },
+
+  getAdminWallets(): Promise<{ wallets: WalletSettingDto[] }> {
+    return saasFetch('/api/saas/admin/wallets');
+  },
+
+  updateAdminWallet(
+    network: UsdtNetwork,
+    patch: { address?: string; enabled?: boolean; minConfirmations?: number },
+  ): Promise<{ wallet: WalletSettingDto }> {
+    return saasFetch(`/api/saas/admin/wallets/${encodeURIComponent(network)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  getAdminAuditLogs(): Promise<{ logs: AdminAuditLogDto[] }> {
+    return saasFetch('/api/saas/admin/audit-logs');
+  },
+};
