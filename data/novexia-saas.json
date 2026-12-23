@@ -30,8 +30,18 @@
       "id": "sub_0a6f8f0e-6ff1-42a5-8900-669e9484104f",
       "userId": "adm_4053926f-c94d-4aae-8e28-de41f5d86ed8",
       "status": "PENDING_PAYMENT",
+      "entitlementType": "free",
       "planName": "NOVEXIA GOLD IA Premium",
       "priceUsd": 9,
+      "adsEnabled": true,
+      "purchasedAtMs": null,
+      "purchasedAtUtc": null,
+      "paymentId": null,
+      "network": null,
+      "txId": null,
+      "amountPaidUsdt": null,
+      "legacyStatus": null,
+      "legacyExpiresAtUtc": null,
       "startAtMs": null,
       "startAtUtc": null,
       "expiresAtMs": null,
@@ -149,5 +159,8 @@
     "updatedBy": "system",
     "updatedAtUtc": "22/12/2026 23:40:11 UTC"
   },
-  "manualPaymentRequests": []
+  "manualPaymentRequests": [],
+  "signalCredits": {},
+  "adRewardEvents": [],
+  "deletionRequests": []
 }

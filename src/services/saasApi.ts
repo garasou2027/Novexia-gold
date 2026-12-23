@@ -24,6 +24,13 @@ import type {
   UsdtNetwork,
   WalletSettingDto,
 } from '../saas/types.ts';
+import {
+  apiUrl,
+  classifyFetchFailure,
+  fetchWithRetry,
+  getFetchCredentials,
+  parseJsonResponseSafely,
+} from '../config/apiConfig.ts';
 
 // Strictly held in JS memory only (never stored in localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
@@ -63,24 +70,39 @@ export class ApiHttpError extends Error {
 }
 
 async function saasFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    credentials: 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...getAuthHeaders(),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const data = (await response.json().catch(() => ({}))) as T & {
-    error?: string;
-    message?: string;
-    subscriptionStatus?: string;
-  };
+  const fullUrl = apiUrl(url);
+  let response: Response;
+  try {
+    response = await fetchWithRetry(
+      fullUrl,
+      {
+        ...init,
+        credentials: getFetchCredentials(),
+        headers: {
+          Accept: 'application/json',
+          ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+          ...getAuthHeaders(),
+          ...(init?.headers ?? {}),
+        },
+      },
+      {
+        timeoutMs: url.includes('/assistant/chat') ? 22_000 : 15_000,
+        retries: url === '/api/saas/overview' || url === '/api/saas/auth/session' ? 2 : 1,
+      },
+    );
+  } catch (err) {
+    throw classifyFetchFailure(err);
+  }
+  const data = await parseJsonResponseSafely<
+    T & {
+      error?: string;
+      message?: string;
+      subscriptionStatus?: string;
+    }
+  >(response);
   if (!response.ok) {
     if (response.status === 402) {
-      notifySubscriptionBlocked(data.subscriptionStatus ?? 'EXPIRED', data.message ?? 'Abonnement Premium requis.');
+      notifySubscriptionBlocked(data.subscriptionStatus ?? 'EXPIRED', data.message ?? 'Abonnement requis.');
     }
     throw new ApiHttpError(
       response.status,
@@ -446,27 +468,31 @@ export const saasApi = {
     settings: AppDistributionSettingsDto;
     publicDistribution: PublicAppDistributionDto;
   }> {
-    const response = await fetch('/api/saas/admin/app-settings/upload-apk', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        ...getAuthHeaders(),
-        'Content-Type': 'application/vnd.android.package-archive',
-        'X-Apk-Filename': file.name,
-        ...(meta.version ? { 'X-Apk-Version': meta.version } : {}),
-        ...(meta.updatedAt ? { 'X-Apk-Updated-At': meta.updatedAt } : {}),
-        ...(meta.changelog ? { 'X-Apk-Changelog': encodeURIComponent(meta.changelog) } : {}),
-        'X-Apk-Enabled': meta.enableNow === false ? 'false' : 'true',
+    const response = await fetchWithRetry(
+      apiUrl('/api/saas/admin/app-settings/upload-apk'),
+      {
+        method: 'POST',
+        credentials: getFetchCredentials(),
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/vnd.android.package-archive',
+          'X-Apk-Filename': file.name,
+          ...(meta.version ? { 'X-Apk-Version': meta.version } : {}),
+          ...(meta.updatedAt ? { 'X-Apk-Updated-At': meta.updatedAt } : {}),
+          ...(meta.changelog ? { 'X-Apk-Changelog': encodeURIComponent(meta.changelog) } : {}),
+          'X-Apk-Enabled': meta.enableNow === false ? 'false' : 'true',
+        },
+        body: file,
       },
-      body: file,
-    });
-    const data = (await response.json().catch(() => ({}))) as {
+      { timeoutMs: 120_000, retries: 0 },
+    );
+    const data = await parseJsonResponseSafely<{
       ok?: boolean;
       message?: string;
       error?: string;
       settings: AppDistributionSettingsDto;
       publicDistribution: PublicAppDistributionDto;
-    };
+    }>(response);
     if (!response.ok) {
       throw new ApiHttpError(
         response.status,

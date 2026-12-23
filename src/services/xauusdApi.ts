@@ -1,4 +1,11 @@
 import { getAuthHeaders, notifySubscriptionBlocked } from './saasApi.ts';
+import {
+  apiUrl,
+  classifyFetchFailure,
+  fetchWithRetry,
+  getFetchCredentials,
+  parseJsonResponseSafely,
+} from '../config/apiConfig.ts';
 import type {
   ApiCandlesResponse,
   ApiHistoryResponse,
@@ -79,28 +86,40 @@ export function loadLastValidCandles(timeframe: Timeframe): CachedCandleSnapshot
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    credentials: 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      ...getAuthHeaders(),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const data = (await response.json()) as T & {
-    error?: string;
-    message?: string;
-    subscriptionStatus?: string;
-  };
+  const fullUrl = apiUrl(url);
+  let response: Response;
+  try {
+    response = await fetchWithRetry(
+      fullUrl,
+      {
+        ...init,
+        credentials: getFetchCredentials(),
+        headers: {
+          Accept: 'application/json',
+          ...getAuthHeaders(),
+          ...(init?.headers ?? {}),
+        },
+      },
+      { timeoutMs: url.includes('/ai-explain') ? 25_000 : 16_000, retries: 2 },
+    );
+  } catch (err) {
+    throw classifyFetchFailure(err);
+  }
+  const data = await parseJsonResponseSafely<
+    T & {
+      error?: string;
+      message?: string;
+      subscriptionStatus?: string;
+    }
+  >(response);
   if (!response.ok) {
     if (response.status === 402) {
       notifySubscriptionBlocked(
         data.subscriptionStatus ?? 'EXPIRED',
-        data.message ?? 'Un abonnement Premium actif (9 USD / 30 jours) est requis.',
+        data.message ?? 'Tentatives quotidiennes épuisées.',
       );
     }
-    throw new Error(data.message || data.error || `HTTP ${response.status} from ${url}`);
+    throw new Error(data.message || data.error || `Erreur serveur (HTTP ${response.status}).`);
   }
   return data;
 }
@@ -167,7 +186,7 @@ export const xauusdApi = {
       minRiskReward: String(options.minRiskReward),
       newsBlackoutMin: String(options.newsBlackoutMin),
     });
-    const es = new EventSource(`/api/xauusd/analyze-stream?${params.toString()}`);
+    const es = new EventSource(apiUrl(`/api/xauusd/analyze-stream?${params.toString()}`));
     let finished = false;
 
     es.addEventListener('step', (e) => {
@@ -273,10 +292,15 @@ export const xauusdApi = {
     message: string;
   }> {
     const params = new URLSearchParams({ symbol });
-    const response = await fetch(`/api/xauusd/price?${params.toString()}`, {
-      headers: { Accept: 'application/json' },
-    });
-    const body = (await response.json()) as { error?: string };
+    const response = await fetchWithRetry(
+      apiUrl(`/api/xauusd/price?${params.toString()}`),
+      {
+        credentials: getFetchCredentials(),
+        headers: { Accept: 'application/json' },
+      },
+      { timeoutMs: 10_000, retries: 0 },
+    );
+    const body = await parseJsonResponseSafely<{ error?: string }>(response);
     return {
       httpStatus: response.status,
       rejected: response.status === 400,

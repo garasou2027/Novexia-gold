@@ -419,6 +419,19 @@ export const fr = {
   'asst.errConfig': 'L’assistante IA est temporairement indisponible (clé Gemini serveur non configurée).',
   'asst.errGeneric': 'Impossible d’obtenir une réponse IA pour le moment. Réessayez.',
   'chart.aiVisuals': 'IA Visuel',
+  'net.titleOffline': 'Connexion Internet interrompue',
+  'net.descOffline': 'Vérifiez votre Wi-Fi ou vos données mobiles. NOVEXIA GOLD IA se reconnectera automatiquement dès le retour du réseau.',
+  'net.titleUnreachable': 'Serveur temporairement inaccessible',
+  'net.descUnreachable': 'La connexion au serveur NOVEXIA GOLD IA est momentanément indisponible. Nos systèmes tentent une reconnexion automatique.',
+  'net.titleTimeout': 'Temps de réponse dépassé',
+  'net.descTimeout': 'Le serveur met plus de temps que prévu à répondre. Réessayez dans quelques instants.',
+  'net.titleAuthGate': 'Passerelle serveur incompatible',
+  'net.descAuthGate': 'Cette adresse utilise un environnement de prévisualisation protégé. L’application doit pointer vers le domaine public de production.',
+  'net.retry': 'Réessayer',
+  'net.retrying': 'Connexion en cours…',
+  'net.autoRetry': 'Reconnexion automatique dans {sec}s…',
+  'net.offlineBar': 'Connexion Internet perdue — reconnexion automatique en cours…',
+  'net.backOnline': 'Connexion rétablie.',
 } as const;
 
 export type TranslationKey = keyof typeof fr;

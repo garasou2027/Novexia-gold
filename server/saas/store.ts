@@ -868,6 +868,10 @@ export class SaasStore {
   }
 
   // ── Profiles ─────────────────────────────────────────────────────
+  hasProfile(userId: string): boolean {
+    return this.db.profiles.some((x) => x.userId === userId);
+  }
+
   getProfile(userId: string): ProfileDto {
     let p = this.db.profiles.find((x) => x.userId === userId);
     if (!p) {
@@ -879,8 +883,10 @@ export class SaasStore {
         timezone: 'Africa/Algiers',
         updatedAtUtc: nowUtc(),
       };
-      this.db.profiles.push(p);
-      this.persist();
+      if (u) {
+        this.db.profiles.push(p);
+        this.persist();
+      }
     }
     return p;
   }
@@ -2912,7 +2918,7 @@ export class SaasStore {
         target.resolvedBy = admin.email;
         target.resolutionNote = note.trim().slice(0, 300) || 'Aucun compte actif trouvé ; demande clôturée et e-mail anonymisé.';
       }
-      this.appendAudit(
+      this.logAdminAction(
         admin,
         'DELETION_REQUEST_COMPLETED',
         'deletion_request',
@@ -2928,7 +2934,7 @@ export class SaasStore {
     target.resolvedAtUtc = utc;
     target.resolvedBy = admin.email;
     target.resolutionNote = note.trim().slice(0, 300) || 'Refusée par l’administrateur.';
-    this.appendAudit(
+    this.logAdminAction(
       admin,
       'DELETION_REQUEST_REJECTED',
       'deletion_request',

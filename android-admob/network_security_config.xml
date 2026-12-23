@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  À placer dans : app/src/main/res/xml/network_security_config.xml
+  Autorise uniquement le trafic HTTPS chiffré avec les certificats système
+  (compatible Android 7.0+ jusqu'aux dernières versions Android).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

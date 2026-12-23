@@ -18,13 +18,20 @@ Source officielle : `https://developers.google.com/admob/android/test-ads`
 
 En mode **Production** depuis le panneau Administrateur (**AdMob & Publicités**), les identifiants de test sont automatiquement rejetés afin d'éviter toute erreur de publication.
 
-## Étapes pour compiler l'APK Android avec le vrai SDK AdMob
-1. Créez un projet Android Studio (WebView) ou Capacitor autour du site public Firebase Hosting.
-2. Ajoutez les dépendances de `build.gradle.kts.snippet` et le `<meta-data>` de `AndroidManifest.xml.snippet`.
-3. Copiez `NovexiaAdMobBridge.kt` dans `app/src/main/java/com/novexia/goldia/admob/`.
+## Correction critique : URL de production vs URL de prévisualisation (`ERR_NAME_NOT_RESOLVED`)
+- **Ne jamais compiler un APK/AAB** pointant vers une URL `https://ais-pre-...run.app/` ou `https://ais-dev-...run.app/`.
+  Ce sont des **proxies de prévisualisation AI Studio** qui renvoient une redirection `302` vers `/__cookie_check.html` et peuvent échouer sur certains réseaux mobiles Android (`net::ERR_NAME_NOT_RESOLVED`).
+- **Déployez d'abord l'application** sur une URL HTTPS publique définitive (Google Cloud Run public `allow-unauthenticated` ou domaine personnalisé), puis vérifiez que `https://VOTRE_DOMAINE/api/health` retourne `{"ok":true,"status":"ok"}`.
+- Copiez `network_security_config.xml` dans `app/src/main/res/xml/` et `NovexiaWebViewClient.kt` dans `app/src/main/java/com/novexia/goldia/network/`.
+- Ce dépôt contient uniquement des **fichiers d'intégration Android** (pas de projet Gradle complet ni de SDK Android dans ce conteneur) : la compilation finale `.apk` et `.aab` signée s'effectue dans **Android Studio**.
+
+## Étapes pour compiler l'APK et l'AAB Android
+1. Créez (ou ouvrez) votre projet Android Studio (WebView) pointant vers **votre URL HTTPS publique de production** (vérifiée sur `/api/health`).
+2. Ajoutez `INTERNET`, `ACCESS_NETWORK_STATE`, `network_security_config.xml`, `build.gradle.kts.snippet` et le `<meta-data>` de `AndroidManifest.xml.snippet`.
+3. Copiez `NovexiaWebViewClient.kt` et `NovexiaAdMobBridge.kt` dans votre projet Android, puis enregistrez `webView.webViewClient = NovexiaWebViewClient(this, PRODUCTION_URL, webView)`.
 4. Placez un `FrameLayout` (`bannerContainer`) **en bas sous le WebView** afin que la bannière ne recouvre jamais les graphiques, signaux ou boutons de trading.
 5. Enregistrez `webView.addJavascriptInterface(NovexiaAdMobBridge(this, webView, bannerContainer), "NovexiaAdMobNative")` et exposez le wrapper JS `window.NovexiaAdMobBridge` relié à ces méthodes.
-6. Avant de publier sur Google Play ou en APK officiel, créez vos vrais blocs d'annonces dans la console Google AdMob, remplacez `APPLICATION_ID` dans `AndroidManifest.xml`, passez le panneau Admin sur **Production** avec vos vrais identifiants, puis publiez l'APK signé.
+6. Avant de publier sur Google Play ou en APK officiel, créez vos vrais blocs d'annonces dans la console Google AdMob, remplacez `APPLICATION_ID` dans `AndroidManifest.xml`, passez le panneau Admin sur **Production** avec vos vrais identifiants, puis générez l'APK / l'AAB signé via **Build → Generate Signed Bundle / APK** dans Android Studio.
 
 ## Configuration Server-Side Verification (SSV) pour les publicités récompensées
 Afin qu’aucun utilisateur ne puisse forger de tentatives depuis le client :

@@ -9,6 +9,12 @@ import { renderNotificationCenterPanel } from './notificationCenter.ts';
 import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
 import { openAdFreeModal } from './adFreeModal.ts';
 import { renderAccountDeletionRequestView, renderPrivacyPolicyView } from './privacyAndDeletion.ts';
+import { renderNetworkErrorScreen } from './networkErrorScreen.ts';
+import {
+  isBrowserOffline,
+  isConnectivityError,
+  type NetworkErrorKind,
+} from '../config/apiConfig.ts';
 import {
   subscribeAdminPendingManualRequests,
   subscribeOwnFirestoreNotifications,
@@ -84,6 +90,34 @@ export class NovexiaSaasShell {
   private readonly adminCtrl = new AdminPanelController();
   private loading = true;
   private unsubLang: (() => void) | null = null;
+  private startupErrorKind: NetworkErrorKind | null = null;
+  private startupRetrying = false;
+  private retryCountdownSec: number | null = null;
+  private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private browserOffline = false;
+  private readonly handleOnline = () => {
+    this.browserOffline = false;
+    if (this.startupErrorKind) {
+      void this.retryStartupConnection();
+      return;
+    }
+    this.banner = { kind: 'ok', text: t('net.backOnline') };
+    if (!this.overview) {
+      void this.refreshOverview();
+    }
+    this.render();
+  };
+  private readonly handleOffline = () => {
+    this.browserOffline = true;
+    if (this.startupErrorKind) {
+      this.startupErrorKind = 'OFFLINE';
+      this.render();
+      return;
+    }
+    this.banner = { kind: 'warn', text: t('net.offlineBar') };
+    this.render();
+  };
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -108,6 +142,10 @@ export class NovexiaSaasShell {
 
     this.render();
 
+    this.browserOffline = isBrowserOffline();
+    window.addEventListener('online', this.handleOnline);
+    window.addEventListener('offline', this.handleOffline);
+
     const params = new URLSearchParams(window.location.search);
     const verifyTok = params.get('verifyToken');
     const resetTok = params.get('resetToken');
@@ -123,10 +161,63 @@ export class NovexiaSaasShell {
       this.route = 'delete-account';
     }
 
+    await this.bootstrapConnection(verifyTok);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearInterval(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.retryCountdownSec = null;
+  }
+
+  private scheduleAutoReconnect(): void {
+    this.clearReconnectTimer();
+    if (!this.startupErrorKind || this.startupErrorKind === 'AUTH_GATE') return;
+    const waitSec = Math.min(30, 5 + this.reconnectAttempt * 5);
+    this.retryCountdownSec = waitSec;
+    this.reconnectTimer = window.setInterval(() => {
+      if (!this.startupErrorKind || this.startupRetrying) {
+        this.clearReconnectTimer();
+        return;
+      }
+      if (this.retryCountdownSec === null || this.retryCountdownSec <= 1) {
+        this.clearReconnectTimer();
+        void this.retryStartupConnection();
+        return;
+      }
+      this.retryCountdownSec -= 1;
+      this.render();
+    }, 1000);
+  }
+
+  private async retryStartupConnection(): Promise<void> {
+    if (this.startupRetrying) return;
+    this.clearReconnectTimer();
+    this.startupRetrying = true;
+    this.reconnectAttempt = Math.min(6, this.reconnectAttempt + 1);
+    this.render();
+    await this.bootstrapConnection(null);
+  }
+
+  private async bootstrapConnection(verifyTok: string | null): Promise<void> {
     try {
       this.overview = await saasApi.getOverview();
-    } catch {
+      this.startupErrorKind = null;
+      this.startupRetrying = false;
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimer();
+    } catch (err) {
       this.overview = null;
+      this.startupRetrying = false;
+      if (isConnectivityError(err)) {
+        this.startupErrorKind = err.kind;
+        this.loading = false;
+        this.render();
+        this.scheduleAutoReconnect();
+        return;
+      }
     }
 
     if (verifyTok) {
@@ -156,8 +247,15 @@ export class NovexiaSaasShell {
       } else {
         this.session = null;
       }
-    } catch {
+    } catch (err) {
       this.session = null;
+      if (isConnectivityError(err) && !this.overview) {
+        this.startupErrorKind = err.kind;
+        this.loading = false;
+        this.render();
+        this.scheduleAutoReconnect();
+        return;
+      }
     }
 
     this.loading = false;
@@ -192,6 +290,9 @@ export class NovexiaSaasShell {
   }
 
   dispose(): void {
+    window.removeEventListener('online', this.handleOnline);
+    window.removeEventListener('offline', this.handleOffline);
+    this.clearReconnectTimer();
     this.unsubLang?.();
     this.unsubLang = null;
     this.stopRealtimeListeners();
@@ -717,6 +818,18 @@ export class NovexiaSaasShell {
         el('p', 'font-[Manrope] text-xs font-bold tracking-[0.2em] uppercase', 'NOVEXIA GOLD IA'),
       );
       this.root.appendChild(loader);
+      return;
+    }
+
+    if (this.startupErrorKind && this.route !== 'privacy' && this.route !== 'delete-account') {
+      this.root.replaceChildren(
+        renderNetworkErrorScreen({
+          kind: this.startupErrorKind,
+          retrying: this.startupRetrying,
+          retryInSec: this.retryCountdownSec,
+          onRetry: () => void this.retryStartupConnection(),
+        }),
+      );
       return;
     }
 

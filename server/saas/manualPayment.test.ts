@@ -68,7 +68,7 @@ describe('Manual payment proof system & notifications', () => {
     // Notifications pushed to both client and admin
     const clientNotifs = store.listNotifications(client.id);
     assert.ok(clientNotifs.some((n) => n.kind === 'PAYMENT_RECEIVED' && n.relatedRequestId === res.request.id));
-    const adminNotifs = store.listNotifications(admin.id);
+    const adminNotifs = store.listNotifications(admin.id, 50, true);
     assert.ok(adminNotifs.some((n) => n.kind === 'PAYMENT_REQUEST_SUBMITTED' && n.relatedRequestId === res.request.id));
 
     // Duplicate pending TXID rejected

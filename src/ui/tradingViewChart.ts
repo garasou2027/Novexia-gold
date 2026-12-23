@@ -295,10 +295,10 @@ export class TradingViewXauusdChart {
     if (this.overlays) {
       if (this.prefs.display.supportsResistances) {
         for (const s of this.overlays.supports.slice(0, 2)) {
-          drawZoneBand(s.low, s.high, 'rgba(16,185,129,0.08)', 'rgba(52,211,153,0.48)', 'IA SUP');
+          drawZoneBand(s.priceLow, s.priceHigh, 'rgba(16,185,129,0.08)', 'rgba(52,211,153,0.48)', 'IA SUP');
         }
         for (const r of this.overlays.resistances.slice(0, 2)) {
-          drawZoneBand(r.low, r.high, 'rgba(239,68,68,0.08)', 'rgba(248,113,113,0.48)', 'IA RES');
+          drawZoneBand(r.priceLow, r.priceHigh, 'rgba(239,68,68,0.08)', 'rgba(248,113,113,0.48)', 'IA RES');
         }
       }
 

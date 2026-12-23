@@ -2,6 +2,12 @@ import { el } from './dom.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import {
+  API_ENDPOINTS,
+  apiUrl,
+  getFetchCredentials,
+  isPreviewProxyUrl,
+} from '../config/apiConfig.ts';
+import {
   GOOGLE_ADMOB_TEST_IDS,
   type AccountDeletionRequestDto,
   type AdminAuditLogDto,
@@ -175,8 +181,8 @@ export class AdminPanelController {
     backupBtn.type = 'button';
     backupBtn.addEventListener('click', async () => {
       try {
-        const resp = await fetch('/api/saas/admin/backup', {
-          credentials: 'same-origin',
+        const resp = await fetch(apiUrl(API_ENDPOINTS.adminBackup), {
+          credentials: getFetchCredentials(),
           headers: getAuthHeaders(),
         });
         if (!resp.ok) {
@@ -739,6 +745,15 @@ export class AdminPanelController {
       siteIn.value = s.officialSiteUrl;
       siteIn.placeholder = 'https://votresite.com';
       siteIn.className = inputCls;
+
+      if (s.officialSiteUrl && isPreviewProxyUrl(s.officialSiteUrl)) {
+        const previewWarn = el(
+          'div',
+          'rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-4 py-3 text-xs text-[#FDE68A] leading-relaxed',
+          'Attention : l’URL officielle enregistrée est une adresse de prévisualisation AI Studio (ais-pre- / ais-dev-) qui redirige vers un contrôle de cookies navigateur et peut provoquer net::ERR_NAME_NOT_RESOLVED sur Android. Publiez l’application sur un domaine HTTPS public de production et mettez à jour cette URL avant de distribuer l’APK/AAB.',
+        );
+        box.appendChild(previewWarn);
+      }
 
       const apkUrlIn = document.createElement('input');
       apkUrlIn.type = 'url';

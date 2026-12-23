@@ -1,18 +1,29 @@
 import express from 'express';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
+import {
+  apiErrorHandler,
+  apiNotFoundHandler,
+  createCorsMiddleware,
+  createHealthHandler,
+} from './server/middleware/networkSafety.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 function xauusdApiPlugin(): Plugin {
+  const startedAtMs = Date.now();
   const createApiApp = () => {
     const apiApp = express();
     apiApp.disable('x-powered-by');
     apiApp.set('trust proxy', true);
+    apiApp.use(createCorsMiddleware());
     apiApp.use(express.json({ limit: '64kb' }));
+    apiApp.get('/api/health', createHealthHandler(startedAtMs));
     apiApp.use('/api/saas', createSaasRouter());
     const { router, dispose } = createXauusdRouter();
     apiApp.use('/api/xauusd', router);
+    apiApp.use('/api', apiNotFoundHandler);
+    apiApp.use(apiErrorHandler);
     return { apiApp, dispose };
   };
 

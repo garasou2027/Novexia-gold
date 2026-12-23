@@ -16,6 +16,7 @@ import {
   type ConnectionTestResult,
 } from '../services/xauusdApi.ts';
 import { adMobService } from '../services/adMobService.ts';
+import { API_ENDPOINTS, apiUrl } from '../config/apiConfig.ts';
 import {
   TradingViewXauusdChart,
 } from './tradingViewChart.ts';
@@ -444,7 +445,7 @@ export class NovexiaTerminalApp {
       return;
     }
     try {
-      const es = new EventSource('/api/xauusd/stream');
+      const es = new EventSource(apiUrl(API_ENDPOINTS.xauusdStream));
       this.eventSource = es;
       es.addEventListener('open', () => {
         this.sseState = 'connected';

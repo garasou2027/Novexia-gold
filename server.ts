@@ -3,6 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadServerConfig } from './server/config.ts';
 import { logger } from './server/logger.ts';
+import {
+  apiErrorHandler,
+  apiNotFoundHandler,
+  createCorsMiddleware,
+  createHealthHandler,
+} from './server/middleware/networkSafety.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
@@ -10,14 +16,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const config = loadServerConfig();
+const startedAtMs = Date.now();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', true);
+app.use(createCorsMiddleware());
 app.use(express.json({ limit: '64kb' }));
 
+app.get('/api/health', createHealthHandler(startedAtMs));
 app.use('/api/saas', createSaasRouter());
 const { router: xauusdRouter, dispose } = createXauusdRouter();
 app.use('/api/xauusd', xauusdRouter);
+app.use('/api', apiNotFoundHandler);
+app.use(apiErrorHandler);
 
 const distDir = path.resolve(__dirname, 'dist');
 app.use(express.static(distDir));
