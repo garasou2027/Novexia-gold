@@ -34,6 +34,13 @@ export function renderSignalGeneratorView(options: {
   lastTickSourceUtc: string | null;
   lastTickReceivedUtc: string | null;
   wsState: 'inactive' | 'connecting' | 'connected' | 'error';
+  wsLastError?: string | null;
+  quotaCooldownSec?: number;
+  quotaUsed?: number;
+  quotaMax?: number;
+  candlesCount?: number;
+  dataDiagnosticMessage?: string | null;
+  cooldownSec?: number;
   analyzing: boolean;
   steps: AnalysisProgressStep[];
   analysis: XauusdAnalysisResult | null;
@@ -42,14 +49,17 @@ export function renderSignalGeneratorView(options: {
   signalExpired: boolean;
   onToggleAi: (checked: boolean) => void;
   onGenerate: () => void;
+  onRetry?: () => void;
   onOpenChart: () => void;
   onChangeTimeframe: (tf: Timeframe) => void;
 }): HTMLElement {
   const wrap = el('div', 'space-y-6');
+  const feedUnconfigured = options.feedStatus === 'DATA FEED NOT CONFIGURED';
   const feedBlocked =
     options.feedStatus === 'STALE' ||
     options.feedStatus === 'ERROR' ||
-    options.feedStatus === 'DATA FEED NOT CONFIGURED';
+    feedUnconfigured;
+  const cooldownSec = Math.max(0, Math.ceil(options.cooldownSec ?? 0));
 
   const completedSteps = options.steps.filter((s) => s.status === 'done' || s.status === 'blocked' || s.status === 'error').length;
   const pct = options.analyzing
@@ -219,13 +229,20 @@ export function renderSignalGeneratorView(options: {
   aiCb.addEventListener('change', () => options.onToggleAi(aiCb.checked));
   aiLbl.append(aiCb, el('span', '', 'Validation IA Gemini'));
 
+  const genBtnLabel = options.analyzing
+    ? 'ANALYSE EN COURS…'
+    : cooldownSec > 0
+      ? `PATIENTEZ ${cooldownSec}s…`
+      : 'GÉNÉRER UN SIGNAL';
   const genBtn = el(
     'button',
     'px-7 py-3.5 text-sm sm:text-base font-extrabold tracking-wide rounded-xl bg-[#D4AF37] text-[#0B0E14] hover:bg-[#E5C65C] active:scale-[0.98] transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-lg shadow-[#D4AF37]/20',
-    options.analyzing ? 'ANALYSE EN COURS…' : 'GÉNÉRER UN SIGNAL',
+    genBtnLabel,
   );
   genBtn.type = 'button';
-  genBtn.disabled = options.analyzing || feedBlocked;
+  genBtn.setAttribute('data-generate-btn', 'primary');
+  // Allow clicking even during brief WS reconnects (server validates real OHLC/quote safely)
+  genBtn.disabled = options.analyzing || feedUnconfigured || cooldownSec > 0;
   genBtn.addEventListener('click', options.onGenerate);
 
   const chartBtn = el(
@@ -239,14 +256,53 @@ export function renderSignalGeneratorView(options: {
   actionRow.append(aiLbl, genBtn, chartBtn);
   heroInner.appendChild(actionRow);
 
-  if (feedBlocked) {
-    heroInner.appendChild(
+  const analysisDataFailed =
+    options.analysis?.data_status === 'ERROR' ||
+    options.analysis?.data_status === 'DATA FEED NOT CONFIGURED';
+
+  if (feedBlocked || analysisDataFailed) {
+    const diagBanner = el(
+      'div',
+      'mt-4 w-full max-w-2xl px-4 py-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/40 text-left space-y-2',
+    );
+    const diagHead = el('div', 'flex flex-wrap items-center justify-between gap-3');
+    diagHead.appendChild(
       el(
         'div',
-        'mt-4 px-4 py-2 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/35 text-xs text-[#FCA5A5]',
-        `Génération désactivée : le flux XAUUSD est ${options.feedStatus}. Aucun signal ne peut être publié sur des données périmées ou déconnectées.`,
+        'font-[Manrope] text-sm font-extrabold tracking-wide text-[#FCA5A5]',
+        'DONNÉES INDISPONIBLES — RÉESSAYER',
       ),
     );
+    if (options.onRetry) {
+      const retryBtn = el(
+        'button',
+        'px-3.5 py-1.5 text-xs font-bold rounded-lg bg-[#EF4444]/20 border border-[#EF4444]/50 text-[#FEE2E2] hover:bg-[#EF4444]/35 transition cursor-pointer',
+        'Réessayer',
+      );
+      retryBtn.type = 'button';
+      retryBtn.addEventListener('click', options.onRetry);
+      diagHead.appendChild(retryBtn);
+    }
+    diagBanner.appendChild(diagHead);
+
+    const detailParts: string[] = [`Flux: ${options.feedStatus}`, `WS: ${options.wsState.toUpperCase()}`];
+    if (typeof options.candlesCount === 'number') {
+      detailParts.push(`Bougies ${options.timeframe}: ${options.candlesCount}`);
+    }
+    if (options.quotaCooldownSec && options.quotaCooldownSec > 0) {
+      detailParts.push(`Pause quota Twelve Data: ${options.quotaCooldownSec}s`);
+    } else if (typeof options.quotaUsed === 'number' && typeof options.quotaMax === 'number') {
+      detailParts.push(`Quota: ${options.quotaUsed}/${options.quotaMax} crédits/min`);
+    }
+    const reasonText =
+      options.dataDiagnosticMessage ||
+      options.wsLastError ||
+      'Aucune donnée réelle valide reçue. Aucun signal ne sera inventé.';
+    diagBanner.append(
+      el('div', 'text-xs text-[#FCA5A5]/90 leading-snug', reasonText),
+      el('div', 'text-[11px] font-mono text-[#FCA5A5]/75', detailParts.join(' · ')),
+    );
+    heroInner.appendChild(diagBanner);
   }
 
   // Live Progress Bar
@@ -280,7 +336,16 @@ export function renderSignalGeneratorView(options: {
       wrap.appendChild(renderDirectionalCard(a, options.signalExpired, options.onOpenChart));
     } else {
       wrap.appendChild(
-        renderWaitCard(a, options.watchEval, options.analyzing, feedBlocked, options.onGenerate, options.onOpenChart),
+        renderWaitCard(
+          a,
+          options.watchEval,
+          options.analyzing,
+          feedUnconfigured,
+          cooldownSec,
+          options.onGenerate,
+          options.onRetry,
+          options.onOpenChart,
+        ),
       );
     }
   }
@@ -450,21 +515,36 @@ function renderWaitCard(
   a: XauusdAnalysisResult,
   watchEval: WatchEvaluation | null,
   analyzing: boolean,
-  feedBlocked: boolean,
+  feedUnconfigured: boolean,
+  cooldownSec: number,
   onGenerate: () => void,
+  onRetry: (() => void) | undefined,
   onOpenChart: () => void,
 ): HTMLElement {
   const wp = a.wait_plan;
+  const isDataError = a.data_status === 'ERROR' || a.data_status === 'DATA FEED NOT CONFIGURED';
   const card = el(
     'section',
-    'novexia-confirm-card rounded-2xl p-6 border border-[#F59E0B]/40 bg-[#17140D]',
+    `novexia-confirm-card rounded-2xl p-6 border ${
+      isDataError ? 'border-[#EF4444]/45 bg-[#191013]' : 'border-[#F59E0B]/40 bg-[#17140D]'
+    }`,
   );
 
   const head = el('div', 'flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-white/[0.1]');
   const titleBox = el('div', '');
   titleBox.append(
-    el('div', 'text-[11px] font-mono uppercase tracking-widest text-[#FCD34D]', `XAUUSD · ${a.setup_type}`),
-    el('h2', 'font-[Manrope] text-2xl sm:text-3xl font-extrabold text-[#F59E0B] mt-1', 'PATIENTER — AUCUNE ENTRÉE POUR LE MOMENT'),
+    el(
+      'div',
+      `text-[11px] font-mono uppercase tracking-widest ${isDataError ? 'text-[#FCA5A5]' : 'text-[#FCD34D]'}`,
+      `XAUUSD · ${isDataError ? a.data_status : a.setup_type}`,
+    ),
+    el(
+      'h2',
+      `font-[Manrope] text-2xl sm:text-3xl font-extrabold mt-1 ${isDataError ? 'text-[#F87171]' : 'text-[#F59E0B]'}`,
+      isDataError
+        ? 'DONNÉES INDISPONIBLES — RÉESSAYER'
+        : 'PATIENTER — AUCUNE ENTRÉE POUR LE MOMENT',
+    ),
     el(
       'div',
       'text-xs font-mono text-[#98A2B3] mt-1',
@@ -538,11 +618,21 @@ function renderWaitCard(
   const reBtn = el(
     'button',
     'px-4 py-2 text-xs font-extrabold rounded-lg bg-[#D4AF37] text-[#0B0E14] hover:bg-[#E5C65C] disabled:opacity-45 cursor-pointer',
-    analyzing ? 'RÉANALYSE…' : 'RÉANALYSER MAINTENANT',
+    analyzing
+      ? 'RÉANALYSE…'
+      : cooldownSec > 0
+        ? `PATIENTEZ ${cooldownSec}s…`
+        : isDataError
+          ? 'RÉESSAYER LE FLUX'
+          : 'RÉANALYSER MAINTENANT',
   );
   reBtn.type = 'button';
-  reBtn.disabled = analyzing || feedBlocked;
-  reBtn.addEventListener('click', onGenerate);
+  reBtn.setAttribute('data-generate-btn', 'wait');
+  reBtn.disabled = analyzing || cooldownSec > 0 || (!isDataError && feedUnconfigured);
+  reBtn.addEventListener('click', () => {
+    if (isDataError && onRetry) onRetry();
+    else onGenerate();
+  });
 
   const chartBtn = el(
     'button',

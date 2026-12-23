@@ -55,7 +55,9 @@ export async function runFullXauusdAnalysis(options: {
     'MARKET_CONNECT',
     'Connexion aux données du marché',
     feedConfigured && dataOk ? 'done' : 'error',
-    `${candleProvider?.describe().name ?? 'Aucun fournisseur'} · WS: ${wsState} · ${primaryCandlesResp.candles.length} bougies ${timeframe}`,
+    dataOk
+      ? `${candleProvider?.describe().name ?? 'Aucun fournisseur'} · WS: ${wsState} · ${primaryCandlesResp.candles.length} bougies ${timeframe}${primaryCandlesResp.provenance.cacheHit ? ' (cache)' : ''}`
+      : `${candleProvider?.describe().name ?? 'Aucun fournisseur'} · WS: ${wsState} · ${primaryCandlesResp.message}`,
   );
 
   // Step 2: Vérification du prix XAUUSD
@@ -67,7 +69,8 @@ export async function runFullXauusdAnalysis(options: {
   const priceFresh =
     priceResp.status === 'LIVE' ||
     priceResp.status === 'DATA DELAYED' ||
-    (primaryCandlesResp.status === 'LIVE' || primaryCandlesResp.status === 'DATA DELAYED');
+    primaryCandlesResp.status === 'LIVE' ||
+    primaryCandlesResp.status === 'DATA DELAYED';
   emit(
     2,
     'PRICE_CHECK',
@@ -75,22 +78,35 @@ export async function runFullXauusdAnalysis(options: {
     marketPrice !== null && priceFresh ? 'done' : 'error',
     marketPrice !== null
       ? `XAUUSD $${marketPrice.toFixed(2)} · Statut: ${priceResp.status}${spread !== null ? ` · Spread: ${spread.toFixed(2)}` : ''}`
-      : 'Prix XAUUSD indisponible ou non validé.',
+      : `Prix XAUUSD indisponible — ${priceResp.message}`,
   );
 
-  const candlesByTf: Partial<Record<Timeframe, { candles: OhlcCandle[]; status: FeedStatus }>> = {
-    [timeframe]: { candles: primaryCandlesResp.candles, status: primaryCandlesResp.status },
+  const candlesByTf: Partial<Record<Timeframe, { candles: OhlcCandle[]; status: FeedStatus; message?: string }>> = {
+    [timeframe]: {
+      candles: primaryCandlesResp.candles,
+      status: primaryCandlesResp.status,
+      message: primaryCandlesResp.message,
+    },
   };
 
   const fetchTfIfNeeded = async (tf: Timeframe): Promise<FeedStatus> => {
     if (tf === timeframe) return primaryCandlesResp.status;
-    if (!candleProvider || !dataOk) {
-      candlesByTf[tf] = { candles: [], status: primaryCandlesResp.status };
-      return primaryCandlesResp.status;
+    if (!candleProvider) {
+      candlesByTf[tf] = { candles: [], status: 'DATA FEED NOT CONFIGURED', message: 'Fournisseur OHLC non configuré.' };
+      return 'DATA FEED NOT CONFIGURED';
     }
     const res = await registry.getCandles(tf, 120, false);
-    candlesByTf[tf] = { candles: res.candles, status: res.status };
+    candlesByTf[tf] = { candles: res.candles, status: res.status, message: res.message };
     return res.status;
+  };
+
+  const formatTfDetail = (tf: Timeframe, status: FeedStatus, labelSuffix = ''): string => {
+    const entry = candlesByTf[tf];
+    const count = entry?.candles.length ?? 0;
+    if (count > 0) {
+      return `${tf} : ${count} bougies${labelSuffix} · ${status}`;
+    }
+    return `${tf} : 0 bougie · ${entry?.message || status}`;
   };
 
   // Step 3: Analyse de la tendance D1
@@ -100,52 +116,52 @@ export async function runFullXauusdAnalysis(options: {
     3,
     'TREND_D1',
     'Analyse de la tendance D1',
-    dataOk && d1Status !== 'ERROR' ? 'done' : 'error',
-    `D1 : ${candlesByTf.D1?.candles.length ?? 0} bougies · ${d1Status}`,
+    (candlesByTf.D1?.candles.length ?? 0) > 0 && d1Status !== 'ERROR' ? 'done' : 'error',
+    formatTfDetail('D1', d1Status),
   );
 
   // Step 4: Analyse de la tendance H4
   emit(4, 'TREND_H4', 'Analyse de la tendance H4', 'running', 'Direction principale et grandes zones H4…');
-  const h4Status = d1Status === 'ERROR' ? 'ERROR' : await fetchTfIfNeeded('H4');
+  const h4Status = await fetchTfIfNeeded('H4');
   emit(
     4,
     'TREND_H4',
     'Analyse de la tendance H4',
-    dataOk && h4Status !== 'ERROR' ? 'done' : 'error',
-    `H4 : ${candlesByTf.H4?.candles.length ?? 0} bougies · ${h4Status}`,
+    (candlesByTf.H4?.candles.length ?? 0) > 0 && h4Status !== 'ERROR' ? 'done' : 'error',
+    formatTfDetail('H4', h4Status),
   );
 
   // Step 5: Analyse H1
   emit(5, 'ANALYSIS_H1', 'Analyse H1', 'running', 'Confirmation intermédiaire H1…');
-  const h1Status = !dataOk || h4Status === 'ERROR' ? primaryCandlesResp.status : await fetchTfIfNeeded('H1');
+  const h1Status = await fetchTfIfNeeded('H1');
   emit(
     5,
     'ANALYSIS_H1',
     'Analyse H1',
-    dataOk && h1Status !== 'ERROR' ? 'done' : 'error',
-    `H1 : ${candlesByTf.H1?.candles.length ?? 0} bougies · ${h1Status}`,
+    (candlesByTf.H1?.candles.length ?? 0) > 0 && h1Status !== 'ERROR' ? 'done' : 'error',
+    formatTfDetail('H1', h1Status),
   );
 
   // Step 6: Analyse M15
   emit(6, 'ANALYSIS_M15', 'Analyse M15', 'running', 'Préparation du scénario M15…');
-  const m15Status = !dataOk || h1Status === 'ERROR' ? primaryCandlesResp.status : await fetchTfIfNeeded('M15');
+  const m15Status = await fetchTfIfNeeded('M15');
   emit(
     6,
     'ANALYSIS_M15',
     'Analyse M15',
-    dataOk && m15Status !== 'ERROR' ? 'done' : 'error',
-    `M15 : ${candlesByTf.M15?.candles.length ?? 0} bougies · ${m15Status}`,
+    (candlesByTf.M15?.candles.length ?? 0) > 0 && m15Status !== 'ERROR' ? 'done' : 'error',
+    formatTfDetail('M15', m15Status),
   );
 
   // Step 7: Analyse M5
   emit(7, 'ANALYSIS_M5', 'Analyse M5', 'running', 'Confirmation sur bougies M5 clôturées uniquement…');
-  const m5Status = !dataOk || m15Status === 'ERROR' ? primaryCandlesResp.status : await fetchTfIfNeeded('M5');
+  const m5Status = await fetchTfIfNeeded('M5');
   emit(
     7,
     'ANALYSIS_M5',
     'Analyse M5',
-    dataOk && m5Status !== 'ERROR' ? 'done' : 'error',
-    `M5 : ${candlesByTf.M5?.candles.length ?? 0} bougies clôturées · ${m5Status}`,
+    (candlesByTf.M5?.candles.length ?? 0) > 0 && m5Status !== 'ERROR' ? 'done' : 'error',
+    formatTfDetail('M5', m5Status, ' clôturées'),
   );
 
   // Step 8: Calcul des indicateurs
@@ -228,8 +244,17 @@ export async function runFullXauusdAnalysis(options: {
   // Step 13: Calcul du risque
   emit(13, 'RISK_CALC', 'Calcul du risque', 'running', 'Calcul SL structurel, TP1/TP2/TP3 et Risk/Reward…');
   const validation: ValidationReport = primaryCandlesResp.validation;
-  const effectiveStatus: FeedStatus =
-    priceResp.status === 'LIVE' && dataOk ? 'LIVE' : primaryCandlesResp.status;
+  let effectiveStatus: FeedStatus = primaryCandlesResp.status;
+  if (!dataOk || primaryCandlesResp.status === 'ERROR' || primaryCandlesResp.status === 'DATA FEED NOT CONFIGURED') {
+    effectiveStatus =
+      primaryCandlesResp.status === 'DATA FEED NOT CONFIGURED' ? 'DATA FEED NOT CONFIGURED' : 'ERROR';
+  } else if (primaryCandlesResp.status === 'STALE' || priceResp.status === 'STALE') {
+    effectiveStatus = 'STALE';
+  } else if (priceResp.status === 'LIVE' && primaryCandlesResp.status === 'LIVE') {
+    effectiveStatus = 'LIVE';
+  } else if (priceResp.status === 'DATA DELAYED' || primaryCandlesResp.status === 'DATA DELAYED') {
+    effectiveStatus = 'DATA DELAYED';
+  }
   const baseResult = evaluateXauusdDecision({
     timeframe,
     dataStatus: effectiveStatus,

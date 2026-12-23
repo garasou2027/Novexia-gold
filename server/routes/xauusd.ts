@@ -31,6 +31,7 @@ interface RateBucket {
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 90;
+export const SIGNAL_COOLDOWN_MS = 10_000;
 
 export function createXauusdRouter(): {
   router: Router;
@@ -41,6 +42,7 @@ export function createXauusdRouter(): {
   const newsService = new EconomicNewsService(config);
   const router = express.Router();
   const buckets = new Map<string, RateBucket>();
+  const userSignalCooldownUntil = new Map<string, number>();
 
   router.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -138,6 +140,8 @@ export function createXauusdRouter(): {
       lastTickReceivedAlgiers: telemetry.lastTickReceivedAlgiers,
       lastTickAgeSec: telemetry.lastTickAgeSec,
       lastTickEndpoint: telemetry.lastTickEndpoint,
+      quota: registry.getQuotaSnapshot(),
+      wsDiagnostics: registry.getWsDiagnostics(),
       serverTimeUtc: dual.utc,
       serverTimeAlgiers: dual.algiers,
       cacheTtlMs: config.cacheTtlMs,
@@ -172,6 +176,19 @@ export function createXauusdRouter(): {
     }
 
     const authCtx = getReqAuth(req)!;
+    const nowCooldownMs = Date.now();
+    const cooldownUntil = userSignalCooldownUntil.get(authCtx.user.id) ?? 0;
+    if (cooldownUntil > nowCooldownMs) {
+      const retryAfterSec = Math.max(1, Math.ceil((cooldownUntil - nowCooldownMs) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'SIGNAL_COOLDOWN',
+        retryAfterSec,
+        message: `Veuillez patienter ${retryAfterSec}s avant de générer un nouveau signal.`,
+      });
+      return;
+    }
+
     const reservation = saasStore.reserveSignalCreditForGeneration(authCtx.user.id);
     if (!reservation.allowed) {
       if (reservation.reason === 'GENERATION_IN_PROGRESS') {
@@ -189,16 +206,38 @@ export function createXauusdRouter(): {
       return;
     }
 
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const sendEvent = (event: string, data: unknown) => {
-      if (!res.writableEnded) {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    let clientClosed = false;
+    const onClientClose = () => {
+      clientClosed = true;
+    };
+    req.on('close', onClientClose);
+    res.on('error', onClientClose);
+
+    const writeRaw = (chunk: string) => {
+      if (!clientClosed && !res.writableEnded && !res.destroyed) {
+        try {
+          res.write(chunk);
+        } catch {
+          clientClosed = true;
+        }
       }
     };
+
+    const sendEvent = (event: string, data: unknown) => {
+      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    // Open stream immediately and keep proxies/Cloud Run alive during 15-step + optional Gemini call
+    writeRaw(': stream-open\n\n');
+    const keepAliveTimer = setInterval(() => {
+      writeRaw(': keepalive\n\n');
+    }, 4_000);
 
     const parseOptNum = (raw: unknown, min: number, max: number): number | undefined => {
       if (raw === undefined) return undefined;
@@ -224,26 +263,45 @@ export function createXauusdRouter(): {
         },
         onProgress: (step) => sendEvent('step', step),
       });
-      saasStore.saveSignalSnapshot(authCtx.user.id, {
-        snapshotId: result.snapshotId,
-        symbol: 'XAUUSD',
-        timeframe: result.timeframe,
-        direction: result.direction,
-        entryPrice: result.entry_price,
-        stopLoss: result.stop_loss,
-        tp1: result.take_profit_1,
-        tp2: result.take_profit_2,
-        tp3: result.take_profit_3,
-        riskReward: result.risk_reward,
-        confluenceScore: result.confluence_score.total,
-        generatedAtUtc: result.timestampUtc,
-      });
+      try {
+        saasStore.saveSignalSnapshot(authCtx.user.id, {
+          snapshotId: result.snapshotId,
+          symbol: 'XAUUSD',
+          timeframe: result.timeframe,
+          direction: result.direction,
+          entryPrice: result.entry_price_indicative,
+          stopLoss: result.stop_loss,
+          tp1: result.take_profit_1,
+          tp2: result.take_profit_2,
+          tp3: result.take_profit_3,
+          riskReward: result.risk_reward?.tp2 ?? null,
+          confluenceScore: result.confluence_score.total,
+          generatedAtUtc: result.market_timestamp ?? formatDualTimestamp(Date.now()).utc,
+        });
+      } catch (persistErr) {
+        logger.warn(
+          'sse',
+          `Snapshot persistence warning (SSE result preserved): ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`,
+        );
+      }
       sendEvent('result', result);
     } catch (err) {
-      sendEvent('error', { message: err instanceof Error ? err.message : 'Analysis pipeline error.' });
+      logger.error(
+        'sse',
+        `analyze-stream failure: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      sendEvent('error', {
+        message: err instanceof Error ? err.message : 'Erreur interne du pipeline d’analyse XAUUSD.',
+      });
     } finally {
+      clearInterval(keepAliveTimer);
+      req.off('close', onClientClose);
+      res.off('error', onClientClose);
+      userSignalCooldownUntil.set(authCtx.user.id, Date.now() + SIGNAL_COOLDOWN_MS);
       saasStore.releaseSignalGenerationLock(authCtx.user.id, reservation.reservationId, false);
-      res.end();
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
     }
   });
 
@@ -493,21 +551,37 @@ export function createXauusdRouter(): {
 
   // GET /api/xauusd/stream — Server-Sent Events stream for real-time ticks & status heartbeats
   router.get('/stream', (req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    let closed = false;
+    const writeRaw = (chunk: string) => {
+      if (!closed && !res.writableEnded && !res.destroyed) {
+        try {
+          res.write(chunk);
+        } catch {
+          closed = true;
+        }
+      }
+    };
     const sendEvent = (event: string, data: unknown) => {
-      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
+    writeRaw('retry: 4000\n\n');
     const active = registry.selectActiveQuoteProvider()?.describe();
     const initTel = registry.getLiveTelemetry();
+    const initDiag = registry.getWsDiagnostics();
     sendEvent('status', {
       status: initTel.status,
       provider: active?.name ?? 'None configured',
       wsState: registry.getWsState(),
+      wsSubscribed: initDiag.subscribed,
+      wsTicksReceived: initDiag.ticksReceived,
+      wsLastError: initDiag.lastError,
       lastTickPrice: initTel.lastTickPrice,
       lastTickSourceUtc: initTel.lastTickSourceUtc,
       lastTickReceivedUtc: initTel.lastTickReceivedUtc,
@@ -521,9 +595,13 @@ export function createXauusdRouter(): {
 
     const heartbeat = setInterval(() => {
       const tel = registry.getLiveTelemetry();
+      const diag = registry.getWsDiagnostics();
       sendEvent('heartbeat', {
         status: tel.status,
         wsState: registry.getWsState(),
+        wsSubscribed: diag.subscribed,
+        wsTicksReceived: diag.ticksReceived,
+        wsLastError: diag.lastError,
         lastTickPrice: tel.lastTickPrice,
         lastTickSourceUtc: tel.lastTickSourceUtc,
         lastTickReceivedUtc: tel.lastTickReceivedUtc,
@@ -531,10 +609,14 @@ export function createXauusdRouter(): {
       });
     }, 10_000);
 
-    req.on('close', () => {
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(heartbeat);
       registry.off('tick', onTick);
-    });
+    };
+    req.on('close', cleanup);
+    res.on('error', cleanup);
   });
 
   return {

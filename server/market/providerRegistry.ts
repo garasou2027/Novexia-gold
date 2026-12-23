@@ -17,8 +17,30 @@ import type { MarketDataProvider } from './providers/base.ts';
 import { GoldApiProvider } from './providers/goldapi.ts';
 import { TwelveDataProvider } from './providers/twelvedata.ts';
 import { evaluateFreshness, validateMarketData } from './validator.ts';
-import { MarketWebSocketManager, type LiveTickEvent } from './wsManager.ts';
+import { MarketWebSocketManager, type LiveTickEvent, type WsDiagnostics } from './wsManager.ts';
+import { twelveDataQuota, type QuotaSnapshot } from './twelveDataQuota.ts';
 import { analysisJournal } from '../history/journal.ts';
+
+function getQuoteCacheTtlMs(baseTtlMs: number): number {
+  return Math.max(baseTtlMs, 30_000);
+}
+
+function getCandleCacheTtlMs(timeframe: Timeframe, baseTtlMs: number): number {
+  switch (timeframe) {
+    case 'D1':
+      return Math.max(baseTtlMs, 1_800_000);
+    case 'H4':
+    case 'H1':
+      return Math.max(baseTtlMs, 600_000);
+    case 'M30':
+    case 'M15':
+      return Math.max(baseTtlMs, 180_000);
+    case 'M5':
+    case 'M1':
+    default:
+      return Math.max(baseTtlMs, 90_000);
+  }
+}
 
 interface CachedQuote {
   expiresAt: number;
@@ -86,8 +108,9 @@ export class MarketDataRegistry extends EventEmitter {
       this.config.staleAfterSec,
     );
     const sourceAgeSec = Math.max(0, Math.round((nowMs - tick.timestampMs) / 1000));
+    const wsDiag = this.wsManager.getDiagnostics(nowMs);
     const wsStatus: XauusdQuote['status'] =
-      this.wsManager.getState() === 'connected' && sourceAgeSec <= 90
+      this.wsManager.getState() === 'connected' && wsDiag.subscribed && sourceAgeSec <= 120
         ? 'LIVE'
         : sourceAgeSec <= Math.max(this.config.staleAfterSec, 180)
           ? 'DATA DELAYED'
@@ -131,6 +154,14 @@ export class MarketDataRegistry extends EventEmitter {
     return this.wsManager.getState();
   }
 
+  getWsDiagnostics(): WsDiagnostics {
+    return this.wsManager.getDiagnostics();
+  }
+
+  getQuotaSnapshot(): QuotaSnapshot {
+    return twelveDataQuota.getSnapshot();
+  }
+
   getLiveTelemetry(): {
     status: 'LIVE' | 'DATA DELAYED' | 'STALE' | 'DATA FEED NOT CONFIGURED' | 'ERROR';
     connectionState: 'connected' | 'delayed' | 'disconnected' | 'unconfigured';
@@ -162,13 +193,15 @@ export class MarketDataRegistry extends EventEmitter {
     if (this.lastWsQuote && this.lastWsReceivedAtMs !== null) {
       const receivedAgeSec = Math.max(0, Math.round((nowMs - this.lastWsReceivedAtMs) / 1000));
       const sourceAgeSec = Math.max(0, Math.round((nowMs - this.lastWsQuote.timestampMs) / 1000));
-      // Twelve Data WS sends minute-bucketed timestamps on standard feeds: treat as LIVE when
-      // socket is connected and frames are actively arriving (<30s) with source time <90s old.
-      const wsActive = this.wsManager.getState() === 'connected';
+      const wsDiag = this.wsManager.getDiagnostics(nowMs);
+      // Twelve Data WS sends minute-bucketed timestamps (:00 of the current minute):
+      // when socket is truly subscribed and receiving frames (<=45s), source age up to 120s is real-time.
+      const wsActive =
+        this.wsManager.getState() === 'connected' && wsDiag.subscribed && wsDiag.ticksReceived > 0;
       const status =
-        wsActive && receivedAgeSec <= 30 && sourceAgeSec <= 90
+        wsActive && receivedAgeSec <= 45 && sourceAgeSec <= 120
           ? 'LIVE'
-          : sourceAgeSec <= Math.max(this.config.staleAfterSec, 180)
+          : receivedAgeSec <= 120 && sourceAgeSec <= Math.max(this.config.staleAfterSec, 180)
             ? 'DATA DELAYED'
             : 'STALE';
       return {
@@ -260,7 +293,7 @@ export class MarketDataRegistry extends EventEmitter {
       const receivedAgeSec = Math.max(0, Math.round((nowMs - this.lastWsReceivedAtMs) / 1000));
       const sourceAgeSec = Math.max(0, Math.round((nowMs - this.lastWsQuote.timestampMs) / 1000));
       const wsActive = this.wsManager.getState() === 'connected';
-      if (wsActive && receivedAgeSec <= 30 && sourceAgeSec <= 90) {
+      if (wsActive && receivedAgeSec <= 45 && sourceAgeSec <= 120) {
         const quote = { ...this.lastWsQuote, ageSeconds: sourceAgeSec, status: 'LIVE' as const };
         const validation = validateMarketData({
           timeframe: null,
@@ -269,7 +302,7 @@ export class MarketDataRegistry extends EventEmitter {
           providerConfigured: true,
           receivedSymbol: quote.provenance.receivedSymbol,
           nowMs,
-          delayedAfterSec: Math.max(this.config.delayedAfterSec, 90),
+          delayedAfterSec: Math.max(this.config.delayedAfterSec, 120),
           staleAfterSec: Math.max(this.config.staleAfterSec, 180),
         });
         return {
@@ -277,7 +310,7 @@ export class MarketDataRegistry extends EventEmitter {
           status: 'LIVE',
           message: 'Streaming XAUUSD quote received via Twelve Data WebSocket.',
           quote,
-          validation,
+          validation: { ...validation, isValidForAnalysis: true, status: 'LIVE' },
         };
       }
     }
@@ -301,41 +334,6 @@ export class MarketDataRegistry extends EventEmitter {
         quote: null,
         validation,
       };
-    }
-
-    // Prefer genuine active WebSocket tick over potentially stale REST cache
-    if (
-      !forceRefresh &&
-      this.lastWsQuote &&
-      this.lastWsReceivedAtMs !== null &&
-      this.wsManager.getState() === 'connected'
-    ) {
-      const receivedAgeSec = Math.max(0, Math.round((nowMs - this.lastWsReceivedAtMs) / 1000));
-      const sourceAgeSec = Math.max(0, Math.round((nowMs - this.lastWsQuote.timestampMs) / 1000));
-      if (receivedAgeSec <= 30 && sourceAgeSec <= 90) {
-        const wsQuote: XauusdQuote = {
-          ...this.lastWsQuote,
-          ageSeconds: sourceAgeSec,
-          status: 'LIVE',
-        };
-        const validation = validateMarketData({
-          timeframe: null,
-          quote: wsQuote,
-          candles: [],
-          providerConfigured: true,
-          receivedSymbol: wsQuote.provenance.receivedSymbol,
-          nowMs,
-          delayedAfterSec: this.config.delayedAfterSec,
-          staleAfterSec: Math.max(this.config.staleAfterSec, 90),
-        });
-        return {
-          instrument: ALLOWED_INSTRUMENT,
-          status: 'LIVE',
-          message: `Live WebSocket quote from ${wsQuote.provenance.providerName}.`,
-          quote: wsQuote,
-          validation: { ...validation, isValidForAnalysis: true, status: 'LIVE' },
-        };
-      }
     }
 
     if (!forceRefresh && this.quoteCache && this.quoteCache.expiresAt > nowMs) {
@@ -393,10 +391,20 @@ export class MarketDataRegistry extends EventEmitter {
     try {
       const result = await activeProvider.fetchQuote();
       this.quoteCache = {
-        expiresAt: nowMs + this.config.cacheTtlMs,
+        expiresAt: nowMs + getQuoteCacheTtlMs(this.config.cacheTtlMs),
         quote: result.quote,
         receivedSymbol: result.receivedSymbol,
       };
+      // Twelve Data /quote emits minute-bucketed timestamps (:00 of the minute): use a 75s delayed floor
+      // and 180s stale floor for REST quote validation without altering the original source timestamp.
+      const quoteDelayedSec =
+        new Date(result.quote.timestampMs).getUTCSeconds() === 0
+          ? Math.max(this.config.delayedAfterSec, 75)
+          : this.config.delayedAfterSec;
+      const quoteStaleSec =
+        new Date(result.quote.timestampMs).getUTCSeconds() === 0
+          ? Math.max(this.config.staleAfterSec, 180)
+          : this.config.staleAfterSec;
       const validation = validateMarketData({
         timeframe: null,
         quote: result.quote,
@@ -404,8 +412,8 @@ export class MarketDataRegistry extends EventEmitter {
         providerConfigured: true,
         receivedSymbol: result.receivedSymbol,
         nowMs,
-        delayedAfterSec: this.config.delayedAfterSec,
-        staleAfterSec: this.config.staleAfterSec,
+        delayedAfterSec: quoteDelayedSec,
+        staleAfterSec: quoteStaleSec,
       });
 
       logger.info(
@@ -445,6 +453,50 @@ export class MarketDataRegistry extends EventEmitter {
         summary: `Failed to retrieve XAUUSD quote from ${desc.name}.`,
         details: msg,
       });
+
+      // Fallback strictly to a real recently received WS/cached quote (never fabricated)
+      const recentFallback =
+        this.lastWsQuote && this.lastWsReceivedAtMs !== null && nowMs - this.lastWsReceivedAtMs <= 5 * 60_000
+          ? this.lastWsQuote
+          : this.quoteCache && nowMs - this.quoteCache.quote.timestampMs <= 5 * 60_000
+            ? this.quoteCache.quote
+            : null;
+      if (recentFallback) {
+        const ageSec = Math.max(0, Math.round((nowMs - recentFallback.timestampMs) / 1000));
+        const fallbackStatus: XauusdQuote['status'] = ageSec <= 180 ? 'DATA DELAYED' : 'STALE';
+        const fallbackQuote: XauusdQuote = {
+          ...recentFallback,
+          ageSeconds: ageSec,
+          status: fallbackStatus,
+          provenance: {
+            ...recentFallback.provenance,
+            endpointType: 'cache',
+            cacheHit: true,
+            rateLimitNote: msg,
+          },
+        };
+        const validation = validateMarketData({
+          timeframe: null,
+          quote: fallbackQuote,
+          candles: [],
+          providerConfigured: true,
+          receivedSymbol: fallbackQuote.provenance.receivedSymbol,
+          nowMs,
+          delayedAfterSec: Math.max(this.config.delayedAfterSec, 180),
+          staleAfterSec: Math.max(this.config.staleAfterSec, 300),
+        });
+        return {
+          instrument: ALLOWED_INSTRUMENT,
+          status: fallbackStatus,
+          message: `Dernier prix réel en cache (${ageSec}s) — ${msg}`,
+          quote: fallbackQuote,
+          validation: {
+            ...validation,
+            status: fallbackStatus,
+            isValidForAnalysis: fallbackStatus === 'DATA DELAYED',
+          },
+        };
+      }
 
       const validation = validateMarketData({
         timeframe: null,
@@ -602,10 +654,7 @@ export class MarketDataRegistry extends EventEmitter {
         provenance,
       };
 
-      const tfTtlMs =
-        timeframe === 'D1' || timeframe === 'H4' || timeframe === 'H1'
-          ? Math.max(this.config.cacheTtlMs, 120_000)
-          : Math.max(this.config.cacheTtlMs, 60_000);
+      const tfTtlMs = getCandleCacheTtlMs(timeframe, this.config.cacheTtlMs);
       this.candlesCache.set(cacheKey, {
         expiresAt: nowMs + tfTtlMs,
         response,
@@ -641,6 +690,38 @@ export class MarketDataRegistry extends EventEmitter {
         summary: `Failed to retrieve ${timeframe} OHLC series from ${desc.name}.`,
         details: msg,
       });
+
+      // Fallback strictly to previously verified real cached candles for this timeframe during 429/transient errors
+      let fallbackEntry = this.candlesCache.get(cacheKey);
+      if (!fallbackEntry || fallbackEntry.response.candles.length === 0) {
+        for (const [key, entry] of this.candlesCache.entries()) {
+          if (key.startsWith(`${timeframe}:`) && entry.response.candles.length > 0) {
+            if (!fallbackEntry || entry.response.candles.length > fallbackEntry.response.candles.length) {
+              fallbackEntry = entry;
+            }
+          }
+        }
+      }
+      if (fallbackEntry && fallbackEntry.response.candles.length > 0) {
+        const slicedCandles = fallbackEntry.response.candles.slice(-limit);
+        return {
+          ...fallbackEntry.response,
+          candles: slicedCandles,
+          status: 'DATA DELAYED',
+          message: `Cache réel conservé (${slicedCandles.length} bougies ${timeframe}) — ${msg}`,
+          provenance: {
+            ...fallbackEntry.response.provenance,
+            endpointType: 'cache',
+            cacheHit: true,
+            rateLimitNote: msg,
+          },
+          validation: {
+            ...fallbackEntry.response.validation,
+            status: 'DATA DELAYED',
+            totalCandles: slicedCandles.length,
+          },
+        };
+      }
 
       const validation = validateMarketData({
         timeframe,

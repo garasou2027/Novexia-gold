@@ -129,6 +129,8 @@ export class NovexiaTerminalApp {
   private assistantWidget: TradingAssistantWidget | null = null;
   private clockTimer: number | null = null;
   private pollTimer: number | null = null;
+  private signalCooldownUntilMs = 0;
+  private signalCooldownTimer: number | null = null;
   private eventSource: EventSource | null = null;
   private contentHost!: HTMLElement;
   private utcClockEl!: HTMLElement;
@@ -188,6 +190,10 @@ export class NovexiaTerminalApp {
   dispose(): void {
     if (this.clockTimer !== null) clearInterval(this.clockTimer);
     if (this.pollTimer !== null) clearInterval(this.pollTimer);
+    if (this.signalCooldownTimer !== null) {
+      clearInterval(this.signalCooldownTimer);
+      this.signalCooldownTimer = null;
+    }
     this.stopStreamFn?.();
     this.eventSource?.close();
     this.chartInstance?.dispose();
@@ -222,8 +228,9 @@ export class NovexiaTerminalApp {
     this.notifPanel.replaceChildren();
     if (!this.notifOpen) return;
 
-    const head = el('div', 'flex items-center justify-between pb-2 mb-2 border-b border-white/[0.08]');
+    const head = el('div', 'flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/[0.08]');
     head.append(el('span', 'font-[Manrope] text-xs font-semibold text-[#E6E9EF]', t('term.notifTitle')));
+    const hActions = el('div', 'flex items-center gap-2');
     const markBtn = el('button', 'text-[11px] text-[#F0D98A] hover:underline cursor-pointer', t('term.markAllRead'));
     markBtn.type = 'button';
     markBtn.addEventListener('click', () => {
@@ -232,7 +239,19 @@ export class NovexiaTerminalApp {
       this.syncNotifBadge();
       this.renderNotifPanel();
     });
-    head.appendChild(markBtn);
+    const closeNotifBtn = el(
+      'button',
+      'w-6 h-6 flex items-center justify-center rounded-md text-[#98A2B3] hover:text-[#E6E9EF] hover:bg-white/[0.08] cursor-pointer text-base leading-none font-bold',
+      '×',
+    );
+    closeNotifBtn.type = 'button';
+    closeNotifBtn.setAttribute('aria-label', t('common.close'));
+    closeNotifBtn.addEventListener('click', () => {
+      this.notifOpen = false;
+      this.renderNotifPanel();
+    });
+    hActions.append(markBtn, closeNotifBtn);
+    head.appendChild(hActions);
     this.notifPanel.appendChild(head);
 
     if (this.notifications.length === 0) {
@@ -445,6 +464,10 @@ export class NovexiaTerminalApp {
   }
 
   private connectStream(): void {
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
     if (typeof EventSource === 'undefined') {
       this.sseState = 'disconnected';
       return;
@@ -459,11 +482,33 @@ export class NovexiaTerminalApp {
         try {
           const data = JSON.parse((event as MessageEvent).data) as {
             status?: ApiStatusResponse['status'];
+            wsState?: ApiStatusResponse['wsState'];
+            wsSubscribed?: boolean;
+            wsTicksReceived?: number;
+            wsLastError?: string | null;
             lastTickSourceUtc?: string | null;
             lastTickReceivedUtc?: string | null;
           };
           if (data.lastTickSourceUtc) this.lastTickSourceUtc = data.lastTickSourceUtc;
           if (data.lastTickReceivedUtc) this.lastTickReceivedUtc = data.lastTickReceivedUtc;
+          if (this.statusData) {
+            this.statusData = {
+              ...this.statusData,
+              ...(data.status ? { status: data.status } : {}),
+              ...(data.wsState ? { wsState: data.wsState } : {}),
+              ...(this.statusData.wsDiagnostics
+                ? {
+                    wsDiagnostics: {
+                      ...this.statusData.wsDiagnostics,
+                      ...(data.wsState ? { state: data.wsState } : {}),
+                      ...(typeof data.wsSubscribed === 'boolean' ? { subscribed: data.wsSubscribed } : {}),
+                      ...(typeof data.wsTicksReceived === 'number' ? { ticksReceived: data.wsTicksReceived } : {}),
+                      ...(data.wsLastError !== undefined ? { lastError: data.wsLastError } : {}),
+                    },
+                  }
+                : {}),
+            };
+          }
           if (data.status) this.updateHeaderStatus(data.status);
         } catch {
           // Ignore malformed status frame
@@ -501,7 +546,12 @@ export class NovexiaTerminalApp {
                 },
               };
           if (this.statusData) {
-            this.statusData = { ...this.statusData, status: nextStatus, wsState: 'connected' };
+            const isWsTick = quote?.provenance?.endpointType === 'websocket';
+            this.statusData = {
+              ...this.statusData,
+              status: nextStatus,
+              ...(isWsTick ? { wsState: 'connected' as const } : {}),
+            };
           }
           this.updateHeaderStatus(nextStatus);
 
@@ -562,9 +612,13 @@ export class NovexiaTerminalApp {
           const data = JSON.parse((event as MessageEvent).data) as {
             status?: ApiStatusResponse['status'];
             wsState?: ApiStatusResponse['wsState'];
+            wsSubscribed?: boolean;
+            wsTicksReceived?: number;
+            wsLastError?: string | null;
             lastTickSourceUtc?: string | null;
             lastTickReceivedUtc?: string | null;
           };
+          this.sseState = 'connected';
           if (data.status) {
             this.updateHeaderStatus(data.status);
             if (this.statusData) {
@@ -572,6 +626,17 @@ export class NovexiaTerminalApp {
                 ...this.statusData,
                 status: data.status,
                 ...(data.wsState ? { wsState: data.wsState } : {}),
+                ...(this.statusData.wsDiagnostics
+                  ? {
+                      wsDiagnostics: {
+                        ...this.statusData.wsDiagnostics,
+                        ...(data.wsState ? { state: data.wsState } : {}),
+                        ...(typeof data.wsSubscribed === 'boolean' ? { subscribed: data.wsSubscribed } : {}),
+                        ...(typeof data.wsTicksReceived === 'number' ? { ticksReceived: data.wsTicksReceived } : {}),
+                        ...(data.wsLastError !== undefined ? { lastError: data.wsLastError } : {}),
+                      },
+                    }
+                  : {}),
               };
             }
           }
@@ -583,7 +648,9 @@ export class NovexiaTerminalApp {
       });
       es.addEventListener('error', () => {
         this.sseState = 'disconnected';
-        this.updateHeaderStatus('STALE');
+        if (!this.lastTickReceivedUtc) {
+          this.updateHeaderStatus('STALE');
+        }
       });
     } catch {
       this.sseState = 'disconnected';
@@ -597,7 +664,11 @@ export class NovexiaTerminalApp {
   }
 
   private getEffectiveFeedStatus(): ApiStatusResponse['status'] {
-    if (this.statusData?.wsState === 'connected' && this.statusData.status === 'LIVE') {
+    if (
+      this.statusData?.wsState === 'connected' &&
+      this.statusData.wsDiagnostics?.subscribed !== false &&
+      this.statusData.status === 'LIVE'
+    ) {
       return 'LIVE';
     }
     return this.statusData?.status ?? this.priceData?.status ?? this.candlesData?.status ?? 'DATA FEED NOT CONFIGURED';
@@ -637,9 +708,17 @@ export class NovexiaTerminalApp {
       this.updateHeaderStatus(this.getEffectiveFeedStatus());
       this.renderCurrentTab();
     } catch (err) {
-      this.errorMessage = err instanceof Error ? err.message : 'Unable to reach NOVEXIA backend API.';
-      this.pushNotification('DATA_ISSUE', 'API backend indisponible', this.errorMessage);
-      this.updateHeaderStatus('ERROR');
+      const msg = err instanceof Error ? err.message : 'Impossible de joindre le backend NOVEXIA.';
+      const isAuthErr =
+        (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'AUTH_REQUIRED') ||
+        /connexion requise|session a expiré|auth_required/i.test(msg);
+      this.errorMessage = msg;
+      this.pushNotification(
+        'DATA_ISSUE',
+        isAuthErr ? 'Connexion requise' : 'API backend indisponible',
+        msg,
+      );
+      this.updateHeaderStatus(isAuthErr ? 'DATA FEED NOT CONFIGURED' : 'ERROR');
       this.renderCurrentTab();
     }
   }
@@ -736,8 +815,43 @@ export class NovexiaTerminalApp {
     this.renderCurrentTab();
   }
 
+  private getSignalCooldownSec(): number {
+    return Math.max(0, Math.ceil((this.signalCooldownUntilMs - Date.now()) / 1000));
+  }
+
+  private startSignalCooldown(seconds = 10): void {
+    this.signalCooldownUntilMs = Date.now() + seconds * 1000;
+    if (this.signalCooldownTimer !== null) clearInterval(this.signalCooldownTimer);
+    const syncButtons = () => {
+      const left = this.getSignalCooldownSec();
+      const btns = this.contentHost?.querySelectorAll<HTMLButtonElement>('[data-generate-btn]');
+      btns?.forEach((btn) => {
+        if (this.analyzingStream) return;
+        const kind = btn.getAttribute('data-generate-btn');
+        if (left > 0) {
+          btn.disabled = true;
+          btn.textContent = `PATIENTEZ ${left}s…`;
+        } else {
+          btn.disabled = this.getEffectiveFeedStatus() === 'DATA FEED NOT CONFIGURED';
+          btn.textContent = kind === 'wait' ? 'RÉANALYSER MAINTENANT' : 'GÉNÉRER UN SIGNAL';
+        }
+      });
+      if (left <= 0 && this.signalCooldownTimer !== null) {
+        clearInterval(this.signalCooldownTimer);
+        this.signalCooldownTimer = null;
+        if (this.activeTab === 'analysis') this.renderCurrentTab();
+      }
+    };
+    this.signalCooldownTimer = window.setInterval(syncButtons, 1_000);
+  }
+
   private startDeepAnalysisStream(): void {
     if (this.analyzingStream) return;
+    const waitLeft = this.getSignalCooldownSec();
+    if (waitLeft > 0) {
+      this.pushNotification('DATA_ISSUE', 'Patientez avant un nouveau signal', `Veuillez attendre encore ${waitLeft}s.`);
+      return;
+    }
     this.stopStreamFn?.();
     this.analyzingStream = true;
     this.chartInstance?.setAnalyzing(true);
@@ -767,6 +881,7 @@ export class NovexiaTerminalApp {
           this.analyzingStream = false;
           this.chartInstance?.setAnalyzing(false);
           adMobService.setAnalysisInProgress(false);
+          this.startSignalCooldown(10);
           this.analysisData = result;
           this.watchEval =
             result.direction === 'NO TRADE' && result.wait_plan
@@ -798,9 +913,10 @@ export class NovexiaTerminalApp {
           this.analyzingStream = false;
           this.chartInstance?.setAnalyzing(false);
           adMobService.setAnalysisInProgress(false);
+          this.startSignalCooldown(10);
           this.errorMessage = msg;
           this.pushNotification('DATA_ISSUE', 'Erreur du pipeline d’analyse', msg);
-          if (this.activeTab === 'analysis') this.renderCurrentTab();
+          this.renderCurrentTab();
         },
       },
     );
@@ -858,12 +974,24 @@ export class NovexiaTerminalApp {
     if (this.errorMessage && this.activeTab !== 'markets') {
       const errBanner = el(
         'div',
-        'mb-4 px-4 py-3 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-sm text-[#FCA5A5] flex items-center justify-between gap-4',
+        'relative mb-4 px-4 py-3 pr-11 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/35 text-sm text-[#FCA5A5] flex flex-wrap items-center justify-between gap-3',
       );
       errBanner.append(
-        el('span', '', `Backend API error: ${this.errorMessage}`),
-        el('span', 'text-xs font-mono text-[#FCA5A5]/80', 'No fake prices substituted'),
+        el('span', 'leading-snug', `Alerte API : ${this.errorMessage}`),
+        el('span', 'text-xs font-mono text-[#FCA5A5]/80', 'Aucun prix inventé'),
       );
+      const closeErrBtn = el(
+        'button',
+        'absolute top-2 right-2 w-7 h-7 flex items-center justify-center rounded-md text-[#FCA5A5] hover:text-white hover:bg-[#EF4444]/25 transition cursor-pointer text-lg leading-none font-bold',
+        '×',
+      );
+      closeErrBtn.type = 'button';
+      closeErrBtn.setAttribute('aria-label', 'Fermer l’alerte');
+      closeErrBtn.addEventListener('click', () => {
+        this.errorMessage = null;
+        errBanner.remove();
+      });
+      errBanner.appendChild(closeErrBtn);
       this.contentHost.appendChild(errBanner);
     }
 
@@ -887,6 +1015,16 @@ export class NovexiaTerminalApp {
             lastTickSourceUtc: this.lastTickSourceUtc ?? this.statusData?.lastTickSourceUtc ?? null,
             lastTickReceivedUtc: this.lastTickReceivedUtc ?? this.statusData?.lastTickReceivedUtc ?? null,
             wsState: this.statusData?.wsState ?? 'inactive',
+            wsLastError: this.statusData?.wsDiagnostics?.lastError ?? null,
+            quotaCooldownSec: this.statusData?.quota?.retryAfterSec ?? 0,
+            quotaUsed: this.statusData?.quota?.creditsUsedInWindow,
+            quotaMax: this.statusData?.quota?.maxCreditsPerMinute,
+            candlesCount: this.candlesData?.candles.length ?? 0,
+            dataDiagnosticMessage:
+              this.errorMessage ??
+              (this.candlesData?.status === 'ERROR' ? this.candlesData.message : null) ??
+              (this.priceData?.status === 'ERROR' ? this.priceData.message : null),
+            cooldownSec: this.getSignalCooldownSec(),
             analyzing: this.analyzingStream,
             steps: this.analysisSteps,
             analysis: this.analysisData,
@@ -897,6 +1035,9 @@ export class NovexiaTerminalApp {
               this.includeAiOnRun = checked;
             },
             onGenerate: () => this.startDeepAnalysisStream(),
+            onRetry: () => {
+              void this.refreshMarketData(false);
+            },
             onOpenChart: () => this.switchTab('terminal'),
             onChangeTimeframe: (tf) => {
               void this.changeTimeframe(tf);

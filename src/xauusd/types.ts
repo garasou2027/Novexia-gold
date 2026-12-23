@@ -160,6 +160,25 @@ export interface ApiStatusResponse {
   lastTickReceivedAlgiers?: string | null;
   lastTickAgeSec?: number | null;
   lastTickEndpoint?: 'websocket' | 'rest' | 'cache' | 'none';
+  quota?: {
+    creditsUsedInWindow: number;
+    maxCreditsPerMinute: number;
+    cooldownActive: boolean;
+    retryAfterSec: number;
+    last429AtUtc: string | null;
+    totalRateLimitHits: number;
+  };
+  wsDiagnostics?: {
+    enabled: boolean;
+    state: 'inactive' | 'connecting' | 'connected' | 'error';
+    subscribed: boolean;
+    reconnectAttempts: number;
+    ticksReceived: number;
+    lastFrameAtUtc: string | null;
+    lastTickAtUtc: string | null;
+    lastError: string | null;
+    nextReconnectInSec: number | null;
+  };
   serverTimeUtc: string;
   serverTimeAlgiers: string;
   cacheTtlMs: number;

@@ -83,6 +83,8 @@ export class NovexiaSaasShell {
   private goldBalanceBumped = false;
   private goldBumpTimer: number | null = null;
   private freeSignalRunning = false;
+  private freeSignalCooldownUntilMs = 0;
+  private freeSignalCooldownTimer: number | null = null;
   private stopFreeSignalFn: (() => void) | null = null;
   private freeSignalStatus: string | null = null;
   private pendingAdminCount = 0;
@@ -302,6 +304,10 @@ export class NovexiaSaasShell {
     if (this.goldBumpTimer !== null) {
       window.clearTimeout(this.goldBumpTimer);
       this.goldBumpTimer = null;
+    }
+    if (this.freeSignalCooldownTimer !== null) {
+      window.clearInterval(this.freeSignalCooldownTimer);
+      this.freeSignalCooldownTimer = null;
     }
     this.unsubLang?.();
     this.unsubLang = null;
@@ -564,8 +570,35 @@ export class NovexiaSaasShell {
     }
   }
 
+  private startFreeSignalCooldown(seconds = 10): void {
+    this.freeSignalCooldownUntilMs = Date.now() + seconds * 1000;
+    if (this.freeSignalCooldownTimer !== null) window.clearInterval(this.freeSignalCooldownTimer);
+    this.freeSignalCooldownTimer = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((this.freeSignalCooldownUntilMs - Date.now()) / 1000));
+      const statusEl = this.root.querySelector('[data-free-signal-status]') as HTMLElement | null;
+      if (left <= 0) {
+        if (this.freeSignalCooldownTimer !== null) {
+          window.clearInterval(this.freeSignalCooldownTimer);
+          this.freeSignalCooldownTimer = null;
+        }
+        this.render();
+      } else if (statusEl && !this.freeSignalRunning && this.freeSignalStatus) {
+        statusEl.textContent = `${this.freeSignalStatus} · Attente ${left}s`;
+      }
+    }, 1_000);
+  }
+
   private launchFreeUserSignal(): void {
     if (!this.session || this.freeSignalRunning) return;
+    const waitLeft = Math.max(0, Math.ceil((this.freeSignalCooldownUntilMs - Date.now()) / 1000));
+    if (waitLeft > 0) {
+      this.banner = {
+        kind: 'warn',
+        text: `Veuillez patienter encore ${waitLeft}s avant de générer un nouveau signal.`,
+      };
+      this.render();
+      return;
+    }
     const totalLeft = this.getTotalGoldBalance();
     const isAdFree = Boolean(this.session.subscription.isAdFreeLifetime);
     if (!this.signalCredits || totalLeft <= 0) {
@@ -614,6 +647,7 @@ export class NovexiaSaasShell {
           adMobService.setAnalysisInProgress(false);
           const entry = res.entry_price_indicative !== null ? ` · Entrée ${res.entry_price_indicative}` : '';
           this.freeSignalStatus = `Résultat ${res.timeframe} : ${res.direction}${entry} · Confluence ${res.confluence_score.total}/100`;
+          this.startFreeSignalCooldown(10);
           void saasApi.getRewardCredits().then((cr) => {
             this.applyCreditsUpdate(cr.credits, cr.recentEvents);
             this.render();
@@ -623,6 +657,7 @@ export class NovexiaSaasShell {
           this.freeSignalRunning = false;
           adMobService.setAnalysisInProgress(false);
           this.freeSignalStatus = `Erreur : ${msg}`;
+          this.startFreeSignalCooldown(10);
           void saasApi.getRewardCredits().then((cr) => {
             this.applyCreditsUpdate(cr.credits, cr.recentEvents);
             this.render();
@@ -661,6 +696,11 @@ export class NovexiaSaasShell {
     this.stopFreeSignalFn = null;
     this.freeSignalRunning = false;
     this.freeSignalStatus = null;
+    this.freeSignalCooldownUntilMs = 0;
+    if (this.freeSignalCooldownTimer !== null) {
+      window.clearInterval(this.freeSignalCooldownTimer);
+      this.freeSignalCooldownTimer = null;
+    }
     this.signalCredits = null;
     this.manualRequests = [];
     this.pendingAdminCount = 0;
@@ -857,10 +897,15 @@ export class NovexiaSaasShell {
         : this.banner.kind === 'warn'
           ? 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
           : 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]';
-    const b = el('div', `px-4 py-2.5 text-xs border-b flex items-center justify-between gap-3 ${cls}`);
-    b.appendChild(el('span', '', this.banner.text));
-    const x = el('button', 'text-current opacity-80 hover:opacity-100 cursor-pointer font-bold px-1', '×');
+    const b = el('div', `relative px-4 py-2.5 pr-11 text-xs border-b flex items-center justify-between gap-3 ${cls}`);
+    b.appendChild(el('span', 'leading-snug', this.banner.text));
+    const x = el(
+      'button',
+      'absolute top-1.5 right-2 w-7 h-7 flex items-center justify-center rounded-md text-current opacity-80 hover:opacity-100 hover:bg-white/[0.08] cursor-pointer text-lg leading-none font-bold',
+      '×',
+    );
     x.type = 'button';
+    x.setAttribute('aria-label', 'Fermer l’alerte');
     x.addEventListener('click', () => {
       this.banner = null;
       this.render();

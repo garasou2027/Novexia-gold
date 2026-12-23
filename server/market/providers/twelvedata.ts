@@ -11,6 +11,7 @@ import {
   formatDualTimestamp,
 } from '../../../src/xauusd/timeframes.ts';
 import { evaluateFreshness, validateXauusdSymbol } from '../validator.ts';
+import { TwelveDataQuotaError, twelveDataQuota } from '../twelveDataQuota.ts';
 import type {
   MarketDataProvider,
   ProviderCandlesResult,
@@ -90,6 +91,13 @@ export class TwelveDataProvider implements MarketDataProvider {
     if (!this.isConfigured()) {
       throw new Error('TWELVEDATA_API_KEY is not configured.');
     }
+    const permit = twelveDataQuota.acquire(1);
+    if (!permit.allowed) {
+      this.lastStatus = 'ERROR';
+      this.lastError = permit.reason ?? 'Quota Twelve Data atteint.';
+      throw new TwelveDataQuotaError(this.lastError, permit.retryAfterSec);
+    }
+
     const url = new URL('https://api.twelvedata.com/quote');
     url.searchParams.set('symbol', 'XAU/USD');
     url.searchParams.set('apikey', this.apiKey);
@@ -103,6 +111,13 @@ export class TwelveDataProvider implements MarketDataProvider {
     const fetchedDual = formatDualTimestamp(nowMs);
     this.lastCheckedUtc = fetchedDual.utc;
 
+    if (response.status === 429) {
+      const waitSec = twelveDataQuota.recordRateLimit(response.headers.get('retry-after'), nowMs);
+      this.lastStatus = 'ERROR';
+      this.lastError = `HTTP 429 Twelve Data sur quote — pause de ${waitSec}s pour préserver le quota.`;
+      throw new TwelveDataQuotaError(this.lastError, waitSec);
+    }
+
     if (!response.ok) {
       this.lastStatus = 'ERROR';
       this.lastError = `HTTP ${response.status} from Twelve Data quote endpoint.`;
@@ -111,6 +126,12 @@ export class TwelveDataProvider implements MarketDataProvider {
 
     const data = (await response.json()) as TwelveDataQuoteResponse;
     if (data.status === 'error' || data.code) {
+      if (twelveDataQuota.isRateLimitPayload(data.message, data.code)) {
+        const waitSec = twelveDataQuota.recordRateLimit(null, nowMs);
+        this.lastStatus = 'ERROR';
+        this.lastError = `Quota Twelve Data épuisé (quote) — pause de ${waitSec}s.`;
+        throw new TwelveDataQuotaError(this.lastError, waitSec);
+      }
       this.lastStatus = 'ERROR';
       this.lastError = data.message || `Twelve Data error code ${data.code ?? 'unknown'}.`;
       throw new Error(this.lastError);
@@ -189,6 +210,13 @@ export class TwelveDataProvider implements MarketDataProvider {
     if (!this.isConfigured()) {
       throw new Error('TWELVEDATA_API_KEY is not configured.');
     }
+    const permit = twelveDataQuota.acquire(1);
+    if (!permit.allowed) {
+      this.lastStatus = 'ERROR';
+      this.lastError = permit.reason ?? 'Quota Twelve Data atteint.';
+      throw new TwelveDataQuotaError(this.lastError, permit.retryAfterSec);
+    }
+
     const safeLimit = Math.max(10, Math.min(limit, 500));
     const url = new URL('https://api.twelvedata.com/time_series');
     url.searchParams.set('symbol', 'XAU/USD');
@@ -202,7 +230,16 @@ export class TwelveDataProvider implements MarketDataProvider {
       signal: AbortSignal.timeout(12_000),
     });
 
-    this.lastCheckedUtc = formatDualTimestamp(Date.now()).utc;
+    const nowMs = Date.now();
+    this.lastCheckedUtc = formatDualTimestamp(nowMs).utc;
+
+    if (response.status === 429) {
+      const waitSec = twelveDataQuota.recordRateLimit(response.headers.get('retry-after'), nowMs);
+      this.lastStatus = 'ERROR';
+      this.lastError = `HTTP 429 Twelve Data sur time_series (${timeframe}) — pause de ${waitSec}s.`;
+      throw new TwelveDataQuotaError(this.lastError, waitSec);
+    }
+
     if (!response.ok) {
       this.lastStatus = 'ERROR';
       this.lastError = `HTTP ${response.status} from Twelve Data time_series endpoint.`;
@@ -211,6 +248,12 @@ export class TwelveDataProvider implements MarketDataProvider {
 
     const data = (await response.json()) as TwelveDataSeriesResponse;
     if (data.status === 'error' || data.code) {
+      if (twelveDataQuota.isRateLimitPayload(data.message, data.code)) {
+        const waitSec = twelveDataQuota.recordRateLimit(null, nowMs);
+        this.lastStatus = 'ERROR';
+        this.lastError = `Quota Twelve Data épuisé sur time_series (${timeframe}) — pause de ${waitSec}s.`;
+        throw new TwelveDataQuotaError(this.lastError, waitSec);
+      }
       this.lastStatus = 'ERROR';
       this.lastError = data.message || `Twelve Data series error ${data.code ?? 'unknown'}.`;
       throw new Error(this.lastError);

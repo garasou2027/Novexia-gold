@@ -4,6 +4,7 @@ import {
   classifyFetchFailure,
   fetchWithRetry,
   getFetchCredentials,
+  NetworkRequestError,
   parseJsonResponseSafely,
 } from '../config/apiConfig.ts';
 import type {
@@ -113,15 +114,270 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
   >(response);
   if (!response.ok) {
+    if (response.status === 401) {
+      throw new NetworkRequestError({
+        kind: 'CLIENT_ERROR',
+        status: 401,
+        code: 'AUTH_REQUIRED',
+        message:
+          data.message ||
+          'Connexion requise : veuillez vous connecter ou vous reconnecter pour accéder aux données XAUUSD.',
+        retryable: false,
+      });
+    }
     if (response.status === 402) {
       notifySubscriptionBlocked(
         data.subscriptionStatus ?? 'EXPIRED',
         data.message ?? 'Tentatives quotidiennes épuisées.',
       );
     }
+    if (response.status === 429) {
+      throw new NetworkRequestError({
+        kind: 'SERVER_ERROR',
+        status: 429,
+        code: 'RATE_LIMITED',
+        message:
+          data.message ||
+          data.error ||
+          'Limite de requêtes atteinte — nouvelle tentative automatique dans quelques secondes.',
+        retryable: false,
+      });
+    }
     throw new Error(data.message || data.error || `Erreur serveur (HTTP ${response.status}).`);
   }
   return data;
+}
+
+export interface ParsedSseEvent {
+  event: string;
+  data: string;
+}
+
+/**
+ * Pure SSE frame parser handling LF/CRLF, comment keep-alives (`: keepalive`),
+ * split network chunks, and multi-line `data:` payloads.
+ */
+export function parseSseBlocks(buffer: string): {
+  events: ParsedSseEvent[];
+  rest: string;
+} {
+  const normalized = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const blocks = normalized.split('\n\n');
+  const rest = blocks.pop() ?? '';
+  const events: ParsedSseEvent[] = [];
+
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      if (rawLine.startsWith(':')) continue; // keep-alive comment
+      if (rawLine.startsWith('event:')) {
+        eventName = rawLine.slice(6).trim() || 'message';
+      } else if (rawLine.startsWith('data:')) {
+        dataLines.push(rawLine.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length > 0) {
+      events.push({ event: eventName, data: dataLines.join('\n') });
+    }
+  }
+
+  return { events, rest };
+}
+
+let activeAnalysisStreamCount = 0;
+
+function streamAnalysisFetch(
+  options: {
+    timeframe: Timeframe;
+    includeAi: boolean;
+    minConfluence: number;
+    minRiskReward: number;
+    newsBlackoutMin: number;
+  },
+  callbacks: {
+    onStep: (step: AnalysisProgressStep) => void;
+    onResult: (result: XauusdAnalysisResult) => void;
+    onError: (message: string) => void;
+  },
+): () => void {
+  if (activeAnalysisStreamCount > 0) {
+    callbacks.onError('Une analyse XAUUSD est déjà en cours. Veuillez patienter avant de relancer.');
+    return () => {};
+  }
+
+  const params = new URLSearchParams({
+    timeframe: options.timeframe,
+    includeAi: options.includeAi ? '1' : '0',
+    minConfluence: String(options.minConfluence),
+    minRiskReward: String(options.minRiskReward),
+    newsBlackoutMin: String(options.newsBlackoutMin),
+  });
+  const url = apiUrl(`/api/xauusd/analyze-stream?${params.toString()}`);
+
+  const controller = new AbortController();
+  let cancelled = false;
+  let finished = false;
+  let receivedProgress = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  activeAnalysisStreamCount += 1;
+
+  const releaseSlot = () => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (!finished) {
+      finished = true;
+      activeAnalysisStreamCount = Math.max(0, activeAnalysisStreamCount - 1);
+    }
+  };
+
+  const resetIdleWatchdog = () => {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (!finished && !cancelled) {
+        controller.abort();
+      }
+    }, 45_000);
+  };
+
+  const runAttempt = async (attempt: number): Promise<void> => {
+    if (cancelled || finished) return;
+    resetIdleWatchdog();
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        credentials: getFetchCredentials(),
+        signal: controller.signal,
+        headers: {
+          Accept: 'text/event-stream',
+          ...getAuthHeaders(),
+        },
+      });
+
+      if (!response.ok) {
+        const body = await parseJsonResponseSafely<{
+          error?: string;
+          message?: string;
+          subscriptionStatus?: string;
+        }>(response);
+        releaseSlot();
+        if (response.status === 401) {
+          callbacks.onError(
+            body.message || 'Connexion requise : veuillez vous reconnecter pour lancer une analyse.',
+          );
+          return;
+        }
+        if (response.status === 402) {
+          notifySubscriptionBlocked(
+            body.subscriptionStatus ?? 'EXPIRED',
+            body.message ?? 'Solde de tentatives épuisé.',
+          );
+          callbacks.onError(body.message || 'Solde de tentatives épuisé.');
+          return;
+        }
+        if (response.status === 409) {
+          callbacks.onError(
+            body.message || 'Une génération de signal est déjà en cours pour votre compte.',
+          );
+          return;
+        }
+        if (response.status === 429) {
+          callbacks.onError(
+            body.message || body.error || 'Quota temporairement atteint — réessayez dans quelques secondes.',
+          );
+          return;
+        }
+        callbacks.onError(body.message || body.error || `Erreur serveur (HTTP ${response.status}).`);
+        return;
+      }
+
+      if (!response.body) {
+        throw new Error('Flux SSE vide reçu depuis le serveur.');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (!cancelled && !finished) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        resetIdleWatchdog();
+        buffer += decoder.decode(value, { stream: true });
+        const parsed = parseSseBlocks(buffer);
+        buffer = parsed.rest;
+
+        for (const ev of parsed.events) {
+          if (ev.event === 'step') {
+            receivedProgress = true;
+            try {
+              callbacks.onStep(JSON.parse(ev.data) as AnalysisProgressStep);
+            } catch {
+              // Ignore malformed progress chunk
+            }
+          } else if (ev.event === 'result') {
+            try {
+              const result = JSON.parse(ev.data) as XauusdAnalysisResult;
+              releaseSlot();
+              callbacks.onResult(result);
+            } catch {
+              releaseSlot();
+              callbacks.onError('Réponse d’analyse invalide reçue du serveur.');
+            }
+            return;
+          } else if (ev.event === 'error') {
+            let errMsg = 'Erreur interne du pipeline d’analyse XAUUSD.';
+            try {
+              const errData = JSON.parse(ev.data) as { message?: string };
+              if (errData.message) errMsg = errData.message;
+            } catch {
+              // Keep fallback message
+            }
+            releaseSlot();
+            callbacks.onError(errMsg);
+            return;
+          }
+        }
+      }
+
+      if (!cancelled && !finished) {
+        throw new Error('Connexion SSE interrompue avant la fin de l’analyse.');
+      }
+    } catch (err) {
+      if (cancelled || finished) return;
+      // Controlled single retry ONLY if failure happened before step 1 started (prevents double credit usage!)
+      if (attempt === 0 && !receivedProgress) {
+        await new Promise((r) => setTimeout(r, 1_500));
+        if (!cancelled && !finished) {
+          await runAttempt(1);
+          return;
+        }
+      }
+      releaseSlot();
+      const msg =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Délai d’attente SSE dépassé (45s) — veuillez réessayer.'
+          : err instanceof Error
+            ? err.message
+            : 'Connexion SSE interrompue pendant l’analyse.';
+      callbacks.onError(msg);
+    }
+  };
+
+  void runAttempt(0);
+
+  return () => {
+    cancelled = true;
+    releaseSlot();
+    try {
+      controller.abort();
+    } catch {
+      // Ignore abort errors
+    }
+  };
 }
 
 export const xauusdApi = {
@@ -165,65 +421,7 @@ export const xauusdApi = {
     return fetchJson<XauusdAnalysisResult>(`/api/xauusd/analysis?${params.toString()}`);
   },
 
-  streamAnalysis(
-    options: {
-      timeframe: Timeframe;
-      includeAi: boolean;
-      minConfluence: number;
-      minRiskReward: number;
-      newsBlackoutMin: number;
-    },
-    callbacks: {
-      onStep: (step: AnalysisProgressStep) => void;
-      onResult: (result: XauusdAnalysisResult) => void;
-      onError: (message: string) => void;
-    },
-  ): () => void {
-    const params = new URLSearchParams({
-      timeframe: options.timeframe,
-      includeAi: options.includeAi ? '1' : '0',
-      minConfluence: String(options.minConfluence),
-      minRiskReward: String(options.minRiskReward),
-      newsBlackoutMin: String(options.newsBlackoutMin),
-    });
-    const es = new EventSource(apiUrl(`/api/xauusd/analyze-stream?${params.toString()}`));
-    let finished = false;
-
-    es.addEventListener('step', (e) => {
-      try {
-        callbacks.onStep(JSON.parse((e as MessageEvent).data) as AnalysisProgressStep);
-      } catch {
-        // Ignore malformed SSE chunk
-      }
-    });
-    es.addEventListener('result', (e) => {
-      finished = true;
-      try {
-        callbacks.onResult(JSON.parse((e as MessageEvent).data) as XauusdAnalysisResult);
-      } catch {
-        callbacks.onError('Réponse d’analyse invalide.');
-      } finally {
-        es.close();
-      }
-    });
-    es.addEventListener('error', (e) => {
-      if (finished) return;
-      finished = true;
-      try {
-        const msg = (e as MessageEvent).data ? JSON.parse((e as MessageEvent).data).message : undefined;
-        callbacks.onError(msg || 'Connexion SSE interrompue pendant l’analyse.');
-      } catch {
-        callbacks.onError('Connexion SSE interrompue pendant l’analyse.');
-      } finally {
-        es.close();
-      }
-    });
-
-    return () => {
-      finished = true;
-      es.close();
-    };
-  },
+  streamAnalysis: streamAnalysisFetch,
 
   requestAiExplanation(timeframe: Timeframe): Promise<{
     snapshotId: string;

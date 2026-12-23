@@ -6,6 +6,7 @@ import {
   type MarketProviderHealthDto,
   type MarketTimeframe,
 } from '../../src/markets/types.ts';
+import { twelveDataQuota } from '../market/twelveDataQuota.ts';
 
 const BINANCE_BASES = ['https://api.binance.com', 'https://data-api.binance.vision'] as const;
 
@@ -262,7 +263,28 @@ export async function loadTwelveDataCatalog(
   }
 
   try {
-    // Probe a compact, credit-respectful batch covering Metals + Major Forex (checks real live reachability)
+    // Share the global Twelve Data quota guard so Multi-Markets never drains XAUUSD credits.
+    const probeSymbols = ['XAU/USD', 'EUR/USD', 'GBP/USD', 'USD/JPY'];
+    const permit = twelveDataQuota.check(probeSymbols.length);
+    if (!permit.allowed) {
+      return {
+        instruments: [],
+        health: {
+          id: 'twelvedata',
+          name: 'Twelve Data (Forex MT5, Métaux, Indices)',
+          categories: ['FOREX', 'METALS', 'OTHER'],
+          status: 'DEGRADED',
+          availableCount: 0,
+          latencyMs: Date.now() - startedMs,
+          lastCheckedUtc: checkedUtc,
+          supportedTimeframes: [...MARKET_TIMEFRAMES],
+          note: permit.reason ?? 'Quota Twelve Data préservé pour le générateur XAUUSD.',
+          error: null,
+        },
+      };
+    }
+    twelveDataQuota.acquire(probeSymbols.length);
+
     const allCandidates: Array<{
       symbol: string;
       td: string;
@@ -277,11 +299,8 @@ export async function loadTwelveDataCatalog(
       ...OTHER_CANDIDATES.map((c) => ({ ...c, category: 'OTHER' as const })),
     ];
 
-    // Probe candidates in a single lightweight batch request and mark ONLY instruments
-    // returning a real positive live price as available (never expose unverified/404 pairs).
-    const probeList = allCandidates.map((c) => c.td);
     const url = new URL('https://api.twelvedata.com/price');
-    url.searchParams.set('symbol', probeList.join(','));
+    url.searchParams.set('symbol', probeSymbols.join(','));
     url.searchParams.set('apikey', apiKey);
 
     const probe = await fetchJsonWithTimeout<Record<string, TwelveDataPriceBatchItem> & TwelveDataPriceBatchItem>(
@@ -290,6 +309,9 @@ export async function loadTwelveDataCatalog(
     );
 
     if (probe && typeof probe === 'object' && probe.status === 'error') {
+      if (twelveDataQuota.isRateLimitPayload(probe.message, probe.code)) {
+        twelveDataQuota.recordRateLimit(null);
+      }
       throw new Error(probe.message || `Twelve Data error ${probe.code ?? ''}`);
     }
 
@@ -384,6 +406,10 @@ export async function fetchTwelveDataCandles(
   if (!apiKey) {
     throw new Error('TWELVEDATA_API_KEY non configurée.');
   }
+  const permit = twelveDataQuota.acquire(1);
+  if (!permit.allowed) {
+    throw new Error(permit.reason ?? 'Quota Twelve Data atteint — réessayez dans quelques secondes.');
+  }
   const url = new URL('https://api.twelvedata.com/time_series');
   url.searchParams.set('symbol', providerSymbol);
   url.searchParams.set('interval', TWELVEDATA_INTERVAL_MAP[timeframe]);
@@ -391,8 +417,24 @@ export async function fetchTwelveDataCandles(
   url.searchParams.set('timezone', 'UTC');
   url.searchParams.set('apikey', apiKey);
 
-  const data = await fetchJsonWithTimeout<TwelveDataSeriesJson>(url.toString(), 12_000);
+  const res = await fetch(url.toString(), {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (res.status === 429) {
+    const waitSec = twelveDataQuota.recordRateLimit(res.headers.get('retry-after'));
+    throw new Error(`HTTP 429 Twelve Data — pause de ${waitSec}s.`);
+  }
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as TwelveDataSeriesJson;
   if (data.status === 'error' || !Array.isArray(data.values)) {
+    if (twelveDataQuota.isRateLimitPayload(data.message, data.code)) {
+      const waitSec = twelveDataQuota.recordRateLimit(null);
+      throw new Error(`Quota Twelve Data épuisé — pause de ${waitSec}s.`);
+    }
     throw new Error(data.message || `Erreur Twelve Data (${data.code ?? 'no values'}).`);
   }
 

@@ -256,21 +256,45 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     return { ...partial, coherence_check };
   };
 
-  // Gate 1: Validated real data required
+  // Gate 1: Validated, fresh, and complete real data strictly required (never emit BUY/SELL on stale/incomplete feeds)
+  const blockedStatus =
+    input.dataStatus === 'STALE' ||
+    input.dataStatus === 'ERROR' ||
+    input.dataStatus === 'DATA FEED NOT CONFIGURED';
+  const incompleteHistory =
+    primaryTf?.indicators !== null &&
+    primaryTf?.indicators !== undefined &&
+    primaryTf.indicators.candleCount < 30;
   if (
+    blockedStatus ||
     !input.validation.isValidForAnalysis ||
     input.marketPrice === null ||
     !Number.isFinite(input.marketPrice) ||
+    input.marketPrice <= 0 ||
     !primaryTf?.indicators ||
-    !primaryTf.structure
+    !primaryTf.structure ||
+    incompleteHistory
   ) {
-    return buildNoTrade(
-      'DATA_GATE_BLOCKED',
-      [],
-      input.validation.blockingReasons.length > 0
-        ? input.validation.blockingReasons
-        : ['Validated XAUUSD price & candle series are required before evaluating a trade scenario.'],
-    );
+    const reasons: string[] = [];
+    if (blockedStatus) {
+      reasons.push(
+        `Données XAUUSD indisponibles ou obsolètes (${input.dataStatus}) — signaux BUY et SELL strictement interdits (PATIENTER).`,
+      );
+    }
+    if (incompleteHistory) {
+      reasons.push(
+        `Historique incomplet (${primaryTf!.indicators!.candleCount}/30 bougies minimum) — aucun signal produit.`,
+      );
+    }
+    for (const r of input.validation.blockingReasons) {
+      if (!reasons.includes(r)) reasons.push(r);
+    }
+    if (reasons.length === 0) {
+      reasons.push(
+        'Prix et série de bougies XAUUSD validés requis avant toute évaluation de scénario BUY/SELL.',
+      );
+    }
+    return buildNoTrade('DATA_GATE_BLOCKED', [], reasons);
   }
 
   // Gate 2: High-impact news blackout filter
