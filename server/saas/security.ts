@@ -86,6 +86,34 @@ export function validateWalletAddress(network: UsdtNetwork, address: string): { 
   return { valid: true };
 }
 
+const BTC_ADDR_RE = /^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/;
+
+export function validateExtraCryptoAddress(
+  asset: 'BTC' | 'ETH',
+  address: string,
+): { valid: boolean; reason?: string } {
+  const trimmed = address.trim();
+  if (!trimmed) {
+    return { valid: true };
+  }
+  if (asset === 'BTC') {
+    if (!BTC_ADDR_RE.test(trimmed)) {
+      return {
+        valid: false,
+        reason: 'Adresse Bitcoin (BTC) invalide (format Bech32 bc1... ou Base58 1.../3... attendu).',
+      };
+    }
+    return { valid: true };
+  }
+  if (!EVM_ADDR_RE.test(trimmed)) {
+    return {
+      valid: false,
+      reason: 'Adresse Ethereum (ETH) invalide (0x suivi de 40 caractères hexadécimaux attendu).',
+    };
+  }
+  return { valid: true };
+}
+
 export function validateTxHash(network: UsdtNetwork, txHash: string): { valid: boolean; normalized: string; reason?: string } {
   const trimmed = txHash.trim();
   if (network === 'TRC20') {

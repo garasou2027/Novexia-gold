@@ -7,6 +7,7 @@ import { renderProfileView } from './profileView.ts';
 import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
 import { renderNotificationCenterPanel } from './notificationCenter.ts';
 import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
+import { createGoldCoinBadge, openUnlockSignalModal } from './goldCoin.ts';
 import { openAdFreeModal } from './adFreeModal.ts';
 import { renderAccountDeletionRequestView, renderPrivacyPolicyView } from './privacyAndDeletion.ts';
 import { renderNetworkErrorScreen } from './networkErrorScreen.ts';
@@ -36,6 +37,7 @@ import {
 } from '../i18n/index.ts';
 import {
   isAdminOnlyNotificationKind,
+  type AdRewardEventDto,
   type AuthSessionPayload,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
@@ -76,6 +78,10 @@ export class NovexiaSaasShell {
   private networks: NetworkOption[] = [];
   private manualRequests: ManualPaymentRequestDto[] = [];
   private signalCredits: SignalCreditsDto | null = null;
+  private rewardEvents: AdRewardEventDto[] = [];
+  private prevGoldBalance: number | null = null;
+  private goldBalanceBumped = false;
+  private goldBumpTimer: number | null = null;
   private freeSignalRunning = false;
   private stopFreeSignalFn: (() => void) | null = null;
   private freeSignalStatus: string | null = null;
@@ -293,6 +299,10 @@ export class NovexiaSaasShell {
     window.removeEventListener('online', this.handleOnline);
     window.removeEventListener('offline', this.handleOffline);
     this.clearReconnectTimer();
+    if (this.goldBumpTimer !== null) {
+      window.clearTimeout(this.goldBumpTimer);
+      this.goldBumpTimer = null;
+    }
     this.unsubLang?.();
     this.unsubLang = null;
     this.stopRealtimeListeners();
@@ -501,7 +511,7 @@ export class NovexiaSaasShell {
       this.networks = netRes.networks;
       this.manualRequests = mprRes.requests;
       if (credRes) {
-        this.signalCredits = credRes.credits;
+        this.applyCreditsUpdate(credRes.credits, credRes.recentEvents);
         if (this.overview) {
           this.overview = { ...this.overview, adMob: credRes.adMob };
         }
@@ -526,12 +536,55 @@ export class NovexiaSaasShell {
     }
   }
 
+  private getTotalGoldBalance(): number {
+    if (!this.signalCredits) return 0;
+    const isAdFree = Boolean(this.session?.subscription.isAdFreeLifetime);
+    if (isAdFree) return this.signalCredits.dailyFreeAvailable ?? 0;
+    return (
+      this.signalCredits.totalAvailableToday ??
+      ((this.signalCredits.dailyFreeAvailable ?? 0) + (this.signalCredits.available ?? 0))
+    );
+  }
+
+  private applyCreditsUpdate(next: SignalCreditsDto, recentEvents?: AdRewardEventDto[]): void {
+    const nextTotal = Boolean(this.session?.subscription.isAdFreeLifetime)
+      ? (next.dailyFreeAvailable ?? 0)
+      : (next.totalAvailableToday ?? ((next.dailyFreeAvailable ?? 0) + next.available));
+    if (this.prevGoldBalance !== null && nextTotal > this.prevGoldBalance) {
+      this.goldBalanceBumped = true;
+      if (this.goldBumpTimer !== null) window.clearTimeout(this.goldBumpTimer);
+      this.goldBumpTimer = window.setTimeout(() => {
+        this.goldBalanceBumped = false;
+      }, 900);
+    }
+    this.prevGoldBalance = nextTotal;
+    this.signalCredits = next;
+    if (Array.isArray(recentEvents)) {
+      this.rewardEvents = recentEvents;
+    }
+  }
+
   private launchFreeUserSignal(): void {
     if (!this.session || this.freeSignalRunning) return;
-    const totalLeft =
-      this.signalCredits?.totalAvailableToday ??
-      ((this.signalCredits?.dailyFreeAvailable ?? 0) + (this.signalCredits?.available ?? 0));
+    const totalLeft = this.getTotalGoldBalance();
+    const isAdFree = Boolean(this.session.subscription.isAdFreeLifetime);
     if (!this.signalCredits || totalLeft <= 0) {
+      if (!isAdFree && this.session.user.role !== 'ADMIN') {
+        openUnlockSignalModal({
+          userId: this.session.user.id,
+          currentCredits: this.signalCredits,
+          adMobConfig: this.overview?.adMob ?? null,
+          onCreditsUpdated: (next) => {
+            this.applyCreditsUpdate(next);
+            this.render();
+          },
+          onRewardValidated: (next) => {
+            this.applyCreditsUpdate(next);
+            this.render();
+          },
+        });
+        return;
+      }
       this.banner = { kind: 'warn', text: t('credits.zeroBlocked') };
       this.render();
       return;
@@ -562,7 +615,7 @@ export class NovexiaSaasShell {
           const entry = res.entry_price_indicative !== null ? ` · Entrée ${res.entry_price_indicative}` : '';
           this.freeSignalStatus = `Résultat ${res.timeframe} : ${res.direction}${entry} · Confluence ${res.confluence_score.total}/100`;
           void saasApi.getRewardCredits().then((cr) => {
-            this.signalCredits = cr.credits;
+            this.applyCreditsUpdate(cr.credits, cr.recentEvents);
             this.render();
           }).catch(() => this.render());
         },
@@ -571,7 +624,7 @@ export class NovexiaSaasShell {
           adMobService.setAnalysisInProgress(false);
           this.freeSignalStatus = `Erreur : ${msg}`;
           void saasApi.getRewardCredits().then((cr) => {
-            this.signalCredits = cr.credits;
+            this.applyCreditsUpdate(cr.credits, cr.recentEvents);
             this.render();
           }).catch(() => this.render());
         },
@@ -688,6 +741,17 @@ export class NovexiaSaasShell {
 
     left.append(
       el('span', `px-2.5 py-0.5 rounded-full border font-mono text-[10px] font-bold whitespace-nowrap ${badgeCls}`, badgeText),
+      createGoldCoinBadge({
+        balance: this.getTotalGoldBalance(),
+        isAdmin,
+        bumped: this.goldBalanceBumped,
+        onClick: () => {
+          this.disposeTerminal();
+          this.banner = null;
+          this.route = 'payment';
+          void this.loadPaymentState().then(() => this.render());
+        },
+      }),
     );
 
     const nav = el('div', 'flex flex-wrap items-center gap-1.5');
@@ -1000,10 +1064,15 @@ export class NovexiaSaasShell {
           isAdmin,
           isAdFreeLifetime: isAdFree,
           credits: this.signalCredits,
+          recentEvents: this.rewardEvents,
           adMobConfig: this.overview?.adMob ?? null,
+          balanceBumped: this.goldBalanceBumped,
           onCreditsUpdated: (next) => {
-            this.signalCredits = next;
-            this.render();
+            this.applyCreditsUpdate(next);
+            void saasApi.getRewardCredits().then((cr) => {
+              this.applyCreditsUpdate(cr.credits, cr.recentEvents);
+              this.render();
+            }).catch(() => this.render());
           },
           onGenerateSignalWithCredit: isAdmin ? undefined : () => this.launchFreeUserSignal(),
           onOpenAdFreeModal: !isAdmin && !isAdFree ? () => this.showAdFreeModal() : undefined,

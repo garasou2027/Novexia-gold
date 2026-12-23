@@ -1,0 +1,518 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: 'Manrope', 'Segoe UI', system-ui, sans-serif;
+  --font-sans: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #0B0E14;
+  --color-slate-desk: #11161F;
+  --color-slate-panel: #151B26;
+  --color-bullion: #D4AF37;
+  --color-bullion-soft: #F0D98A;
+}
+
+:root {
+  color-scheme: dark;
+  --surface-canvas: #0B0E14;
+  --surface-desk: #11161F;
+  --surface-panel: #151B26;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --text-primary: #E6E9EF;
+  --text-secondary: #98A2B3;
+  --text-muted: #6E788A;
+  --accent-gold: #D4AF37;
+  --state-live: #10B981;
+  --state-warn: #F59E0B;
+  --state-err: #EF4444;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  overscroll-behavior: none;
+}
+
+html[lang='ar'] body {
+  font-family: 'Noto Sans Arabic', var(--font-sans);
+}
+
+html[lang='zh'] body {
+  font-family: 'Noto Sans SC', var(--font-sans);
+}
+
+[dir='rtl'] .font-mono,
+[dir='rtl'] input[type='email'],
+[dir='rtl'] input[type='url'],
+[dir='rtl'] input[readonly] {
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
+}
+
+/* Scope legacy XR Blocks viewport styles to body.xr-mode only */
+body.xr-mode {
+  overflow: hidden;
+  background-image: url('bg.svg');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for high-density data tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+#XRButtonWrapper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 2.5rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+#XRButtonWrapper > * {
+  pointer-events: auto;
+}
+
+.XRButton {
+  background: linear-gradient(135deg, #d4e8ff 50%, #d0a8e3 100%);
+  color: #000;
+  border: none;
+  cursor: pointer;
+  border-radius: 9999px;
+  font-weight: 500;
+  font-size: 1.25rem;
+  padding: 18px 40px;
+}
+
+@keyframes novexiaSweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes novexiaSweepReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes novexiaPulseRing {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+}
+
+@keyframes novexiaCoreBreath {
+  0%, 100% {
+    box-shadow: 0 0 22px rgba(212, 175, 55, 0.28), inset 0 0 20px rgba(212, 175, 55, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 46px rgba(240, 217, 138, 0.62), inset 0 0 28px rgba(240, 217, 138, 0.28);
+  }
+}
+
+@keyframes novexiaShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes novexiaConfirmIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes novexiaGlowBurstBuy {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.45), 0 18px 60px -18px rgba(16, 185, 129, 0.45), inset 0 0 36px rgba(16, 185, 129, 0.08);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.78), 0 24px 80px -14px rgba(16, 185, 129, 0.7), inset 0 0 54px rgba(52, 211, 153, 0.14);
+  }
+}
+
+@keyframes novexiaGlowBurstSell {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.45), 0 18px 60px -18px rgba(239, 68, 68, 0.45), inset 0 0 36px rgba(239, 68, 68, 0.08);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.78), 0 24px 80px -14px rgba(239, 68, 68, 0.7), inset 0 0 54px rgba(248, 113, 113, 0.14);
+  }
+}
+
+@keyframes novexiaGlowBurstWait {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35), 0 16px 50px -22px rgba(245, 158, 11, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(252, 211, 77, 0.62), 0 20px 62px -18px rgba(245, 158, 11, 0.5);
+  }
+}
+
+@keyframes novexiaAsstIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.novexia-radar-sweep {
+  background: conic-gradient(
+    from 0deg,
+    rgba(240, 217, 138, 0.78),
+    rgba(212, 175, 55, 0.25) 28%,
+    rgba(56, 189, 248, 0.12) 48%,
+    transparent 65%
+  );
+  animation: novexiaSweep 1.9s linear infinite;
+}
+
+.novexia-radar-sweep-idle {
+  background: conic-gradient(
+    from 0deg,
+    rgba(240, 217, 138, 0.38),
+    rgba(212, 175, 55, 0.12) 24%,
+    transparent 45%
+  );
+  animation: novexiaSweep 10s linear infinite;
+}
+
+.novexia-orbit-reverse {
+  animation: novexiaSweepReverse 4.8s linear infinite;
+}
+
+.novexia-pulse-ring {
+  animation: novexiaPulseRing 1.7s ease-out infinite;
+}
+
+.novexia-pulse-ring-delayed {
+  animation: novexiaPulseRing 1.7s ease-out 0.85s infinite;
+}
+
+.novexia-core-luminous {
+  animation: novexiaCoreBreath 2.6s ease-in-out infinite;
+}
+
+.novexia-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    #b8911e 0%,
+    #f0d98a 30%,
+    #fff6d1 50%,
+    #38bdf8 70%,
+    #d4af37 100%
+  );
+  background-size: 200% 100%;
+  animation: novexiaShimmer 2.1s linear infinite;
+}
+
+.novexia-confirm-card {
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.novexia-glow-gold {
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.32), 0 20px 72px -22px rgba(212, 175, 55, 0.42);
+}
+
+.novexia-glow-buy {
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, novexiaGlowBurstBuy 3.2s ease-in-out infinite;
+}
+
+.novexia-glow-sell {
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, novexiaGlowBurstSell 3.2s ease-in-out infinite;
+}
+
+.novexia-glow-wait {
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, novexiaGlowBurstWait 3.6s ease-in-out infinite;
+}
+
+.novexia-asst-panel {
+  animation: novexiaAsstIn 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ── 3D Metallic GOLD Coin & Reward Celebration Animations ───────────── */
+@keyframes novexiaCoinSpin3d {
+  0% {
+    transform: rotateY(0deg);
+  }
+  100% {
+    transform: rotateY(360deg);
+  }
+}
+
+@keyframes novexiaCoinCelebrate {
+  0% {
+    transform: perspective(900px) scale(0.35) rotateY(0deg);
+    opacity: 0;
+  }
+  38% {
+    transform: perspective(900px) scale(1.16) rotateY(420deg);
+    opacity: 1;
+  }
+  65% {
+    transform: perspective(900px) scale(0.96) rotateY(640deg);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(900px) scale(1) rotateY(720deg);
+    opacity: 1;
+  }
+}
+
+@keyframes novexiaSheenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-24deg);
+  }
+  45%, 100% {
+    transform: translateX(180%) skewX(-24deg);
+  }
+}
+
+@keyframes novexiaBalanceBump {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 rgba(212, 175, 55, 0);
+  }
+  35% {
+    transform: scale(1.14);
+    box-shadow: 0 0 28px rgba(240, 217, 138, 0.72);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 12px rgba(212, 175, 55, 0.2);
+  }
+}
+
+@keyframes novexiaFloatPlusOne {
+  0% {
+    transform: translateY(18px) scale(0.75);
+    opacity: 0;
+  }
+  25% {
+    transform: translateY(0) scale(1.08);
+    opacity: 1;
+  }
+  80% {
+    transform: translateY(-18px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-30px) scale(0.96);
+    opacity: 0.92;
+  }
+}
+
+@keyframes novexiaCoinParticle {
+  0% {
+    transform: translate(-50%, -50%) translate(0px, 0px) scale(0.5) rotate(0deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -50%) translate(var(--nx-dx, 80px), var(--nx-dy, -80px)) scale(1.05) rotate(var(--nx-rot, 360deg));
+    opacity: 0;
+  }
+}
+
+@keyframes novexiaAuraPulse {
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.95;
+  }
+}
+
+.gold-coin-scene {
+  perspective: 900px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gold-coin-3d {
+  position: relative;
+  border-radius: 9999px;
+  transform-style: preserve-3d;
+  filter: drop-shadow(0 8px 18px rgba(212, 175, 55, 0.38));
+}
+
+.gold-coin-3d.is-spinning {
+  animation: novexiaCoinSpin3d 4.2s linear infinite;
+}
+
+.gold-coin-3d.is-celebrate {
+  animation: novexiaCoinCelebrate 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards, novexiaCoinSpin3d 4s linear 1.35s infinite;
+}
+
+.gold-coin-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  backface-visibility: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 30% 25%, #fff7d1 0%, #f4d36e 26%, #d4af37 56%, #997113 84%, #5e4206 100%);
+  border: 2px solid #ffe999;
+  box-shadow:
+    inset 0 0 0 3px rgba(94, 66, 6, 0.45),
+    inset 0 2px 10px rgba(255, 251, 224, 0.65),
+    inset 0 -6px 14px rgba(94, 66, 6, 0.65);
+}
+
+.gold-coin-face::before {
+  content: '';
+  position: absolute;
+  inset: 10%;
+  border-radius: 9999px;
+  border: 1.5px dashed rgba(94, 66, 6, 0.45);
+  pointer-events: none;
+}
+
+.gold-coin-face::after {
+  content: '';
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: 0;
+  width: 42%;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.65) 50%, transparent 100%);
+  animation: novexiaSheenSweep 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.gold-coin-face-front {
+  transform: translateZ(var(--coin-depth, 3px));
+}
+
+.gold-coin-face-back {
+  transform: rotateY(180deg) translateZ(var(--coin-depth, 3px));
+}
+
+.gold-coin-edge {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #6e4e08 0%, #f0d98a 35%, #b88a1c 65%, #5e4206 100%);
+  transform: translateZ(0px);
+}
+
+.gold-coin-mark {
+  position: relative;
+  z-index: 1;
+  font-family: 'Manrope', sans-serif;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: #3f2b03;
+  text-shadow: 0 1px 0 rgba(255, 247, 209, 0.8), 0 -1px 1px rgba(94, 66, 6, 0.45);
+  line-height: 1;
+}
+
+.gold-coin-sub {
+  position: relative;
+  z-index: 1;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #543a05;
+  text-shadow: 0 1px 0 rgba(255, 247, 209, 0.55);
+}
+
+.gold-balance-bump {
+  animation: novexiaBalanceBump 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gold-plus-one-badge {
+  animation: novexiaFloatPlusOne 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.gold-aura-bg {
+  animation: novexiaAuraPulse 2.4s ease-in-out infinite;
+}
+
+.gold-particle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 9999px;
+  pointer-events: none;
+  animation: novexiaCoinParticle var(--nx-dur, 1.3s) cubic-bezier(0.16, 1, 0.3, 1) var(--nx-delay, 0s) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

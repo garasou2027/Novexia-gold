@@ -15,6 +15,8 @@ import {
   type AdMobSettingsDto,
   type AppDistributionSettingsDto,
   type AuthSessionPayload,
+  type ExtraCryptoAsset,
+  type ExtraCryptoWalletDto,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
   type PaymentTransactionDto,
@@ -105,6 +107,7 @@ export class AdminPanelController {
   private pendingManualCount = 0;
   private onPendingCountChanged: ((count: number) => void) | null = null;
   private wallets: WalletSettingDto[] = [];
+  private extraWallets: ExtraCryptoWalletDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
   private adMobSettings: AdMobSettingsDto | null = null;
   private deletionRequests: AccountDeletionRequestDto[] = [];
@@ -131,12 +134,13 @@ export class AdminPanelController {
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, payRes, mprRes, walRes, appRes, adMobRes, delRes, logRes] = await Promise.all([
+      const [stats, usersRes, payRes, mprRes, walRes, extraWalRes, appRes, adMobRes, delRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
         saasApi.getAdminPayments(),
         saasApi.getAdminManualRequests(),
         saasApi.getAdminWallets(),
+        saasApi.getAdminExtraWallets(),
         saasApi.getAdminAppSettings(),
         saasApi.getAdminAdMobSettings(),
         saasApi.getAdminDeletionRequests(),
@@ -149,6 +153,7 @@ export class AdminPanelController {
       this.pendingManualCount = mprRes.pendingCount;
       this.onPendingCountChanged?.(this.pendingManualCount + delRes.pendingCount);
       this.wallets = walRes.wallets;
+      this.extraWallets = extraWalRes.wallets;
       this.appSettings = appRes.settings;
       this.adMobSettings = adMobRes.settings;
       this.deletionRequests = delRes.requests;
@@ -701,6 +706,77 @@ export class AdminPanelController {
         grid.appendChild(card);
       }
       wrap.appendChild(grid);
+
+      const extraSection = el('div', 'mt-6 rounded-2xl border border-[#F59E0B]/30 bg-[#0D1119] p-5 space-y-4');
+      const extraHead = el('div', 'space-y-1');
+      extraHead.append(
+        el('p', 'text-[10px] font-mono uppercase tracking-[0.16em] text-[#F59E0B]', 'Administration uniquement — Non exposé au paiement public'),
+        el('h3', 'font-[Manrope] text-base font-extrabold text-white', 'Portefeuilles Bitcoin (BTC) & Ethereum (ETH)'),
+        el(
+          'p',
+          'text-xs text-[#94A3B8] leading-relaxed',
+          'Renseignez ici vos vraies adresses BTC et ETH (laissées vides par défaut). Conformément aux règles Google Play Billing, ces méthodes restent strictement désactivées côté client tant que la conformité boutique n’est pas validée.',
+        ),
+      );
+      extraSection.appendChild(extraHead);
+
+      const extraGrid = el('div', 'grid grid-cols-1 lg:grid-cols-2 gap-4');
+      for (const ew of this.extraWallets) {
+        const card = el('div', 'rounded-xl border border-white/[0.12] bg-[#06080D]/80 p-4 space-y-3');
+        const badgeClass = ew.configured
+          ? 'text-[10px] font-mono px-2 py-0.5 rounded bg-[#10B981]/15 text-[#6EE7B7]'
+          : 'text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.06] text-[#94A3B8]';
+        const top = el('div', 'flex items-center justify-between gap-2');
+        top.append(
+          el('h4', 'font-[Manrope] text-sm font-extrabold text-white', ew.displayName),
+          el('span', badgeClass, ew.configured ? 'Configuré (Admin)' : 'Non configuré'),
+        );
+        const addrIn = document.createElement('input');
+        addrIn.type = 'text';
+        addrIn.value = ew.address;
+        addrIn.placeholder = ew.asset === 'BTC' ? 'Adresse BTC (bc1... ou 1.../3...)' : 'Adresse ETH (0x...)';
+        addrIn.className = 'w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-white/[0.14] text-xs font-mono text-white';
+
+        const enLbl = el('label', 'flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer');
+        const enCb = document.createElement('input');
+        enCb.type = 'checkbox';
+        enCb.checked = ew.enabled;
+        enCb.className = 'accent-[#D4AF37]';
+        enLbl.append(enCb, el('span', '', 'Marquer comme prêt (réservé admin, hors checkout Google Play)'));
+
+        const saveBtn = el(
+          'button',
+          'w-full py-2 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer',
+          `Sauvegarder ${ew.asset}`,
+        );
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', async () => {
+          try {
+            await saasApi.updateAdminExtraWallet(ew.asset as ExtraCryptoAsset, {
+              address: addrIn.value.trim(),
+              enabled: enCb.checked,
+            });
+            this.message = { kind: 'ok', text: `Portefeuille ${ew.asset} enregistré (mode administrateur uniquement).` };
+            await this.refreshData();
+            this.render();
+          } catch (err) {
+            this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Adresse invalide.' };
+            this.render();
+          }
+        });
+
+        card.append(
+          top,
+          el('p', 'text-[10px] font-mono text-[#64748B]', ew.networkLabel),
+          el('label', 'block text-[11px] text-[#94A3B8]', 'Votre adresse de réception'),
+          addrIn,
+          enLbl,
+          saveBtn,
+        );
+        extraGrid.appendChild(card);
+      }
+      extraSection.appendChild(extraGrid);
+      wrap.appendChild(extraSection);
     } else if (this.subTab === 'app' && this.appSettings) {
       const s = this.appSettings;
       const box = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-[#0D1119] p-6 space-y-6');

@@ -9,6 +9,7 @@ import {
   createCorsMiddleware,
   createHealthHandler,
 } from './server/middleware/networkSafety.ts';
+import { createMarketsRouter } from './server/routes/markets.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
@@ -27,6 +28,7 @@ app.get('/api/health', createHealthHandler(startedAtMs));
 app.use('/api/saas', createSaasRouter());
 const { router: xauusdRouter, dispose } = createXauusdRouter();
 app.use('/api/xauusd', xauusdRouter);
+app.use('/api/markets', createMarketsRouter(config));
 app.use('/api', apiNotFoundHandler);
 app.use(apiErrorHandler);
 

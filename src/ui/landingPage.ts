@@ -1,4 +1,5 @@
 import { el } from './dom.ts';
+import { createTriIndicatorOrb } from './signalOrb.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import type { PublicOverviewDto } from '../services/saasApi.ts';
 
@@ -177,23 +178,32 @@ export function renderLandingPage(options: {
     'relative w-full max-w-[390px] rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-b from-[#11151E] to-[#090C12] p-6 shadow-2xl shadow-black/60',
   );
 
-  const radarStage = el('div', 'relative mx-auto w-44 h-44 flex items-center justify-center mb-5');
+  const radarStage = el('div', 'relative w-32 h-32 flex items-center justify-center shrink-0');
   radarStage.append(
     el('div', 'absolute inset-0 rounded-full border border-[#D4AF37]/20'),
-    el('div', 'absolute inset-3 rounded-full border border-dashed border-[#D4AF37]/30 novexia-radar-sweep'),
-    el('div', 'absolute inset-6 rounded-full border border-[#D4AF37]/40 novexia-pulse-ring'),
+    el('div', 'absolute inset-2 rounded-full border border-dashed border-[#D4AF37]/30 novexia-radar-sweep'),
+    el('div', 'absolute inset-4 rounded-full border border-[#D4AF37]/40 novexia-pulse-ring'),
   );
   const core = el(
     'div',
-    'relative z-10 w-28 h-28 rounded-full bg-[#0A0D14] border border-[#D4AF37]/60 flex flex-col items-center justify-center text-center shadow-inner',
+    'relative z-10 w-[88px] h-[88px] rounded-full bg-[#0A0D14] border border-[#D4AF37]/60 flex flex-col items-center justify-center text-center shadow-inner',
   );
   core.append(
-    el('span', 'text-[10px] font-mono tracking-widest uppercase text-[#F0D98A]', 'AI ENGINE'),
-    el('span', 'font-[Manrope] text-lg font-extrabold text-white mt-0.5', 'XAUUSD'),
-    el('span', 'text-[10px] text-[#94A3B8] mt-0.5', t('hero.engineChecks')),
+    el('span', 'text-[8px] font-mono tracking-widest uppercase text-[#F0D98A]', 'AI ENGINE'),
+    el('span', 'font-[Manrope] text-sm font-extrabold text-white mt-0.5', 'XAUUSD'),
+    el('span', 'text-[8px] text-[#94A3B8] mt-0.5', t('hero.engineChecks')),
   );
   radarStage.appendChild(core);
-  orbWrap.appendChild(radarStage);
+  const orbRowWrap = el('div', 'mb-5');
+  orbRowWrap.appendChild(
+    createTriIndicatorOrb({
+      stance: 'NEUTRAL',
+      symbol: 'XAUUSD',
+      compact: true,
+      existingCore: radarStage,
+    }),
+  );
+  orbWrap.appendChild(orbRowWrap);
 
   const sampleList = el('div', 'space-y-2.5 text-xs font-mono');
   const row = (lbl: string, val: string, valCls: string) => {

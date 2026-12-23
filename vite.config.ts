@@ -7,6 +7,8 @@ import {
   createCorsMiddleware,
   createHealthHandler,
 } from './server/middleware/networkSafety.ts';
+import { loadServerConfig } from './server/config.ts';
+import { createMarketsRouter } from './server/routes/markets.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
@@ -22,6 +24,7 @@ function xauusdApiPlugin(): Plugin {
     apiApp.use('/api/saas', createSaasRouter());
     const { router, dispose } = createXauusdRouter();
     apiApp.use('/api/xauusd', router);
+    apiApp.use('/api/markets', createMarketsRouter(loadServerConfig()));
     apiApp.use('/api', apiNotFoundHandler);
     apiApp.use(apiErrorHandler);
     return { apiApp, dispose };

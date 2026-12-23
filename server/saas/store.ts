@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   AD_FREE_PRICE_USD,
   DAILY_FREE_SIGNAL_ATTEMPTS,
+  EXTRA_CRYPTO_ASSETS,
   INVOICE_EXPIRY_MS,
   MAX_DAILY_AD_REWARDS,
   OFFICIAL_USDT_CONTRACTS,
@@ -20,6 +21,8 @@ import {
   type DeletionRequestSource,
   type DeletionRequestStatus,
   type EntitlementType,
+  type ExtraCryptoAsset,
+  type ExtraCryptoWalletDto,
   type InvoiceStatus,
   type ManualPaymentRequestDto,
   type NotificationDto,
@@ -164,6 +167,7 @@ interface SaasDatabase {
   paymentInvoices: StoredInvoice[];
   paymentTransactions: StoredTransaction[];
   walletSettings: WalletSettingDto[];
+  extraCryptoWallets: ExtraCryptoWalletDto[];
   adminUsers: Array<{ userId: string; grantedBy: string; createdAtUtc: string }>;
   adminAuditLogs: AdminAuditLogDto[];
   passwordResetTokens: StoredResetToken[];
@@ -247,6 +251,59 @@ function defaultAppSettings(): AppDistributionSettingsDto {
   };
 }
 
+function defaultExtraWallets(): ExtraCryptoWalletDto[] {
+  const utc = nowUtc();
+  return [
+    {
+      asset: 'BTC',
+      displayName: 'Bitcoin (BTC)',
+      networkLabel: 'Réseau natif Bitcoin (Bech32 bc1... ou Base58 1.../3...)',
+      address: '',
+      configured: false,
+      enabled: false,
+      publicCheckoutAllowed: false,
+      updatedBy: 'system',
+      updatedAtUtc: utc,
+    },
+    {
+      asset: 'ETH',
+      displayName: 'Ethereum (ETH)',
+      networkLabel: 'Réseau principal Ethereum (ERC-20 / 0x...)',
+      address: '',
+      configured: false,
+      enabled: false,
+      publicCheckoutAllowed: false,
+      updatedBy: 'system',
+      updatedAtUtc: utc,
+    },
+  ];
+}
+
+function normalizeExtraWallets(raw: unknown): ExtraCryptoWalletDto[] {
+  const defaults = defaultExtraWallets();
+  if (!Array.isArray(raw)) return defaults;
+  return EXTRA_CRYPTO_ASSETS.map((asset) => {
+    const def = defaults.find((d) => d.asset === asset)!;
+    const found = raw.find((item) => item && typeof item === 'object' && (item as ExtraCryptoWalletDto).asset === asset) as
+      | Partial<ExtraCryptoWalletDto>
+      | undefined;
+    if (!found) return def;
+    const address = typeof found.address === 'string' ? found.address.trim() : '';
+    const configured = address.length > 0;
+    return {
+      asset,
+      displayName: def.displayName,
+      networkLabel: def.networkLabel,
+      address,
+      configured,
+      enabled: Boolean(found.enabled) && configured,
+      publicCheckoutAllowed: false,
+      updatedBy: typeof found.updatedBy === 'string' ? found.updatedBy : def.updatedBy,
+      updatedAtUtc: typeof found.updatedAtUtc === 'string' ? found.updatedAtUtc : def.updatedAtUtc,
+    };
+  });
+}
+
 function emptyDb(): SaasDatabase {
   return {
     version: 1,
@@ -256,6 +313,7 @@ function emptyDb(): SaasDatabase {
     paymentInvoices: [],
     paymentTransactions: [],
     walletSettings: defaultWallets(),
+    extraCryptoWallets: defaultExtraWallets(),
     adminUsers: [],
     adminAuditLogs: [],
     passwordResetTokens: [],
@@ -364,6 +422,7 @@ export class SaasStore {
             : {},
         adRewardEvents: Array.isArray(parsed.adRewardEvents) ? parsed.adRewardEvents : [],
         deletionRequests: Array.isArray(parsed.deletionRequests) ? parsed.deletionRequests : [],
+        extraCryptoWallets: normalizeExtraWallets(parsed.extraCryptoWallets),
       };
     } catch {
       return emptyDb();
@@ -1050,6 +1109,40 @@ export class SaasStore {
     wallet.updatedAtUtc = nowUtc();
     const after = JSON.stringify({ address: wallet.address, enabled: wallet.enabled, minConfirmations: wallet.minConfirmations });
     this.logAdminAction(admin, 'WALLET_UPDATED', 'wallet_settings', network, before, after);
+    this.persist();
+    return { ...wallet };
+  }
+
+  getExtraWallets(): ExtraCryptoWalletDto[] {
+    if (!Array.isArray(this.db.extraCryptoWallets) || this.db.extraCryptoWallets.length === 0) {
+      this.db.extraCryptoWallets = defaultExtraWallets();
+    }
+    return this.db.extraCryptoWallets.map((w) => ({ ...w, publicCheckoutAllowed: false as const }));
+  }
+
+  updateExtraWallet(
+    asset: ExtraCryptoAsset,
+    patch: { address?: string; enabled?: boolean },
+    admin: PublicUserDto,
+  ): ExtraCryptoWalletDto {
+    if (!Array.isArray(this.db.extraCryptoWallets) || this.db.extraCryptoWallets.length === 0) {
+      this.db.extraCryptoWallets = defaultExtraWallets();
+    }
+    const wallet = this.db.extraCryptoWallets.find((w) => w.asset === asset)!;
+    const before = JSON.stringify({ address: wallet.address, enabled: wallet.enabled });
+    if (patch.address !== undefined) {
+      wallet.address = patch.address.trim();
+      wallet.configured = wallet.address.length > 0;
+      if (!wallet.configured) wallet.enabled = false;
+    }
+    if (patch.enabled !== undefined) {
+      wallet.enabled = patch.enabled && wallet.configured;
+    }
+    wallet.publicCheckoutAllowed = false;
+    wallet.updatedBy = admin.email;
+    wallet.updatedAtUtc = nowUtc();
+    const after = JSON.stringify({ address: wallet.address, enabled: wallet.enabled });
+    this.logAdminAction(admin, 'EXTRA_WALLET_UPDATED', 'extra_crypto_wallets', asset, before, after);
     this.persist();
     return { ...wallet };
   }

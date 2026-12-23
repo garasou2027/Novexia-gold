@@ -6,6 +6,8 @@ import type {
   AdRewardEventDto,
   AppDistributionSettingsDto,
   AuthSessionPayload,
+  ExtraCryptoAsset,
+  ExtraCryptoWalletDto,
   ManualPaymentRequestDto,
   NotificationDto,
   PaymentInvoiceDto,
@@ -411,6 +413,20 @@ export const saasApi = {
     patch: { address?: string; enabled?: boolean; minConfirmations?: number },
   ): Promise<{ wallet: WalletSettingDto }> {
     return saasFetch(`/api/saas/admin/wallets/${encodeURIComponent(network)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  getAdminExtraWallets(): Promise<{ wallets: ExtraCryptoWalletDto[] }> {
+    return saasFetch('/api/saas/admin/extra-wallets');
+  },
+
+  updateAdminExtraWallet(
+    asset: ExtraCryptoAsset,
+    patch: { address?: string; enabled?: boolean },
+  ): Promise<{ wallet: ExtraCryptoWalletDto }> {
+    return saasFetch(`/api/saas/admin/extra-wallets/${encodeURIComponent(asset)}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
     });

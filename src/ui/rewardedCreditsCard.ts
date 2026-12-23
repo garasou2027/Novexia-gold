@@ -1,48 +1,90 @@
 import { el } from './dom.ts';
 import { t } from '../i18n/index.ts';
 import { adMobService } from '../services/adMobService.ts';
-import { saasApi } from '../services/saasApi.ts';
-import type { PublicAdMobConfigDto, SignalCreditsDto } from '../saas/types.ts';
+import { createGoldCoin3D, openUnlockSignalModal } from './goldCoin.ts';
+import type {
+  AdRewardEventDto,
+  PublicAdMobConfigDto,
+  SignalCreditsDto,
+} from '../saas/types.ts';
+
+function statusBadgeForRewardEvent(status: AdRewardEventDto['status']): { label: string; cls: string } {
+  if (status === 'CREDITED') {
+    return {
+      label: t('gold.histCredited'),
+      cls: 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]',
+    };
+  }
+  if (status === 'DUPLICATE') {
+    return {
+      label: t('gold.histDuplicate'),
+      cls: 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FCD34D]',
+    };
+  }
+  if (status === 'REJECTED_CAP') {
+    return {
+      label: t('gold.histCap'),
+      cls: 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FCD34D]',
+    };
+  }
+  return {
+    label: t('gold.histRejected'),
+    cls: 'border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FCA5A5]',
+  };
+}
 
 /**
- * Renders the XAUUSD signal attempts section:
- * - ADMIN: unlimited access badge, zero ads.
+ * Renders the luxury 3D GOLD Coin wallet & rewarded ad unlocks panel:
+ * - ADMIN: unlimited ∞ GOLD badge, zero ads.
  * - AD_FREE (lifetime): permanent ad-free badge (ZERO ads or rewarded buttons ever shown),
  *   retains 1 free daily signal attempt (UTC).
- * - FREE: 1 free daily signal attempt + bonus SSV-verified rewarded ad credits (max 10/day UTC).
- * - NEVER mints credits client-side; refreshes strictly from server/Firestore after official SSV.
+ * - FREE: 1 free daily attempt + SSV-verified GOLD coins from rewarded ads (max 10/day UTC).
+ * - NEVER mints coins client-side; refreshes strictly from server/Firestore after official SSV.
  */
 export function renderRewardedCreditsCard(options: {
   userId: string;
   isAdmin?: boolean;
   isAdFreeLifetime?: boolean;
   credits: SignalCreditsDto | null;
+  recentEvents?: AdRewardEventDto[];
   adMobConfig: PublicAdMobConfigDto | null;
+  balanceBumped?: boolean;
   onCreditsUpdated: (credits: SignalCreditsDto) => void;
   onGenerateSignalWithCredit?: () => void;
   onOpenAdFreeModal?: () => void;
 }): HTMLElement {
   const card = el(
     'section',
-    'rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-br from-[#0F131C] to-[#080B11] p-6 space-y-4',
+    'relative overflow-hidden rounded-3xl border border-[#D4AF37]/35 bg-gradient-to-br from-[#141008] via-[#0B0E14] to-[#06080D] p-6 space-y-5 shadow-[0_18px_60px_rgba(0,0,0,0.45)]',
   );
   card.setAttribute('data-rewarded-credits-card', '1');
+
+  // Subtle metallic corner glow
+  card.appendChild(
+    el(
+      'div',
+      'pointer-events-none absolute -top-24 -right-24 w-64 h-64 rounded-full bg-[radial-gradient(circle,rgba(212,175,55,0.18)_0%,transparent_70%)]',
+    ),
+  );
 
   const isAdmin = Boolean(options.isAdmin);
   const isAdFree = Boolean(options.isAdFreeLifetime);
 
   if (isAdmin) {
-    const row = el('div', 'flex flex-wrap items-center justify-between gap-3');
-    const left = el('div', 'space-y-0.5');
-    left.append(
-      el('h2', 'font-[Manrope] text-base font-extrabold text-white', t('credits.sectionTitle')),
-      el('p', 'text-xs text-[#94A3B8]', '∞'),
+    const row = el('div', 'relative z-10 flex flex-wrap items-center justify-between gap-4');
+    const left = el('div', 'flex items-center gap-4');
+    left.appendChild(createGoldCoin3D('md', { spinning: true, label: 'GOLD' }));
+    const info = el('div', 'space-y-0.5');
+    info.append(
+      el('h2', 'font-[Manrope] text-lg font-extrabold text-white', t('gold.walletTitle')),
+      el('p', 'text-xs text-[#94A3B8]', t('gold.adminUnlimitedDesc')),
     );
+    left.appendChild(info);
     row.append(
       left,
       el(
         'span',
-        'px-3 py-1 rounded-full text-xs font-extrabold border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]',
+        'px-3.5 py-1.5 rounded-full text-xs font-extrabold border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]',
         t('credits.unlimitedBadge'),
       ),
     );
@@ -73,46 +115,80 @@ export function renderRewardedCreditsCard(options: {
   const dailyFreeLimit = c.dailyFreeLimit ?? 1;
   const dailyRewardsEarned = c.dailyRewardsEarned ?? 0;
   const dailyRewardLimit = c.dailyRewardsLimit ?? 10;
-  const totalAvailable = isAdFree ? dailyFreeLeft : (c.totalAvailableToday ?? (dailyFreeLeft + c.available));
+  const totalAvailable = isAdFree
+    ? dailyFreeLeft
+    : (c.totalAvailableToday ?? (dailyFreeLeft + c.available));
   const capReached = dailyRewardsEarned >= dailyRewardLimit;
 
-  // Lifetime AD_FREE: ZERO ads, ZERO rewarded ad buttons, keeps 1 daily free attempt
+  // Hero balance bar with spinning 3D GOLD coin
+  const hero = el('div', 'relative z-10 flex flex-wrap items-center justify-between gap-4');
+  const heroLeft = el('div', 'flex items-center gap-4 min-w-0');
+  heroLeft.appendChild(createGoldCoin3D('lg', { spinning: true, label: 'GOLD' }));
+  const heroText = el('div', 'space-y-1 min-w-0');
+  heroText.append(
+    el('p', 'text-[10px] font-mono uppercase tracking-[0.18em] text-[#F0D98A]', t('gold.walletTitle')),
+  );
+  const balanceRow = el('div', 'flex items-baseline gap-2 flex-wrap');
+  const balanceNum = el(
+    'span',
+    `font-[Manrope] text-3xl sm:text-4xl font-black tabular-nums bg-gradient-to-r from-[#FFF3C4] via-[#F0D98A] to-[#C89D24] bg-clip-text text-transparent ${
+      options.balanceBumped ? 'gold-balance-bump' : ''
+    }`,
+    String(totalAvailable),
+  );
+  balanceNum.setAttribute('data-gold-balance-value', String(totalAvailable));
+  balanceRow.append(
+    balanceNum,
+    el('span', 'font-[Manrope] text-sm font-extrabold tracking-wider text-[#F0D98A]', t('gold.coinUnit')),
+  );
+  heroText.append(
+    balanceRow,
+    el(
+      'p',
+      'text-xs text-[#94A3B8] leading-relaxed',
+      isAdFree ? t('adfree.note') : t('gold.walletSubtitle'),
+    ),
+  );
+  heroLeft.appendChild(heroText);
+  hero.appendChild(heroLeft);
+
   if (isAdFree) {
-    const top = el('div', 'flex flex-wrap items-center justify-between gap-3');
-    const left = el('div', 'space-y-0.5');
-    left.append(
-      el('h2', 'font-[Manrope] text-lg font-extrabold text-white', t('credits.sectionTitle')),
-      el('p', 'text-xs text-[#94A3B8]', t('adfree.note')),
-    );
-    top.append(
-      left,
+    hero.appendChild(
       el(
         'span',
-        'px-3 py-1 rounded-full text-[11px] font-extrabold border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]',
+        'px-3.5 py-1.5 rounded-full text-[11px] font-extrabold border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]',
         t('credits.adFreeActive'),
       ),
     );
-    card.appendChild(top);
+  }
+  card.appendChild(hero);
 
+  // Metric tiles
+  const mkStat = (label: string, value: string, accentClass: string) => {
+    const box = el(
+      'div',
+      'relative z-10 rounded-2xl border border-white/[0.08] bg-[#06080D]/85 p-3.5 backdrop-blur-sm',
+    );
+    box.append(
+      el('div', 'text-[11px] text-[#94A3B8]', label),
+      el('div', `font-[Manrope] text-xl sm:text-2xl font-extrabold tabular-nums mt-1 ${accentClass}`, value),
+    );
+    return box;
+  };
+
+  if (isAdFree) {
+    // Lifetime AD_FREE: ZERO ads, ZERO rewarded ad buttons, keeps 1 daily free attempt
     const grid = el('div', 'grid grid-cols-2 gap-3');
-    const mkBox = (label: string, value: string, accent: string) => {
-      const b = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D] p-3.5');
-      b.append(
-        el('div', 'text-[11px] text-[#94A3B8]', label),
-        el('div', `font-[Manrope] text-2xl font-extrabold tabular-nums mt-1 ${accent}`, value),
-      );
-      return b;
-    };
     grid.append(
-      mkBox(t('credits.dailyFree'), `${dailyFreeLeft}/${dailyFreeLimit}`, dailyFreeLeft > 0 ? 'text-[#F0D98A]' : 'text-[#FCA5A5]'),
-      mkBox(t('credits.used'), String(c.used), 'text-[#CBD5E1]'),
+      mkStat(t('credits.dailyFree'), `${dailyFreeLeft}/${dailyFreeLimit}`, dailyFreeLeft > 0 ? 'text-[#F0D98A]' : 'text-[#FCA5A5]'),
+      mkStat(t('credits.used'), String(c.used), 'text-[#CBD5E1]'),
     );
     card.appendChild(grid);
 
     if (options.onGenerateSignalWithCredit) {
       const genBtn = el(
         'button',
-        'px-4 py-2.5 rounded-xl bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer',
+        'relative z-10 px-5 py-3 rounded-xl bg-gradient-to-r from-[#C89D24] via-[#F0D98A] to-[#C89D24] text-[#06080D] text-xs font-black tracking-wide hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer',
         t('credits.useAttemptBtn'),
       );
       genBtn.type = 'button';
@@ -127,120 +203,65 @@ export function renderRewardedCreditsCard(options: {
     return card;
   }
 
-  // FREE users: 1 daily free attempt + optional SSV-verified rewarded ads (max 10/day)
-  card.append(
-    el('h2', 'font-[Manrope] text-lg font-extrabold text-white', t('credits.sectionTitle')),
-    el('p', 'text-xs text-[#94A3B8] leading-relaxed', t('credits.sectionDesc')),
-  );
-
+  // FREE users: 1 daily free attempt + SSV-verified GOLD coins (max 10/day)
   const grid = el('div', 'grid grid-cols-2 lg:grid-cols-4 gap-3');
-  const mkStat = (label: string, value: string, accentClass: string) => {
-    const box = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D] p-3.5');
-    box.append(
-      el('div', 'text-[11px] text-[#94A3B8]', label),
-      el('div', `font-[Manrope] text-2xl font-extrabold tabular-nums mt-1 ${accentClass}`, value),
-    );
-    return box;
-  };
   grid.append(
     mkStat(t('credits.dailyFree'), `${dailyFreeLeft}/${dailyFreeLimit}`, dailyFreeLeft > 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'),
-    mkStat(t('credits.available'), String(c.available), c.available > 0 ? 'text-[#F0D98A]' : 'text-[#CBD5E1]'),
+    mkStat(t('gold.bonusCoins'), String(c.available), c.available > 0 ? 'text-[#F0D98A]' : 'text-[#CBD5E1]'),
     mkStat(t('credits.adsWatched'), `${dailyRewardsEarned}/${dailyRewardLimit}`, capReached ? 'text-[#FCD34D]' : 'text-white'),
     mkStat(t('credits.used'), String(c.used), 'text-[#CBD5E1]'),
   );
   card.appendChild(grid);
 
-  const feedback = el('div', 'hidden px-3.5 py-2.5 rounded-xl text-xs border');
-  const showMsg = (kind: 'ok' | 'warn' | 'err', text: string) => {
-    feedback.className =
-      kind === 'ok'
-        ? 'px-3.5 py-2.5 rounded-xl text-xs border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]'
-        : kind === 'warn'
-          ? 'px-3.5 py-2.5 rounded-xl text-xs border border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
-          : 'px-3.5 py-2.5 rounded-xl text-xs border border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]';
-    feedback.textContent = text;
-  };
-  card.appendChild(feedback);
-
   const isNative = adMobService.detectRuntime() === 'android_native';
   const cfg = options.adMobConfig;
   const consentOk = !cfg?.requireConsent || adMobService.getConsent() === 'GRANTED';
   const rewardedEnabled = Boolean(cfg?.enabled && cfg.rewardedEnabled);
-  const adReady = isNative && rewardedEnabled && consentOk && !capReached && adMobService.canShowRewarded();
 
-  if (capReached) {
-    showMsg('warn', t('credits.dailyCap', { max: dailyRewardLimit }));
-  } else if (!isNative) {
-    showMsg('warn', t('credits.webUnavailable'));
-  } else if (!rewardedEnabled) {
-    showMsg('warn', t('credits.noAdAvailable'));
-  } else if (!consentOk) {
-    showMsg('warn', t('credits.consentNeeded'));
-  } else if (!adReady) {
-    showMsg('warn', t('credits.noAdAvailable'));
-  }
+  const openUnlock = () => {
+    openUnlockSignalModal({
+      userId: options.userId,
+      currentCredits: c,
+      adMobConfig: cfg,
+      onCreditsUpdated: options.onCreditsUpdated,
+      onRewardValidated: options.onCreditsUpdated,
+    });
+  };
 
-  const actions = el('div', 'flex flex-wrap items-center gap-3 pt-1');
+  // Actions
+  const actions = el('div', 'relative z-10 flex flex-wrap items-center gap-3 pt-1');
 
   const watchBtn = el(
     'button',
-    'px-4 py-2.5 rounded-xl bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer',
-    capReached ? t('credits.dailyCap', { max: dailyRewardLimit }) : t('credits.watchBtn'),
+    'inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-[#C89D24] via-[#F0D98A] to-[#C89D24] text-[#06080D] text-xs font-black tracking-wide uppercase hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed transition cursor-pointer shadow-[0_0_24px_rgba(212,175,55,0.28)]',
+    undefined,
   );
   watchBtn.type = 'button';
-  watchBtn.disabled = !adReady || adMobService.isAnalysisActive();
-
-  watchBtn.addEventListener('click', async () => {
-    if (watchBtn.disabled) return;
-    watchBtn.disabled = true;
-    watchBtn.textContent = t('credits.watchLoading');
-    const prevEarned = c.earned;
-    try {
-      const outcome = await adMobService.showOptionalRewarded({
-        userId: options.userId,
-        customData: `novexia_signal_${Date.now()}`,
-      });
-      if (!outcome.rewarded) {
-        showMsg(
-          'warn',
-          outcome.reason === 'LOAD_FAILED' || outcome.reason === 'SHOW_FAILED'
-            ? t('credits.noAdAvailable')
-            : t('credits.rewardNotCompleted'),
-        );
-        return;
-      }
-
-      showMsg('warn', t('credits.rewardPendingSsv'));
-      for (let attempt = 0; attempt < 5; attempt++) {
-        await new Promise((r) => window.setTimeout(r, 1500));
-        const refreshed = await saasApi.getRewardCredits();
-        if (refreshed.credits.earned > prevEarned) {
-          showMsg('ok', t('credits.rewardConfirm'));
-          options.onCreditsUpdated(refreshed.credits);
-          return;
-        }
-      }
-      const latest = await saasApi.getRewardCredits();
-      options.onCreditsUpdated(latest.credits);
-    } catch {
-      showMsg('err', t('credits.noAdAvailable'));
-    } finally {
-      watchBtn.textContent = capReached ? t('credits.dailyCap', { max: dailyRewardLimit }) : t('credits.watchBtn');
-      watchBtn.disabled = !(isNative && rewardedEnabled && consentOk && !capReached && adMobService.canShowRewarded());
-    }
+  watchBtn.setAttribute('data-open-gold-unlock', '1');
+  watchBtn.append(
+    createGoldCoin3D('xs', { spinning: true }),
+    el('span', '', capReached ? t('credits.dailyCap', { max: dailyRewardLimit }) : t('gold.watchAdCta')),
+  );
+  watchBtn.disabled = capReached || adMobService.isAnalysisActive();
+  watchBtn.addEventListener('click', () => {
+    if (!watchBtn.disabled) openUnlock();
   });
   actions.appendChild(watchBtn);
 
   if (options.onGenerateSignalWithCredit) {
     const genBtn = el(
       'button',
-      'px-4 py-2.5 rounded-xl border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer',
-      t('credits.useAttemptBtn'),
+      'px-4 py-3 rounded-xl border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer',
+      t('gold.generateWithCoin'),
     );
     genBtn.type = 'button';
-    genBtn.disabled = totalAvailable <= 0 || adMobService.isAnalysisActive();
+    genBtn.disabled = adMobService.isAnalysisActive();
     genBtn.addEventListener('click', () => {
-      if (totalAvailable <= 0 || genBtn.disabled) return;
+      if (adMobService.isAnalysisActive()) return;
+      if (totalAvailable <= 0) {
+        openUnlock();
+        return;
+      }
       genBtn.disabled = true;
       options.onGenerateSignalWithCredit?.();
     });
@@ -250,27 +271,66 @@ export function renderRewardedCreditsCard(options: {
   if (options.onOpenAdFreeModal) {
     const adFreeBtn = el(
       'button',
-      'px-4 py-2.5 rounded-xl border border-[#10B981]/45 bg-[#10B981]/10 text-[#6EE7B7] text-xs font-bold hover:bg-[#10B981]/20 cursor-pointer',
+      'px-4 py-3 rounded-xl border border-[#10B981]/45 bg-[#10B981]/10 text-[#6EE7B7] text-xs font-bold hover:bg-[#10B981]/20 transition cursor-pointer',
       `${t('adfree.cta')} · ${t('adfree.price')}`,
     );
     adFreeBtn.type = 'button';
     adFreeBtn.addEventListener('click', options.onOpenAdFreeModal);
     actions.appendChild(adFreeBtn);
   }
-
   card.appendChild(actions);
 
-  if (totalAvailable <= 0) {
-    card.appendChild(el('p', 'text-[11px] text-[#94A3B8]', t('credits.zeroBlocked')));
+  // Subtle honest runtime/consent status note
+  if (capReached) {
+    card.appendChild(el('p', 'relative z-10 text-[11px] text-[#FCD34D]', t('credits.dailyCap', { max: dailyRewardLimit })));
+  } else if (!isNative) {
+    card.appendChild(el('p', 'relative z-10 text-[11px] text-[#94A3B8]', t('credits.webUnavailable')));
+  } else if (!consentOk) {
+    card.appendChild(el('p', 'relative z-10 text-[11px] text-[#FCD34D]', t('credits.consentNeeded')));
+  } else if (!rewardedEnabled) {
+    card.appendChild(el('p', 'relative z-10 text-[11px] text-[#94A3B8]', t('credits.noAdAvailable')));
   }
 
+  // Real backend SSV reward history (never fake entries)
+  const events = options.recentEvents ?? [];
+  const histWrap = el('div', 'relative z-10 pt-3 border-t border-white/[0.08] space-y-2.5');
+  histWrap.appendChild(
+    el('h3', 'text-[11px] font-mono uppercase tracking-[0.16em] text-[#94A3B8]', t('gold.historyTitle')),
+  );
+  if (events.length === 0) {
+    histWrap.appendChild(
+      el('p', 'text-xs text-[#64748B]', t('gold.historyEmpty')),
+    );
+  } else {
+    const list = el('div', 'space-y-1.5 max-h-44 overflow-y-auto pr-1');
+    for (const ev of events.slice(0, 8)) {
+      const badge = statusBadgeForRewardEvent(ev.status);
+      const row = el(
+        'div',
+        'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#06080D]/80 px-3 py-2 text-[11px]',
+      );
+      const l = el('div', 'flex items-center gap-2 min-w-0');
+      l.append(
+        createGoldCoin3D('xs', { spinning: false }),
+        el(
+          'span',
+          'font-mono text-[#E2E8F0] truncate',
+          ev.status === 'CREDITED' ? '+1 GOLD' : '0 GOLD',
+        ),
+        el('span', 'text-[#64748B] truncate', ev.createdAtUtc.slice(0, 16).replace('T', ' ')),
+      );
+      row.append(
+        l,
+        el('span', `px-2 py-0.5 rounded-full border font-mono text-[10px] font-bold ${badge.cls}`, badge.label),
+      );
+      list.appendChild(row);
+    }
+    histWrap.appendChild(list);
+  }
+  card.appendChild(histWrap);
+
   if (isNative && rewardedEnabled && consentOk && !capReached && !adMobService.canShowRewarded()) {
-    void adMobService.preloadRewarded().then((avail) => {
-      if (avail) {
-        watchBtn.disabled = adMobService.isAnalysisActive();
-        feedback.classList.add('hidden');
-      }
-    });
+    void adMobService.preloadRewarded();
   }
 
   return card;

@@ -3,11 +3,13 @@ import QRCode from 'qrcode';
 import {
   AD_FREE_PRICE_USD,
   DAILY_FREE_SIGNAL_ATTEMPTS,
+  EXTRA_CRYPTO_ASSETS,
   MAX_DAILY_AD_REWARDS,
   OFFICIAL_USDT_CONTRACTS,
   USDT_NETWORKS,
   type AccountStatus,
   type AdMobSettingsDto,
+  type ExtraCryptoAsset,
   type PaymentInvoiceDto,
   type UsdtNetwork,
 } from '../../src/saas/types.ts';
@@ -46,6 +48,7 @@ import {
   sanitizeText,
   timingSafeEqualStr,
   validateEmail,
+  validateExtraCryptoAddress,
   validatePasswordStrength,
   validateTxHash,
   validateWalletAddress,
@@ -957,6 +960,31 @@ export function createSaasRouter(): Router {
       { address, enabled, minConfirmations },
       getReqAuth(req)!.user,
     );
+    res.json({ wallet: updated });
+  });
+
+  router.get('/admin/extra-wallets', requireAdmin, (_req: Request, res: Response) => {
+    res.json({ wallets: saasStore.getExtraWallets() });
+  });
+
+  router.put('/admin/extra-wallets/:asset', requireAdmin, (req: Request, res: Response) => {
+    const rawAsset = String(req.params.asset ?? '').toUpperCase();
+    if (!EXTRA_CRYPTO_ASSETS.includes(rawAsset as ExtraCryptoAsset)) {
+      res.status(400).json({ error: 'INVALID_ASSET', message: 'Actif crypto invalide (BTC ou ETH attendu).' });
+      return;
+    }
+    const asset = rawAsset as ExtraCryptoAsset;
+    const body = req.body as Record<string, unknown>;
+    const address = typeof body.address === 'string' ? body.address.trim() : undefined;
+    if (address !== undefined) {
+      const check = validateExtraCryptoAddress(asset, address);
+      if (!check.valid) {
+        res.status(400).json({ error: 'INVALID_ADDRESS', message: check.reason });
+        return;
+      }
+    }
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+    const updated = saasStore.updateExtraWallet(asset, { address, enabled }, getReqAuth(req)!.user);
     res.json({ wallet: updated });
   });
 

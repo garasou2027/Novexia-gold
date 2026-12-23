@@ -32,6 +32,7 @@ import {
   renderSignalGeneratorView,
 } from './signalGenerator.ts';
 import { TradingAssistantWidget } from './tradingAssistantWidget.ts';
+import { MarketsViewController } from './marketsView.ts';
 import {
   applyLiveTickToCandles,
   evaluateWatchLevel,
@@ -63,7 +64,7 @@ import type {
   XauusdAnalysisResult,
 } from '../xauusd/analysisTypes.ts';
 
-type ActiveTab = 'terminal' | 'analysis' | 'history' | 'calendar' | 'backtest' | 'providers' | 'settings' | 'journal';
+type ActiveTab = 'terminal' | 'markets' | 'analysis' | 'history' | 'calendar' | 'backtest' | 'providers' | 'settings' | 'journal';
 type NewsFilter = 'all' | 'high' | 'usd_fed' | 'macro' | 'geopolitics';
 type JournalFilter = 'all' | 'PRICE_FETCH' | 'CANDLE_VALIDATION' | 'SYMBOL_REJECTED' | 'CONNECTION_TEST' | 'PROVIDER_ERROR';
 
@@ -124,6 +125,7 @@ export class NovexiaTerminalApp {
   private sseState: 'connecting' | 'connected' | 'disconnected' = 'connecting';
 
   private chartInstance: TradingViewXauusdChart | null = null;
+  private marketsCtrl: MarketsViewController | null = null;
   private assistantWidget: TradingAssistantWidget | null = null;
   private clockTimer: number | null = null;
   private pollTimer: number | null = null;
@@ -189,6 +191,8 @@ export class NovexiaTerminalApp {
     this.stopStreamFn?.();
     this.eventSource?.close();
     this.chartInstance?.dispose();
+    this.marketsCtrl?.dispose();
+    this.marketsCtrl = null;
     this.assistantWidget?.dispose();
     this.assistantWidget = null;
     adMobService.setAnalysisInProgress(false);
@@ -274,6 +278,7 @@ export class NovexiaTerminalApp {
     nav.setAttribute('aria-label', 'Primary');
     const tabs: Array<{ id: ActiveTab; label: string }> = [
       { id: 'terminal', label: t('term.dashboard') },
+      { id: 'markets', label: 'Marchés' },
       { id: 'analysis', label: t('term.analysis') },
       { id: 'history', label: t('term.history') },
       { id: 'calendar', label: t('term.calendar') },
@@ -839,6 +844,10 @@ export class NovexiaTerminalApp {
   private renderCurrentTab(): void {
     this.chartInstance?.dispose();
     this.chartInstance = null;
+    if (this.activeTab !== 'markets' && this.marketsCtrl) {
+      this.marketsCtrl.dispose();
+      this.marketsCtrl = null;
+    }
     this.ohlcBarEl = null;
     this.livePriceKpiEl = null;
     this.liveTickMetaEl = null;
@@ -846,7 +855,7 @@ export class NovexiaTerminalApp {
 
     this.contentHost.replaceChildren();
 
-    if (this.errorMessage) {
+    if (this.errorMessage && this.activeTab !== 'markets') {
       const errBanner = el(
         'div',
         'mb-4 px-4 py-3 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-sm text-[#FCA5A5] flex items-center justify-between gap-4',
@@ -862,6 +871,13 @@ export class NovexiaTerminalApp {
       case 'terminal':
         this.renderTerminalTab();
         break;
+      case 'markets': {
+        this.marketsCtrl?.dispose();
+        const ctrl = new MarketsViewController();
+        this.marketsCtrl = ctrl;
+        void ctrl.mount(this.contentHost);
+        break;
+      }
       case 'analysis':
         this.contentHost.appendChild(
           renderSignalGeneratorView({

@@ -280,6 +280,22 @@ export interface WalletSettingDto {
   updatedAtUtc: string;
 }
 
+export type ExtraCryptoAsset = 'BTC' | 'ETH';
+
+export const EXTRA_CRYPTO_ASSETS: readonly ExtraCryptoAsset[] = ['BTC', 'ETH'] as const;
+
+export interface ExtraCryptoWalletDto {
+  asset: ExtraCryptoAsset;
+  displayName: string;
+  networkLabel: string;
+  address: string;
+  configured: boolean;
+  enabled: boolean;
+  publicCheckoutAllowed: false;
+  updatedBy: string;
+  updatedAtUtc: string;
+}
+
 export interface PaymentTransactionDto {
   id: string;
   invoiceId: string;

@@ -2,6 +2,7 @@ import type { FeedStatus, Timeframe } from '../xauusd/types.ts';
 import type { AnalysisProgressStep, XauusdAnalysisResult } from '../xauusd/analysisTypes.ts';
 import type { WatchEvaluation } from '../xauusd/liveSync.ts';
 import { el } from './dom.ts';
+import { createTriIndicatorOrb } from './signalOrb.ts';
 
 function fmt(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
@@ -178,7 +179,16 @@ export function renderSignalGeneratorView(options: {
     el('span', 'text-[10px] font-mono text-[#6E788A] mt-0.5', options.timeframe),
   );
   radarWrap.appendChild(core);
-  heroInner.appendChild(radarWrap);
+  const orbStance =
+    verdict === 'BUY' ? 'BULLISH' : verdict === 'SELL' ? 'BEARISH' : 'NEUTRAL';
+  heroInner.appendChild(
+    createTriIndicatorOrb({
+      stance: orbStance,
+      symbol: 'XAUUSD',
+      loading: options.analyzing,
+      existingCore: radarWrap,
+    }),
+  );
 
   // Timeframe selector pill row inside Generator (clearly labeled vs confirmation TF)
   const tfRow = el('div', 'flex flex-wrap items-center justify-center gap-1.5 mb-5');
