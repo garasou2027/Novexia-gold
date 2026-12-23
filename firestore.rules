@@ -81,7 +81,7 @@ service cloud.firestore {
         && data.userEmail == request.auth.token.email
         && data.network in ['TRC20', 'BEP20', 'ERC20']
         && data.walletAddress is string && data.walletAddress.size() >= 10 && data.walletAddress.size() <= 128
-        && data.amountUsdt is number && data.amountUsdt == 9
+        && data.amountUsdt is number && data.amountUsdt == 15
         && data.txId is string && data.txId.size() >= 64 && data.txId.size() <= 66
         && data.txId.matches('^(0x)?[a-fA-F0-9]{64}$')
         && data.status == 'PENDING_VALIDATION'
@@ -131,7 +131,7 @@ service cloud.firestore {
     }
 
     // Manual payment proof requests:
-    // - Client may ONLY create a PENDING_VALIDATION proof for themselves (amount fixed to 9, verified email, server timestamp).
+    // - Client may ONLY create a PENDING_VALIDATION proof for themselves (amount fixed to 15 USDT one-time AD-FREE, verified email, server timestamp).
     // - Client can ONLY read their own requests.
     // - Admin can read all requests.
     // - Updates/approvals/rejections/deletes are strictly FORBIDDEN from client SDKs (Cloud Functions / server only).
@@ -178,6 +178,29 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(notificationId) && isOwner(existing().userId)
         && isValidNotificationReadUpdate(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+    }
+
+    // Google AdMob settings (native Android APK only): authenticated read on global config; writes strictly server/admin only
+    match /admob_settings/{configId} {
+      allow get: if isSignedIn() && configId == 'global';
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Signal generation credits earned via official AdMob SSV:
+    // Owner or admin may read; ALL client writes strictly forbidden (Cloud Functions / server only).
+    match /signal_credits/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Verified AdMob SSV reward events (immutable ledger keyed by unique transaction_id):
+    // Owner reads own events, admin reads all; ALL client writes strictly forbidden.
+    match /ad_reward_events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
     }
 
     // Health-check doc path (read-only ping)

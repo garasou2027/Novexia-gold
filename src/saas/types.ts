@@ -4,10 +4,13 @@ export type AccountStatus = 'ACTIVE' | 'SUSPENDED';
 export type SubscriptionStatus =
   | 'FREE'
   | 'PENDING_PAYMENT'
-  | 'ACTIVE'
-  | 'EXPIRED'
+  | 'AD_FREE'
+  | 'ACTIVE' // Legacy migrated read-only status (never auto-converted to AD_FREE)
+  | 'EXPIRED' // Legacy migrated read-only status
   | 'SUSPENDED'
   | 'PAYMENT_REVIEW';
+
+export type EntitlementType = 'free' | 'lifetime' | 'legacy_subscription';
 
 export type UsdtNetwork = 'TRC20' | 'BEP20' | 'ERC20';
 
@@ -26,9 +29,12 @@ export type TxVerificationStatus =
   | 'REJECTED'
   | 'PENDING_VERIFICATION';
 
-export const SUBSCRIPTION_PRICE_USD = 9;
-export const SUBSCRIPTION_DURATION_DAYS = 30;
+export const AD_FREE_PRICE_USD = 15;
+export const SUBSCRIPTION_PRICE_USD = AD_FREE_PRICE_USD; // Alias kept for compatibility with existing modules
+export const SUBSCRIPTION_DURATION_DAYS = 30; // Legacy only (never applied to AD_FREE lifetime)
 export const SUBSCRIPTION_DURATION_MS = SUBSCRIPTION_DURATION_DAYS * 24 * 60 * 60 * 1000;
+export const DAILY_FREE_SIGNAL_ATTEMPTS = 1;
+export const MAX_DAILY_AD_REWARDS = 10;
 export const INVOICE_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const RESET_TOKEN_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -98,8 +104,20 @@ export interface SubscriptionDto {
   id: string;
   userId: string;
   status: SubscriptionStatus;
+  entitlementType: EntitlementType;
   planName: string;
   priceUsd: number;
+  adsEnabled: boolean;
+  isAdFreeLifetime: boolean;
+  purchasedAtMs: number | null;
+  purchasedAtUtc: string | null;
+  paymentId: string | null;
+  network: UsdtNetwork | null;
+  txId: string | null;
+  amountPaidUsdt: number | null;
+  // Legacy subscription fields (kept read-only for migration history — never auto-converted)
+  legacyStatus?: string | null;
+  legacyExpiresAtUtc?: string | null;
   startAtMs: number | null;
   startAtUtc: string | null;
   expiresAtMs: number | null;
@@ -120,6 +138,7 @@ export interface NotificationDto {
     | 'PAYMENT_REJECTED'
     | 'PAYMENT_RECEIVED'
     | 'PAYMENT_CONFIRMED'
+    | 'AD_FREE_ACTIVATED'
     | 'SUBSCRIPTION_ACTIVATED'
     | 'SUBSCRIPTION_EXPIRING'
     | 'SUBSCRIPTION_EXPIRED'
@@ -154,6 +173,7 @@ export interface ManualPaymentRequestDto {
   reviewNote: string;
   reviewedBy: string | null;
   reviewedAtUtc: string | null;
+  entitlementType?: EntitlementType;
   subscriptionStartAtUtc: string | null;
   subscriptionExpiresAtUtc: string | null;
   createdAtMs: number;
@@ -288,5 +308,108 @@ export interface PublicAppDistributionDto {
   apkChangelog: string;
   apkSha256: string;
   apkStatusMessage: string;
+}
+
+// ── Google AdMob Monetization (Native Android APK only — never fakes web ads) ──
+
+export type AdMobMode = 'test' | 'production';
+export type AdConsentChoice = 'UNKNOWN' | 'GRANTED' | 'DECLINED';
+
+/**
+ * Official Google AdMob Android sample/test identifiers from:
+ * https://developers.google.com/admob/android/test-ads
+ * Used ONLY in 'test' mode during development to avoid invalid traffic flags.
+ * Never invent publisher IDs for production.
+ */
+export const GOOGLE_ADMOB_TEST_IDS = {
+  androidAppId: 'ca-app-pub-3940256099942544~3347511713',
+  bannerUnitId: 'ca-app-pub-3940256099942544/9214589741',
+  interstitialUnitId: 'ca-app-pub-3940256099942544/1033173712',
+  rewardedUnitId: 'ca-app-pub-3940256099942544/5224354917',
+} as const;
+
+export interface AdMobSettingsDto {
+  enabled: boolean;
+  mode: AdMobMode;
+  hideForPremium: boolean;
+  bannerEnabled: boolean;
+  interstitialEnabled: boolean;
+  rewardedEnabled: boolean;
+  requireConsent: boolean;
+  androidAppId: string;
+  bannerUnitId: string;
+  interstitialUnitId: string;
+  rewardedUnitId: string;
+  interstitialCooldownSec: number;
+  minNavTransitionsBeforeInterstitial: number;
+  maxInterstitialsPerSession: number;
+  updatedBy: string;
+  updatedAtUtc: string;
+}
+
+export interface PublicAdMobConfigDto {
+  enabled: boolean;
+  mode: AdMobMode;
+  hideForPremium: boolean;
+  bannerEnabled: boolean;
+  interstitialEnabled: boolean;
+  rewardedEnabled: boolean;
+  requireConsent: boolean;
+  androidAppId: string;
+  bannerUnitId: string;
+  interstitialUnitId: string;
+  rewardedUnitId: string;
+  interstitialCooldownSec: number;
+  minNavTransitionsBeforeInterstitial: number;
+  maxInterstitialsPerSession: number;
+  configured: boolean;
+  usingTestIds: boolean;
+  webSupported: false;
+}
+
+// ── Rewarded Ad Signal Credits (Official AdMob SSV only — never client-minted) ──
+
+export interface SignalCreditsDto {
+  userId: string;
+  available: number;
+  adsWatched: number;
+  earned: number;
+  used: number;
+  dailyDateUtc: string;
+  dailyFreeLimit: number;
+  dailyFreeUsed: number;
+  dailyFreeAvailable: number;
+  dailyRewardsEarned: number;
+  dailyRewardsLimit: number;
+  totalAvailableToday: number;
+  isAdFreeLifetime: boolean;
+  adsEnabled: boolean;
+  isUnlimited: boolean;
+  updatedAtUtc: string;
+}
+
+export type AdRewardEventStatus = 'CREDITED' | 'DUPLICATE' | 'REJECTED' | 'REJECTED_CAP';
+
+export interface AdRewardEventDto {
+  id: string; // Official AdMob transaction_id (unique, idempotent)
+  userId: string;
+  adUnitId: string;
+  network: string;
+  source: 'ADMOB_SSV';
+  status: AdRewardEventStatus;
+  rewardAmount: number;
+  rewardItem: string;
+  createdAtUtc: string;
+}
+
+export interface SignalCreditConsumeResult {
+  allowed: boolean;
+  consumed: boolean;
+  source?: 'DAILY_FREE' | 'REWARDED_CREDIT' | 'ADMIN';
+  isUnlimited: boolean;
+  remaining: number | null;
+  dailyFreeAvailable: number;
+  reservationId: string | null;
+  reason?: 'NO_CREDITS' | 'GENERATION_IN_PROGRESS' | 'AUTH_REQUIRED';
 }
 

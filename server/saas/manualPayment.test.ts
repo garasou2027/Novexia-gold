@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { SaasStore } from './store.ts';
-import { SUBSCRIPTION_DURATION_MS } from '../../src/saas/types.ts';
+import { AD_FREE_PRICE_USD } from '../../src/saas/types.ts';
 
 const VALID_TRC20_ADDR = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf';
 const VALID_TRC20_TX_1 = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -51,13 +51,14 @@ describe('Manual payment proof system & notifications', () => {
     assert.ok('request' in res);
     assert.equal(res.request.status, 'PENDING_VALIDATION');
     assert.equal(res.request.txId, VALID_TRC20_TX_1);
-    assert.equal(res.request.amountUsdt, 9);
+    assert.equal(res.request.amountUsdt, AD_FREE_PRICE_USD);
     assert.ok(res.request.explorerTxUrl.includes(VALID_TRC20_TX_1));
     assert.equal(res.request.chainVerified, false);
 
     // Must NEVER auto-activate on TXID submission!
-    assert.equal(store.hasActivePremium(client.id, t0), false);
-    assert.equal(res.subscription.isPremiumActive, false);
+    assert.equal(store.hasAdFreeLifetime(client.id), false);
+    assert.equal(res.subscription.isAdFreeLifetime, false);
+    assert.equal(res.subscription.adsEnabled, true);
     assert.equal(res.subscription.status, 'PENDING_PAYMENT');
 
     // Pending count & admin stats updated
@@ -92,15 +93,15 @@ describe('Manual payment proof system & notifications', () => {
 
     const checked = store.recordManualRequestChainCheck(created.request.id, {
       status: 'CONFIRMED',
-      summary: '9.00 USDT confirmé sur TRON',
+      summary: '15.00 USDT confirmé sur TRON',
       confirmations: 25,
-      amountUsdt: 9,
+      amountUsdt: 15,
     });
     assert.ok(checked);
     assert.equal(checked.chainVerified, true);
     assert.equal(checked.chainConfirmations, 25);
     assert.equal(checked.status, 'PENDING_VALIDATION');
-    assert.equal(store.hasActivePremium(client.id), false);
+    assert.equal(store.hasAdFreeLifetime(client.id), false);
   });
 
   it('rejects only with an explanation, never activates, and notifies client', () => {
@@ -140,7 +141,7 @@ describe('Manual payment proof system & notifications', () => {
     assert.ok(audits.some((a) => a.action === 'MANUAL_PAYMENT_REJECTED' && a.targetId === created.request.id));
   });
 
-  it('approves payment, activates 30 days, blocks double-spend, and emits expiry notification', () => {
+  it('approves payment, activates lifetime AD_FREE (no expiry), blocks double-spend, and persists forever', () => {
     const { store, admin, client } = makeStoreWithAdminAndClient();
     store.updateWallet('TRC20', { address: VALID_TRC20_ADDR, enabled: true }, admin);
     const t0 = Date.UTC(2026, 5, 1, 10, 0, 0);
@@ -155,16 +156,19 @@ describe('Manual payment proof system & notifications', () => {
     const approved = store.adminReviewManualRequest(admin, created.request.id, 'APPROVE', 'Vérifié sur TronScan', t0);
     assert.ok('request' in approved);
     assert.equal(approved.request.status, 'APPROVED');
-    assert.equal(approved.subscription.isPremiumActive, true);
-    assert.equal(approved.subscription.startAtMs, t0);
-    assert.equal(approved.subscription.expiresAtMs, t0 + SUBSCRIPTION_DURATION_MS);
+    assert.equal(approved.subscription.status, 'AD_FREE');
+    assert.equal(approved.subscription.isAdFreeLifetime, true);
+    assert.equal(approved.subscription.entitlementType, 'lifetime');
+    assert.equal(approved.subscription.adsEnabled, false);
+    assert.equal(approved.subscription.expiresAtMs, null);
+    assert.equal(approved.subscription.expiresAtUtc, null);
+    assert.equal(approved.request.subscriptionExpiresAtUtc, null);
     assert.ok(approved.request.subscriptionStartAtUtc);
-    assert.ok(approved.request.subscriptionExpiresAtUtc);
-    assert.equal(store.hasActivePremium(client.id, t0), true);
+    assert.equal(store.hasAdFreeLifetime(client.id), true);
 
     const clientNotifs = store.listNotifications(client.id);
     assert.ok(clientNotifs.some((n) => n.kind === 'PAYMENT_APPROVED'));
-    assert.ok(clientNotifs.some((n) => n.kind === 'SUBSCRIPTION_ACTIVATED'));
+    assert.ok(clientNotifs.some((n) => n.kind === 'AD_FREE_ACTIVATED'));
     assert.ok(store.adminListAuditLogs().some((a) => a.action === 'MANUAL_PAYMENT_APPROVED'));
 
     // Re-approving same request rejected
@@ -180,11 +184,13 @@ describe('Manual payment proof system & notifications', () => {
     });
     assert.deepEqual(reuse, { error: 'TX_ALREADY_USED' });
 
-    // After 30 days + 1s, subscription expires and emits SUBSCRIPTION_EXPIRED notification
-    const afterExpiry = store.getSubscription(client.id, t0 + SUBSCRIPTION_DURATION_MS + 1000);
-    assert.equal(afterExpiry.status, 'EXPIRED');
-    assert.equal(afterExpiry.isPremiumActive, false);
-    assert.ok(store.listNotifications(client.id).some((n) => n.kind === 'SUBSCRIPTION_EXPIRED'));
+    // Even +10 years later, lifetime AD_FREE NEVER expires!
+    const tenYearsLater = t0 + 10 * 365 * 24 * 60 * 60 * 1000;
+    const stillActive = store.getSubscription(client.id, tenYearsLater);
+    assert.equal(stillActive.status, 'AD_FREE');
+    assert.equal(stillActive.isAdFreeLifetime, true);
+    assert.equal(stillActive.adsEnabled, false);
+    assert.equal(stillActive.expiresAtMs, null);
   });
 
   it('isolates manual payment requests between clients', () => {

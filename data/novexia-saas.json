@@ -131,5 +131,23 @@
     "updatedBy": "owner-request",
     "updatedAtUtc": "2026-12-22T01:53:02.190Z"
   },
+  "adMobSettings": {
+    "enabled": false,
+    "mode": "test",
+    "hideForPremium": true,
+    "bannerEnabled": true,
+    "interstitialEnabled": true,
+    "rewardedEnabled": false,
+    "requireConsent": true,
+    "androidAppId": "",
+    "bannerUnitId": "",
+    "interstitialUnitId": "",
+    "rewardedUnitId": "",
+    "interstitialCooldownSec": 180,
+    "minNavTransitionsBeforeInterstitial": 3,
+    "maxInterstitialsPerSession": 4,
+    "updatedBy": "system",
+    "updatedAtUtc": "22/12/2026 23:40:11 UTC"
+  },
   "manualPaymentRequests": []
 }

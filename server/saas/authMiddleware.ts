@@ -110,19 +110,45 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 export function requireActivePremium(req: Request, res: Response, next: NextFunction): void {
   requireAuth(req, res, () => {
     const ctx = getReqAuth(req)!;
-    if (ctx.user.role === 'ADMIN' || ctx.subscription.isPremiumActive) {
+    if (ctx.user.role === 'ADMIN' || ctx.subscription.isAdFreeLifetime) {
       next();
       return;
     }
     res.status(402).json({
-      error: 'SUBSCRIPTION_REQUIRED',
+      error: 'AD_FREE_REQUIRED',
       subscriptionStatus: ctx.subscription.status,
-      expiresAtUtc: ctx.subscription.expiresAtUtc,
-      message:
-        ctx.subscription.status === 'EXPIRED'
-          ? 'Votre abonnement Premium a expiré. Renouvelez (9 USD / 30 jours en USDT) pour réactiver les analyses et signaux.'
-          : 'Un abonnement Premium actif (9 USD / 30 jours) est requis pour accéder à cette fonctionnalité.',
+      message: 'Cette action nécessite NOVEXIA AD-FREE (15 USD — paiement unique à vie).',
     });
+  });
+}
+
+export function requirePremiumOrSignalCredit(req: Request, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    const ctx = getReqAuth(req)!;
+    if (ctx.user.role === 'ADMIN') {
+      next();
+      return;
+    }
+    if (saasStore.isSignalGenerationInFlight(ctx.user.id)) {
+      res.status(409).json({
+        error: 'GENERATION_IN_PROGRESS',
+        message: 'Une génération de signal est déjà en cours pour votre compte.',
+      });
+      return;
+    }
+    const credits = saasStore.getSignalCredits(ctx.user.id);
+    if (credits.dailyFreeAvailable <= 0 && credits.available <= 0) {
+      res.status(402).json({
+        error: 'NO_SIGNAL_CREDITS',
+        subscriptionStatus: ctx.subscription.status,
+        credits,
+        message: ctx.subscription.isAdFreeLifetime
+          ? 'Votre tentative quotidienne gratuite a déjà été utilisée aujourd’hui. Revenez demain (00:00 UTC). L’accès AD-FREE supprime définitivement les publicités mais ne donne pas de signaux illimités.'
+          : 'Votre tentative quotidienne gratuite a déjà été utilisée. Regardez une publicité récompensée (APK Android, max 10/jour) pour obtenir +1 tentative ou revenez demain (00:00 UTC).',
+      });
+      return;
+    }
+    next();
   });
 }
 

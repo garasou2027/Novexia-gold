@@ -21,7 +21,7 @@ import {
   type XauusdQuote,
 } from '../../src/xauusd/types.ts';
 import { formatDualTimestamp, isValidTimeframe } from '../../src/xauusd/timeframes.ts';
-import { getReqAuth, requireActivePremium, requireAdmin } from '../saas/authMiddleware.ts';
+import { getReqAuth, requireAdmin, requireAuth, requirePremiumOrSignalCredit } from '../saas/authMiddleware.ts';
 import { saasStore } from '../saas/store.ts';
 
 interface RateBucket {
@@ -159,8 +159,96 @@ export function createXauusdRouter(): {
     res.json(payload);
   });
 
-  // Strict server-side Premium gate: all routes below require an active 9 USD / 30d subscription (or ADMIN role)
-  router.use(requireActivePremium);
+  // Signal generation SSE stream:
+  // - ADMIN: unlimited, 0 credits consumed.
+  // - FREE & AD_FREE: consumes 1 daily free attempt first; FREE may also consume SSV-verified rewarded credits (max 10/day).
+  // Does NOT alter any XAUUSD analysis algorithm.
+  router.get('/analyze-stream', requirePremiumOrSignalCredit, async (req: Request, res: Response) => {
+    if (!enforceXauusdParam(req, res)) return;
+    const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
+    if (!isValidTimeframe(tfRaw)) {
+      res.status(400).json({ error: `Invalid timeframe "${tfRaw}". Allowed values: ${TIMEFRAMES.join(', ')}.` });
+      return;
+    }
+
+    const authCtx = getReqAuth(req)!;
+    const reservation = saasStore.reserveSignalCreditForGeneration(authCtx.user.id);
+    if (!reservation.allowed) {
+      if (reservation.reason === 'GENERATION_IN_PROGRESS') {
+        res.status(409).json({
+          error: 'GENERATION_IN_PROGRESS',
+          message: 'Une génération de signal est déjà en cours pour votre compte.',
+        });
+        return;
+      }
+      res.status(402).json({
+        error: 'NO_SIGNAL_CREDITS',
+        remaining: reservation.remaining ?? 0,
+        message: 'Solde de tentatives épuisé.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    const parseOptNum = (raw: unknown, min: number, max: number): number | undefined => {
+      if (raw === undefined) return undefined;
+      const n = Number.parseFloat(String(raw));
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : undefined;
+    };
+
+    const includeAi = req.query.includeAi === '1' || req.query.includeAi === 'true';
+    const minConfluenceForSignal = parseOptNum(req.query.minConfluence, 30, 95);
+    const minRiskReward = parseOptNum(req.query.minRiskReward, 1.0, 5.0);
+    const blockOnHighImpactNewsMinutes = parseOptNum(req.query.newsBlackoutMin, 0, 120);
+
+    try {
+      const result = await runFullXauusdAnalysis({
+        registry,
+        newsService,
+        timeframe: tfRaw,
+        includeAi,
+        config: {
+          ...(minConfluenceForSignal !== undefined ? { minConfluenceForSignal } : {}),
+          ...(minRiskReward !== undefined ? { minRiskReward } : {}),
+          ...(blockOnHighImpactNewsMinutes !== undefined ? { blockOnHighImpactNewsMinutes } : {}),
+        },
+        onProgress: (step) => sendEvent('step', step),
+      });
+      saasStore.saveSignalSnapshot(authCtx.user.id, {
+        snapshotId: result.snapshotId,
+        symbol: 'XAUUSD',
+        timeframe: result.timeframe,
+        direction: result.direction,
+        entryPrice: result.entry_price,
+        stopLoss: result.stop_loss,
+        tp1: result.take_profit_1,
+        tp2: result.take_profit_2,
+        tp3: result.take_profit_3,
+        riskReward: result.risk_reward,
+        confluenceScore: result.confluence_score.total,
+        generatedAtUtc: result.timestampUtc,
+      });
+      sendEvent('result', result);
+    } catch (err) {
+      sendEvent('error', { message: err instanceof Error ? err.message : 'Analysis pipeline error.' });
+    } finally {
+      saasStore.releaseSignalGenerationLock(authCtx.user.id, reservation.reservationId, false);
+      res.end();
+    }
+  });
+
+  // Freemium model: all authenticated FREE, AD_FREE, and ADMIN users may access dashboard market data & read tools
+  router.use(requireAuth);
 
   // GET /api/xauusd/price
   router.get('/price', async (req: Request, res: Response) => {
@@ -371,73 +459,7 @@ export function createXauusdRouter(): {
     );
   });
 
-  // GET /api/xauusd/analyze-stream — real 10-step SSE progress stream
-  router.get('/analyze-stream', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
-    const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
-    if (!isValidTimeframe(tfRaw)) {
-      res.status(400).json({ error: `Invalid timeframe "${tfRaw}". Allowed values: ${TIMEFRAMES.join(', ')}.` });
-      return;
-    }
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    const sendEvent = (event: string, data: unknown) => {
-      if (!res.writableEnded) {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      }
-    };
-
-    const parseOptNum = (raw: unknown, min: number, max: number): number | undefined => {
-      if (raw === undefined) return undefined;
-      const n = Number.parseFloat(String(raw));
-      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : undefined;
-    };
-
-    const includeAi = req.query.includeAi === '1' || req.query.includeAi === 'true';
-    const minConfluenceForSignal = parseOptNum(req.query.minConfluence, 30, 95);
-    const minRiskReward = parseOptNum(req.query.minRiskReward, 1.0, 5.0);
-    const blockOnHighImpactNewsMinutes = parseOptNum(req.query.newsBlackoutMin, 0, 120);
-
-    try {
-      const result = await runFullXauusdAnalysis({
-        registry,
-        newsService,
-        timeframe: tfRaw,
-        includeAi,
-        config: {
-          ...(minConfluenceForSignal !== undefined ? { minConfluenceForSignal } : {}),
-          ...(minRiskReward !== undefined ? { minRiskReward } : {}),
-          ...(blockOnHighImpactNewsMinutes !== undefined ? { blockOnHighImpactNewsMinutes } : {}),
-        },
-        onProgress: (step) => sendEvent('step', step),
-      });
-      const authCtx = getReqAuth(req);
-      if (authCtx) {
-        saasStore.saveSignalSnapshot(authCtx.user.id, {
-          snapshotId: result.snapshotId,
-          symbol: 'XAUUSD',
-          timeframe: result.timeframe,
-          direction: result.direction,
-          entryPrice: result.entry_price,
-          stopLoss: result.stop_loss,
-          tp1: result.take_profit_1,
-          tp2: result.take_profit_2,
-          tp3: result.take_profit_3,
-          riskReward: result.risk_reward,
-          confluenceScore: result.confluence_score.total,
-          generatedAtUtc: result.timestampUtc,
-        });
-      }
-      sendEvent('result', result);
-    } catch (err) {
-      sendEvent('error', { message: err instanceof Error ? err.message : 'Analysis pipeline error.' });
-    } finally {
-      res.end();
-    }
-  });
+  // (/analyze-stream is mounted above requireActivePremium with requirePremiumOrSignalCredit)
 
   // GET /api/xauusd/signals-history — immutable analyses + separate tracking statuses & observed stats
   router.get('/signals-history', (req: Request, res: Response) => {

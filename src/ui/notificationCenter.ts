@@ -20,6 +20,11 @@ function notifStyle(kind: NotificationDto['kind']): { badge: string; cls: string
         badge: t('notif.badgeRejected'),
         cls: 'border-[#EF4444]/45 bg-[#EF4444]/12 text-[#FCA5A5]',
       };
+    case 'AD_FREE_ACTIVATED':
+      return {
+        badge: t('notif.badgeAdFree'),
+        cls: 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]',
+      };
     case 'SUBSCRIPTION_ACTIVATED':
       return {
         badge: t('notif.badgeActivated'),

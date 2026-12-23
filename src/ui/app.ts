@@ -15,6 +15,7 @@ import {
   xauusdApi,
   type ConnectionTestResult,
 } from '../services/xauusdApi.ts';
+import { adMobService } from '../services/adMobService.ts';
 import {
   TradingViewXauusdChart,
 } from './tradingViewChart.ts';
@@ -159,6 +160,7 @@ export class NovexiaTerminalApp {
     this.stopStreamFn?.();
     this.eventSource?.close();
     this.chartInstance?.dispose();
+    adMobService.setAnalysisInProgress(false);
   }
 
   private pushNotification(kind: NotificationItem['kind'], title: string, message: string): void {
@@ -338,7 +340,24 @@ export class NovexiaTerminalApp {
 
     this.contentHost = el('main', 'flex-1 px-4 md:px-6 py-4 max-w-[1600px] w-full mx-auto');
 
-    wrapper.append(header, mobileNav, toolbar, this.contentHost);
+    // Dedicated native Android AdMob bottom container (strictly hidden & empty on web — zero fake ads)
+    const adMobSlot = el('div', 'hidden w-full max-w-[1600px] mx-auto px-4 pb-3 flex justify-center');
+    adMobSlot.setAttribute('data-admob-banner-slot', '1');
+    if (adMobService.canShowRewarded()) {
+      const rewardBtn = el(
+        'button',
+        'px-3 py-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-[11px] font-semibold cursor-pointer',
+        t('admob.rewardedCta'),
+      );
+      rewardBtn.type = 'button';
+      rewardBtn.addEventListener('click', () => {
+        void adMobService.showOptionalRewarded();
+      });
+      adMobSlot.appendChild(rewardBtn);
+      adMobSlot.classList.remove('hidden');
+    }
+
+    wrapper.append(header, mobileNav, toolbar, this.contentHost, adMobSlot);
     this.root.appendChild(wrapper);
     this.syncNavStyles();
   }
@@ -682,8 +701,10 @@ export class NovexiaTerminalApp {
   }
 
   private startDeepAnalysisStream(): void {
+    if (this.analyzingStream) return;
     this.stopStreamFn?.();
     this.analyzingStream = true;
+    adMobService.setAnalysisInProgress(true);
     this.analysisSteps = FIFTEEN_ANALYSIS_STEPS.map((s, idx) => ({
       ...s,
       status: idx === 0 ? 'running' : 'pending',
@@ -707,6 +728,7 @@ export class NovexiaTerminalApp {
         },
         onResult: (result) => {
           this.analyzingStream = false;
+          adMobService.setAnalysisInProgress(false);
           this.analysisData = result;
           this.watchEval =
             result.direction === 'NO TRADE' && result.wait_plan
@@ -736,6 +758,7 @@ export class NovexiaTerminalApp {
         },
         onError: (msg) => {
           this.analyzingStream = false;
+          adMobService.setAnalysisInProgress(false);
           this.errorMessage = msg;
           this.pushNotification('DATA_ISSUE', 'Erreur du pipeline d’analyse', msg);
           if (this.activeTab === 'analysis') this.renderCurrentTab();

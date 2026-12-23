@@ -541,7 +541,7 @@ export function renderLandingPage(options: {
   aiSec.appendChild(aiBox);
   root.appendChild(aiSec);
 
-  // ── Pricing Section ($9 USD / Month) ───────────────────────────────
+  // ── Pricing Section (NOVEXIA AD-FREE · 15 USD One-Time Lifetime) ──
   const pricing = el('section', 'px-4 sm:px-8 py-16 max-w-4xl w-full mx-auto border-t border-white/[0.06]');
   pricing.id = 'pricing';
   const priceCard = el(
@@ -554,7 +554,7 @@ export function renderLandingPage(options: {
   );
   const priceLine = el('div', 'flex items-baseline justify-center gap-2 mt-5 mb-2');
   priceLine.append(
-    el('span', 'font-[Manrope] text-5xl sm:text-6xl font-extrabold text-white tabular-nums', '$9'),
+    el('span', 'font-[Manrope] text-5xl sm:text-6xl font-extrabold text-white tabular-nums', '15'),
     el('span', 'text-base font-medium text-[#F0D98A]', t('price.unit')),
   );
   priceCard.appendChild(priceLine);
@@ -584,7 +584,7 @@ export function renderLandingPage(options: {
       el(
         'span',
         `px-3 py-1 rounded-full text-xs font-mono border ${n.enabled ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-white/[0.12] bg-white/[0.04] text-[#CBD5E1]'}`,
-        `USDT ${n.network}${n.enabled ? ' ●' : ''}`,
+        `15 USDT ${n.network}${n.enabled ? ' ●' : ''}`,
       ),
     );
   }
@@ -598,6 +598,7 @@ export function renderLandingPage(options: {
   subNow.type = 'button';
   subNow.addEventListener('click', options.onSubscribe);
   priceCard.appendChild(subNow);
+  priceCard.appendChild(el('p', 'text-[11px] text-[#64748B] mt-4', t('adfree.note')));
   pricing.appendChild(priceCard);
   root.appendChild(pricing);
 

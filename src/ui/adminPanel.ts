@@ -1,20 +1,23 @@
 import { el } from './dom.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
-import type {
-  AdminAuditLogDto,
-  AppDistributionSettingsDto,
-  AuthSessionPayload,
-  ManualPaymentRequestDto,
-  PaymentInvoiceDto,
-  PaymentTransactionDto,
-  PublicUserDto,
-  SubscriptionDto,
-  UsdtNetwork,
-  WalletSettingDto,
+import {
+  GOOGLE_ADMOB_TEST_IDS,
+  type AdminAuditLogDto,
+  type AdMobMode,
+  type AdMobSettingsDto,
+  type AppDistributionSettingsDto,
+  type AuthSessionPayload,
+  type ManualPaymentRequestDto,
+  type PaymentInvoiceDto,
+  type PaymentTransactionDto,
+  type PublicUserDto,
+  type SubscriptionDto,
+  type UsdtNetwork,
+  type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'app' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'app' | 'admob' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -96,6 +99,7 @@ export class AdminPanelController {
   private onPendingCountChanged: ((count: number) => void) | null = null;
   private wallets: WalletSettingDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
+  private adMobSettings: AdMobSettingsDto | null = null;
   private logs: AdminAuditLogDto[] = [];
   private message: { kind: 'ok' | 'err'; text: string } | null = null;
   private host: HTMLElement | null = null;
@@ -118,13 +122,14 @@ export class AdminPanelController {
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, payRes, mprRes, walRes, appRes, logRes] = await Promise.all([
+      const [stats, usersRes, payRes, mprRes, walRes, appRes, adMobRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
         saasApi.getAdminPayments(),
         saasApi.getAdminManualRequests(),
         saasApi.getAdminWallets(),
         saasApi.getAdminAppSettings(),
+        saasApi.getAdminAdMobSettings(),
         saasApi.getAdminAuditLogs(),
       ]);
       this.stats = stats;
@@ -135,6 +140,7 @@ export class AdminPanelController {
       this.onPendingCountChanged?.(this.pendingManualCount);
       this.wallets = walRes.wallets;
       this.appSettings = appRes.settings;
+      this.adMobSettings = adMobRes.settings;
       this.logs = logRes.logs;
     } catch (err) {
       this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Accès administrateur refusé.' };
@@ -236,6 +242,7 @@ export class AdminPanelController {
       { id: 'payments', label: t('adm.tabPayments'), badge: this.pendingManualCount },
       { id: 'wallets', label: t('adm.tabWallets') },
       { id: 'app', label: t('adm.tabApp') },
+      { id: 'admob', label: t('adm.tabAdMob') },
       { id: 'audit', label: t('adm.tabAudit') },
     ];
     for (const t of tabs) {
@@ -266,7 +273,7 @@ export class AdminPanelController {
     wrap.appendChild(nav);
 
     if (this.subTab === 'stats' && this.stats) {
-      const kGrid = el('div', 'grid grid-cols-2 lg:grid-cols-3 gap-4');
+      const kGrid = el('div', 'grid grid-cols-2 lg:grid-cols-4 gap-4');
       const kpi = (lbl: string, val: string, cls = 'text-white') => {
         const c = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-4');
         c.append(
@@ -277,12 +284,19 @@ export class AdminPanelController {
       };
       kGrid.append(
         kpi('Total clients', String(this.stats.totalClients)),
-        kpi('Clients Premium actifs', String(this.stats.activePremium), 'text-[#6EE7B7]'),
-        kpi('Abonnements expirés', String(this.stats.expiredSubscriptions), 'text-[#FCA5A5]'),
-        kpi('Paiements en attente', String(this.stats.pendingPayments), 'text-[#FCD34D]'),
-        kpi('Paiements confirmés', String(this.stats.confirmedPayments), 'text-[#6EE7B7]'),
-        kpi('Revenus confirmés', `${this.stats.totalRevenueUsdt.toFixed(2)} USDT`, 'text-[#F0D98A]'),
+        kpi('Clients FREE', String(this.stats.freeClients), 'text-[#CBD5E1]'),
+        kpi('AD-FREE à vie', String(this.stats.adFreeClients), 'text-[#6EE7B7]'),
+        kpi('Demandes de paiement', String(this.stats.totalPaymentRequests)),
+        kpi('En attente', String(this.stats.pendingPayments), 'text-[#FCD34D]'),
+        kpi('Paiements validés', String(this.stats.approvedPayments), 'text-[#6EE7B7]'),
+        kpi('Paiements refusés', String(this.stats.rejectedPayments), 'text-[#FCA5A5]'),
+        kpi('Revenus totaux AD-FREE', `${this.stats.totalAdFreeRevenueUsdt.toFixed(2)} USDT`, 'text-[#F0D98A]'),
       );
+      if (this.stats.legacyActiveSubscriptions > 0) {
+        kGrid.append(
+          kpi('Anciens abonnements actifs (migration)', String(this.stats.legacyActiveSubscriptions), 'text-[#7DD3FC]'),
+        );
+      }
       wrap.appendChild(kGrid);
 
       const revCard = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5');
@@ -323,14 +337,33 @@ export class AdminPanelController {
       for (const entry of this.users) {
         const u = entry.user;
         const s = entry.subscription;
+        const isAdFree = Boolean(s.isAdFreeLifetime);
+        const isLegacyActive = s.legacyStatus === 'ACTIVE' && !isAdFree;
         const card = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-4 space-y-3');
         const top = el('div', 'flex flex-wrap items-center justify-between gap-2');
         const left = el('div', 'text-xs');
         left.append(
           el('div', 'font-bold text-white', `${u.fullName} (${u.email}) — ${u.role}`),
-          el('div', 'font-mono text-[#94A3B8] mt-0.5', `Compte: ${u.accountStatus} · Abonnement: ${s.status} · Expire: ${s.expiresAtUtc ?? '—'}`),
+          el(
+            'div',
+            'font-mono text-[#94A3B8] mt-0.5',
+            `Compte: ${u.accountStatus} · Statut: ${isAdFree ? 'AD-FREE À VIE' : isLegacyActive ? 'FREE (ancien ACTIVE — à vérifier)' : 'FREE'}${s.purchasedAtUtc ? ` · Acheté: ${s.purchasedAtUtc}` : ''}`,
+          ),
         );
-        top.appendChild(left);
+        top.append(
+          left,
+          el(
+            'span',
+            `px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+              isAdFree
+                ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]'
+                : isLegacyActive
+                  ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#7DD3FC]'
+                  : 'border-white/[0.14] bg-white/[0.04] text-[#CBD5E1]'
+            }`,
+            isAdFree ? 'AD-FREE À VIE' : isLegacyActive ? 'LEGACY ACTIVE' : 'FREE',
+          ),
+        );
         card.appendChild(top);
 
         const actions = el('div', 'flex flex-wrap items-center gap-2 text-[11px]');
@@ -345,47 +378,35 @@ export class AdminPanelController {
           return b;
         };
 
-        const daysInput = document.createElement('input');
-        daysInput.type = 'number';
-        daysInput.min = '1';
-        daysInput.max = '365';
-        daysInput.value = '30';
-        daysInput.className = 'w-16 px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
-
-        const expInput = document.createElement('input');
-        expInput.type = 'date';
-        expInput.className = 'px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
-
         const noteInput = document.createElement('input');
         noteInput.type = 'text';
         noteInput.placeholder = 'Note admin…';
         noteInput.value = s.adminNote;
         noteInput.className = 'flex-1 min-w-[140px] px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
 
+        if (!isAdFree) {
+          actions.appendChild(
+            actBtn('Accorder AD-FREE à vie', 'border-[#10B981]/50 bg-[#10B981]/10 text-[#6EE7B7]', async () => {
+              await saasApi.updateAdminSubscription(u.id, {
+                action: 'GRANT_AD_FREE',
+                note: noteInput.value || 'Accordé manuellement par administrateur',
+              });
+              this.message = { kind: 'ok', text: `AD-FREE à vie accordé à ${u.email}.` };
+            }),
+          );
+        } else {
+          actions.appendChild(
+            actBtn('Révoquer AD-FREE', 'border-[#F59E0B]/50 text-[#FCD34D]', async () => {
+              await saasApi.updateAdminSubscription(u.id, {
+                action: 'REVOKE_AD_FREE',
+                note: noteInput.value || 'Révoqué par administrateur',
+              });
+              this.message = { kind: 'ok', text: `AD-FREE révoqué pour ${u.email} (retour FREE).` };
+            }),
+          );
+        }
+
         actions.append(
-          daysInput,
-          actBtn('Activer / +Jours', 'border-[#10B981]/40 text-[#6EE7B7]', async () => {
-            await saasApi.updateAdminSubscription(u.id, {
-              action: 'ACTIVATE',
-              days: Number.parseInt(daysInput.value, 10) || 30,
-              note: noteInput.value,
-            });
-            this.message = { kind: 'ok', text: `Abonnement mis à jour pour ${u.email}.` };
-          }),
-          expInput,
-          actBtn('Fixer expiration', 'border-[#D4AF37]/40 text-[#F0D98A]', async () => {
-            if (!expInput.value) return;
-            await saasApi.updateAdminSubscription(u.id, {
-              action: 'SET_DATES',
-              expiresAtIso: `${expInput.value}T23:59:59.000Z`,
-              note: noteInput.value,
-            });
-            this.message = { kind: 'ok', text: `Date d’expiration modifiée pour ${u.email}.` };
-          }),
-          actBtn('Révoquer', 'border-[#F59E0B]/40 text-[#FCD34D]', async () => {
-            await saasApi.updateAdminSubscription(u.id, { action: 'REVOKE', note: noteInput.value });
-            this.message = { kind: 'ok', text: `Accès Premium révoqué pour ${u.email}.` };
-          }),
           actBtn(
             u.accountStatus === 'ACTIVE' ? 'Suspendre compte' : 'Réactiver compte',
             'border-[#EF4444]/40 text-[#FCA5A5]',
@@ -512,16 +533,16 @@ export class AdminPanelController {
             const approveBtn = el(
               'button',
               'px-4 py-2 rounded-lg bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:bg-[#34D399] cursor-pointer',
-              'Approuver le paiement',
+              'Approuver & activer AD-FREE à vie',
             );
             approveBtn.type = 'button';
             approveBtn.addEventListener('click', async () => {
               approveBtn.disabled = true;
               try {
-                const res = await saasApi.reviewAdminManualRequest(r.id, 'APPROVE', reasonIn.value.trim());
+                await saasApi.reviewAdminManualRequest(r.id, 'APPROVE', reasonIn.value.trim());
                 this.message = {
                   kind: 'ok',
-                  text: `Paiement approuvé. Abonnement de ${r.userEmail} activé jusqu’au ${res.subscription.expiresAtUtc ?? '—'}.`,
+                  text: `Paiement approuvé. NOVEXIA AD-FREE activé à vie (sans expiration) pour ${r.userEmail}.`,
                 };
                 await this.refreshData();
                 this.render();
@@ -561,7 +582,7 @@ export class AdminPanelController {
           } else {
             const detail =
               r.status === 'APPROVED'
-                ? `Approuvé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · Actif du ${r.subscriptionStartAtUtc ?? '—'} au ${r.subscriptionExpiresAtUtc ?? '—'}`
+                ? `Approuvé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · AD-FREE à vie activé (sans expiration)`
                 : `Refusé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · Motif : ${r.rejectionReason}`;
             card.appendChild(el('p', 'text-[11px] font-mono text-[#94A3B8]', detail));
           }
@@ -908,6 +929,170 @@ export class AdminPanelController {
 
       uploadBox.append(fileInput, upRow);
       box.appendChild(uploadBox);
+      wrap.appendChild(box);
+    } else if (this.subTab === 'admob' && this.adMobSettings) {
+      const s = this.adMobSettings;
+      const box = el('section', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-5');
+
+      const header = el('div', 'space-y-1');
+      header.append(
+        el('h3', 'font-[Manrope] text-base font-extrabold text-white', t('admob.title')),
+        el('p', 'text-[11px] text-[#94A3B8]', `${s.updatedBy} · ${s.updatedAtUtc}`),
+      );
+      box.appendChild(header);
+
+      // Honest Web App vs. Native Android APK Notice
+      const notice = el('div', 'rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-4 space-y-1');
+      notice.append(
+        el('div', 'text-xs font-extrabold text-[#FCD34D]', t('admob.webNoticeTitle')),
+        el('p', 'text-xs text-[#FDE68A]/90 leading-relaxed', t('admob.webNoticeBody')),
+      );
+      box.appendChild(notice);
+
+      const guardNote = el(
+        'div',
+        'rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 px-3.5 py-2.5 text-xs text-[#6EE7B7]',
+        t('admob.analysisGuardNote'),
+      );
+      box.appendChild(guardNote);
+
+      const mkCheck = (labelText: string, checked: boolean) => {
+        const lbl = el('label', 'flex items-center gap-2.5 text-xs text-[#E2E8F0] cursor-pointer select-none');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = checked;
+        cb.className = 'w-4 h-4 accent-[#D4AF37]';
+        lbl.append(cb, el('span', '', labelText));
+        return { lbl, cb };
+      };
+
+      const enableToggle = mkCheck(t('admob.enableAds'), s.enabled);
+      const premiumToggle = mkCheck(t('admob.hideForPremium'), s.hideForPremium);
+      const consentToggle = mkCheck(t('admob.requireConsent'), s.requireConsent);
+      const coreFlags = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-white/[0.08] bg-[#06080D] p-4');
+      coreFlags.append(enableToggle.lbl, premiumToggle.lbl, consentToggle.lbl);
+      box.appendChild(coreFlags);
+
+      // Formats
+      const fmtCard = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D] p-4 space-y-3');
+      fmtCard.appendChild(el('h4', 'text-xs font-bold text-[#F0D98A] uppercase tracking-wider', t('admob.formatsTitle')));
+      const bannerToggle = mkCheck(t('admob.bannerLabel'), s.bannerEnabled);
+      const interstitialToggle = mkCheck(t('admob.interstitialLabel'), s.interstitialEnabled);
+      const rewardedToggle = mkCheck(t('admob.rewardedLabel'), s.rewardedEnabled);
+      const fmtGrid = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-3');
+      fmtGrid.append(bannerToggle.lbl, interstitialToggle.lbl, rewardedToggle.lbl);
+      fmtCard.appendChild(fmtGrid);
+      box.appendChild(fmtCard);
+
+      // Environment Mode + IDs
+      const modeCard = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D] p-4 space-y-3');
+      const modeSelect = document.createElement('select');
+      modeSelect.className = 'w-full md:w-96 px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.14] text-xs text-white';
+      const optTest = document.createElement('option');
+      optTest.value = 'test';
+      optTest.textContent = t('admob.modeTest');
+      optTest.selected = s.mode === 'test';
+      const optProd = document.createElement('option');
+      optProd.value = 'production';
+      optProd.textContent = t('admob.modeProduction');
+      optProd.selected = s.mode === 'production';
+      modeSelect.append(optTest, optProd);
+
+      const modeLbl = el('div', 'space-y-1.5');
+      modeLbl.append(
+        el('label', 'text-xs font-semibold text-[#CBD5E1]', t('admob.modeLabel')),
+        modeSelect,
+        el('p', 'text-[11px] text-[#94A3B8]', t('admob.testIdsNotice')),
+      );
+      modeCard.appendChild(modeLbl);
+
+      const testRefBox = el('div', 'rounded-lg border border-white/[0.08] bg-[#0D1119] p-3 text-[11px] font-mono text-[#CBD5E1] space-y-1');
+      testRefBox.append(
+        el('div', 'text-[#F0D98A] font-sans font-semibold', 'Google Official Android Test IDs (developers.google.com/admob/android/test-ads)'),
+        el('div', '', `App ID: ${GOOGLE_ADMOB_TEST_IDS.androidAppId}`),
+        el('div', '', `Banner: ${GOOGLE_ADMOB_TEST_IDS.bannerUnitId}`),
+        el('div', '', `Interstitial: ${GOOGLE_ADMOB_TEST_IDS.interstitialUnitId}`),
+        el('div', '', `Rewarded: ${GOOGLE_ADMOB_TEST_IDS.rewardedUnitId}`),
+      );
+      modeCard.appendChild(testRefBox);
+
+      const mkInput = (labelText: string, value: string, placeholder: string) => {
+        const d = el('div', 'space-y-1');
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.value = value;
+        inp.placeholder = placeholder;
+        inp.className = 'w-full px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.14] text-xs font-mono text-white';
+        d.append(el('label', 'text-[11px] text-[#CBD5E1]', labelText), inp);
+        return { d, inp };
+      };
+      const appIdField = mkInput(t('admob.appIdLabel'), s.androidAppId, 'ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY');
+      const bannerField = mkInput(t('admob.bannerUnitLabel'), s.bannerUnitId, 'ca-app-pub-XXXXXXXXXXXXXXXX/YYYYYYYYYY');
+      const interField = mkInput(t('admob.interstitialUnitLabel'), s.interstitialUnitId, 'ca-app-pub-XXXXXXXXXXXXXXXX/YYYYYYYYYY');
+      const rewardField = mkInput(t('admob.rewardedUnitLabel'), s.rewardedUnitId, 'ca-app-pub-XXXXXXXXXXXXXXXX/YYYYYYYYYY');
+
+      const prodGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-3 pt-1');
+      prodGrid.append(appIdField.d, bannerField.d, interField.d, rewardField.d);
+      modeCard.appendChild(prodGrid);
+      box.appendChild(modeCard);
+
+      // Frequency capping
+      const freqCard = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D] p-4 space-y-3');
+      freqCard.appendChild(el('h4', 'text-xs font-bold text-[#F0D98A] uppercase tracking-wider', t('admob.freqTitle')));
+      const mkNum = (labelText: string, value: number, min: number, max: number) => {
+        const d = el('div', 'space-y-1');
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.min = String(min);
+        inp.max = String(max);
+        inp.value = String(value);
+        inp.className = 'w-full px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.14] text-xs font-mono text-white';
+        d.append(el('label', 'text-[11px] text-[#CBD5E1]', labelText), inp);
+        return { d, inp };
+      };
+      const cooldownField = mkNum(t('admob.cooldownSec'), s.interstitialCooldownSec, 30, 3600);
+      const minTransField = mkNum(t('admob.minTransitions'), s.minNavTransitionsBeforeInterstitial, 1, 20);
+      const maxSessField = mkNum(t('admob.maxPerSession'), s.maxInterstitialsPerSession, 1, 20);
+      const freqGrid = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-3');
+      freqGrid.append(cooldownField.d, minTransField.d, maxSessField.d);
+      freqCard.appendChild(freqGrid);
+      box.appendChild(freqCard);
+
+      const saveBtn = el(
+        'button',
+        'px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
+        t('admob.saveBtn'),
+      );
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        try {
+          const res = await saasApi.updateAdminAdMobSettings({
+            enabled: enableToggle.cb.checked,
+            mode: modeSelect.value as AdMobMode,
+            hideForPremium: premiumToggle.cb.checked,
+            requireConsent: consentToggle.cb.checked,
+            bannerEnabled: bannerToggle.cb.checked,
+            interstitialEnabled: interstitialToggle.cb.checked,
+            rewardedEnabled: rewardedToggle.cb.checked,
+            androidAppId: appIdField.inp.value.trim(),
+            bannerUnitId: bannerField.inp.value.trim(),
+            interstitialUnitId: interField.inp.value.trim(),
+            rewardedUnitId: rewardField.inp.value.trim(),
+            interstitialCooldownSec: Number(cooldownField.inp.value),
+            minNavTransitionsBeforeInterstitial: Number(minTransField.inp.value),
+            maxInterstitialsPerSession: Number(maxSessField.inp.value),
+          });
+          this.adMobSettings = res.settings;
+          this.message = { kind: 'ok', text: t('admob.savedOk') };
+          await this.refreshData();
+          this.render();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };
+          this.render();
+        }
+      });
+      box.appendChild(saveBtn);
       wrap.appendChild(box);
     } else if (this.subTab === 'audit') {
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');

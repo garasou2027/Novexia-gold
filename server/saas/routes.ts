@@ -1,14 +1,24 @@
 import express, { type Request, type Response, type Router } from 'express';
 import QRCode from 'qrcode';
 import {
+  AD_FREE_PRICE_USD,
+  DAILY_FREE_SIGNAL_ATTEMPTS,
+  MAX_DAILY_AD_REWARDS,
   OFFICIAL_USDT_CONTRACTS,
-  SUBSCRIPTION_DURATION_DAYS,
-  SUBSCRIPTION_PRICE_USD,
   USDT_NETWORKS,
   type AccountStatus,
+  type AdMobSettingsDto,
   type PaymentInvoiceDto,
   type UsdtNetwork,
 } from '../../src/saas/types.ts';
+import {
+  clampAdFrequency,
+  isValidAdMobMode,
+  validateAdMobAppId,
+  validateAdMobUnitId,
+  validateProductionAdMobPatch,
+} from './admob.ts';
+import { verifyAdMobSsvCallback } from './admobSsv.ts';
 import { isValidTimeframe } from '../../src/xauusd/timeframes.ts';
 import { logger } from '../logger.ts';
 import {
@@ -87,8 +97,11 @@ export function createSaasRouter(): Router {
     res.json({
       brand: 'NOVEXIA GOLD IA',
       instrument: 'XAUUSD — GOLD',
-      priceUsd: SUBSCRIPTION_PRICE_USD,
-      durationDays: SUBSCRIPTION_DURATION_DAYS,
+      priceUsd: AD_FREE_PRICE_USD,
+      billingType: 'one_time_lifetime',
+      durationDays: null,
+      dailyFreeAttempts: DAILY_FREE_SIGNAL_ATTEMPTS,
+      maxDailyAdRewards: MAX_DAILY_AD_REWARDS,
       networks: wallets.map((w) => ({
         network: w.network,
         chainName: w.chainName,
@@ -99,6 +112,7 @@ export function createSaasRouter(): Router {
       adminBootstrapRequired: !envAdminPasscode && !saasStore.hasAdminAccount(),
       smtpConfigured: Boolean(process.env.SMTP_HOST?.trim()),
       appDistribution: saasStore.getPublicAppDistribution(),
+      adMob: saasStore.getPublicAdMobConfig(),
     });
   });
 
@@ -495,8 +509,9 @@ export function createSaasRouter(): Router {
   router.get('/payments/networks', requireAuth, (_req: Request, res: Response) => {
     const wallets = saasStore.getWallets();
     res.json({
-      priceUsd: SUBSCRIPTION_PRICE_USD,
-      durationDays: SUBSCRIPTION_DURATION_DAYS,
+      priceUsd: AD_FREE_PRICE_USD,
+      billingType: 'one_time_lifetime',
+      durationDays: null,
       networks: wallets.map((w) => ({
         network: w.network,
         chainName: w.chainName,
@@ -514,7 +529,7 @@ export function createSaasRouter(): Router {
     res.json({ requests: saasStore.listUserManualRequests(getReqAuth(req)!.user.id) });
   });
 
-  router.post('/payments/manual-requests', requireAuth, (req: Request, res: Response) => {
+  router.post('/payments/manual-requests', requireAuth, async (req: Request, res: Response) => {
     const ctx = getReqAuth(req)!;
     const rl = verifyLimiter.check(`mpr:${ctx.user.id}`);
     if (!rl.allowed) {
@@ -553,7 +568,7 @@ export function createSaasRouter(): Router {
       if (created.error === 'TX_ALREADY_USED') {
         res.status(409).json({
           error: 'TX_ALREADY_USED',
-          message: 'Ce TXID a déjà été utilisé pour activer un abonnement.',
+          message: 'Ce TXID a déjà été utilisé pour activer un accès AD-FREE.',
         });
         return;
       }
@@ -568,10 +583,34 @@ export function createSaasRouter(): Router {
       return;
     }
 
+    // Attempt honest server-side on-chain check right away (NEVER auto-approves!)
+    let latestRequest = created.request;
+    if (process.env.NOVEXIA_DISABLE_DISK_STORE !== '1') {
+      try {
+        const wallet = saasStore.getWallet(body.network);
+        const check = await verifyUsdtOnChain({
+          network: body.network,
+          txHash: txCheck.normalized,
+          expectedRecipient: latestRequest.walletAddress,
+          expectedAmountUsdt: latestRequest.amountUsdt,
+          minConfirmations: wallet.minConfirmations,
+        });
+        const checked = saasStore.recordManualRequestChainCheck(latestRequest.id, {
+          status: check.status,
+          summary: check.summary,
+          confirmations: check.confirmations,
+          amountUsdt: check.amountUsdt,
+        });
+        if (checked) latestRequest = checked;
+      } catch {
+        // Keep honest NOT_CHECKED status if RPC temporarily unreachable
+      }
+    }
+
     res.status(201).json({
-      request: created.request,
+      request: latestRequest,
       subscription: created.subscription,
-      message: 'Preuve de paiement enregistrée. Statut : En attente de validation par l’administrateur.',
+      message: 'Preuve de paiement enregistrée. Statut : EN ATTENTE de validation par l’administrateur.',
     });
   });
 
@@ -756,13 +795,15 @@ export function createSaasRouter(): Router {
     const body = req.body as Record<string, unknown>;
     const action = body.action;
     if (
+      action !== 'GRANT_AD_FREE' &&
+      action !== 'REVOKE_AD_FREE' &&
       action !== 'ACTIVATE' &&
       action !== 'EXTEND_DAYS' &&
       action !== 'SET_DATES' &&
       action !== 'SUSPEND' &&
       action !== 'REVOKE'
     ) {
-      res.status(400).json({ error: 'INVALID_ACTION', message: 'Action d’abonnement invalide.' });
+      res.status(400).json({ error: 'INVALID_ACTION', message: 'Action invalide.' });
       return;
     }
     const days = typeof body.days === 'number' && Number.isFinite(body.days) ? body.days : undefined;
@@ -1099,6 +1140,153 @@ export function createSaasRouter(): Router {
       ok: true,
       settings: updated,
       publicDistribution: saasStore.getPublicAppDistribution(),
+    });
+  });
+
+  // ── Admin Google AdMob Configuration (Native Android APK only) ──
+  router.get('/admin/admob', requireAdmin, (_req: Request, res: Response) => {
+    res.json({
+      settings: saasStore.getAdMobSettings(),
+      publicConfig: saasStore.getPublicAdMobConfig(),
+    });
+  });
+
+  router.put('/admin/admob', requireAdmin, (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const current = saasStore.getAdMobSettings();
+
+    const mode = body.mode !== undefined ? body.mode : current.mode;
+    if (!isValidAdMobMode(mode)) {
+      res.status(400).json({
+        error: 'INVALID_ADMOB_MODE',
+        message: 'Mode AdMob invalide. Utilisez « test » ou « production ».',
+      });
+      return;
+    }
+
+    const appIdCheck = validateAdMobAppId(
+      typeof body.androidAppId === 'string' ? body.androidAppId : current.androidAppId,
+    );
+    if (!appIdCheck.valid) {
+      res.status(400).json({ error: 'INVALID_ADMOB_APP_ID', message: appIdCheck.reason });
+      return;
+    }
+
+    const bannerCheck = validateAdMobUnitId(
+      typeof body.bannerUnitId === 'string' ? body.bannerUnitId : current.bannerUnitId,
+      'Bannière',
+    );
+    if (!bannerCheck.valid) {
+      res.status(400).json({ error: 'INVALID_BANNER_UNIT_ID', message: bannerCheck.reason });
+      return;
+    }
+
+    const interstitialCheck = validateAdMobUnitId(
+      typeof body.interstitialUnitId === 'string' ? body.interstitialUnitId : current.interstitialUnitId,
+      'Interstitiel',
+    );
+    if (!interstitialCheck.valid) {
+      res.status(400).json({ error: 'INVALID_INTERSTITIAL_UNIT_ID', message: interstitialCheck.reason });
+      return;
+    }
+
+    const rewardedCheck = validateAdMobUnitId(
+      typeof body.rewardedUnitId === 'string' ? body.rewardedUnitId : current.rewardedUnitId,
+      'Récompensée',
+    );
+    if (!rewardedCheck.valid) {
+      res.status(400).json({ error: 'INVALID_REWARDED_UNIT_ID', message: rewardedCheck.reason });
+      return;
+    }
+
+    const next: AdMobSettingsDto = {
+      ...current,
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
+      mode,
+      hideForPremium: typeof body.hideForPremium === 'boolean' ? body.hideForPremium : current.hideForPremium,
+      bannerEnabled: typeof body.bannerEnabled === 'boolean' ? body.bannerEnabled : current.bannerEnabled,
+      interstitialEnabled:
+        typeof body.interstitialEnabled === 'boolean' ? body.interstitialEnabled : current.interstitialEnabled,
+      rewardedEnabled: typeof body.rewardedEnabled === 'boolean' ? body.rewardedEnabled : current.rewardedEnabled,
+      requireConsent: typeof body.requireConsent === 'boolean' ? body.requireConsent : current.requireConsent,
+      androidAppId: appIdCheck.normalized,
+      bannerUnitId: bannerCheck.normalized,
+      interstitialUnitId: interstitialCheck.normalized,
+      rewardedUnitId: rewardedCheck.normalized,
+      interstitialCooldownSec: clampAdFrequency(
+        Number(body.interstitialCooldownSec),
+        30,
+        3600,
+        current.interstitialCooldownSec,
+      ),
+      minNavTransitionsBeforeInterstitial: clampAdFrequency(
+        Number(body.minNavTransitionsBeforeInterstitial),
+        1,
+        20,
+        current.minNavTransitionsBeforeInterstitial,
+      ),
+      maxInterstitialsPerSession: clampAdFrequency(
+        Number(body.maxInterstitialsPerSession),
+        1,
+        20,
+        current.maxInterstitialsPerSession,
+      ),
+    };
+
+    const prodCheck = validateProductionAdMobPatch(next);
+    if (!prodCheck.ok) {
+      res.status(400).json({ error: 'INVALID_PRODUCTION_ADMOB', message: prodCheck.reason });
+      return;
+    }
+
+    const updated = saasStore.updateAdMobSettings(getReqAuth(req)!.user, next);
+    res.json({
+      settings: updated,
+      publicConfig: saasStore.getPublicAdMobConfig(),
+    });
+  });
+
+  // ── Rewarded Ad Credits (Official Google AdMob SSV ONLY — zero browser minting) ──
+  router.get('/rewards/credits', requireAuth, (req: Request, res: Response) => {
+    const auth = getReqAuth(req)!;
+    res.json({
+      credits: saasStore.getSignalCredits(auth.user.id),
+      recentEvents: saasStore.listUserAdRewardEvents(auth.user.id, 15),
+      adMob: saasStore.getPublicAdMobConfig(),
+    });
+  });
+
+  router.get('/admob/ssv-callback', async (req: Request, res: Response) => {
+    const qIdx = req.originalUrl.indexOf('?');
+    const rawQuery = qIdx >= 0 ? req.originalUrl.slice(qIdx + 1) : '';
+    const verified = await verifyAdMobSsvCallback(rawQuery);
+    if (!verified.ok) {
+      logger.warn(`[AdMob SSV] rejected (${verified.code}): ${verified.reason}`);
+      const status = verified.code === 'KEY_FETCH_FAILED' ? 503 : verified.code === 'INVALID_SIGNATURE' || verified.code === 'KEY_NOT_FOUND' ? 403 : 400;
+      res.status(status).json({ error: verified.code, message: verified.reason });
+      return;
+    }
+
+    const result = saasStore.creditRewardFromVerifiedSsv({
+      transactionId: verified.payload.transactionId,
+      userId: verified.payload.userId,
+      adUnitId: verified.payload.adUnit,
+      network: verified.payload.adNetwork,
+      rewardItem: verified.payload.rewardItem,
+    });
+
+    if (!result.ok) {
+      res.status(404).json({ error: 'USER_NOT_FOUND', message: result.reason ?? 'Utilisateur inconnu.' });
+      return;
+    }
+
+    // Respond 200 OK for credited, duplicate, daily-cap, or ad-free-blocked events so Google stops retrying
+    res.status(200).json({
+      ok: true,
+      status: result.status,
+      transactionId: result.event.id,
+      rewardAdded: result.status === 'CREDITED' && !result.alreadyCredited ? 1 : 0,
+      ...(result.reason ? { reason: result.reason } : {}),
     });
   });
 

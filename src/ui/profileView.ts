@@ -1,6 +1,7 @@
 import { el } from './dom.ts';
 import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
+import { adMobService } from '../services/adMobService.ts';
 import { TIMEFRAMES, type Timeframe } from '../xauusd/types.ts';
 import type {
   NotificationDto,
@@ -35,6 +36,7 @@ export function renderProfileView(options: {
     return row;
   };
   const s = options.subscription;
+  const isAdFree = Boolean(s.isAdFreeLifetime);
   subCard.append(
     kv(t('prof.fullName'), options.user.fullName),
     kv(t('prof.email'), options.user.email),
@@ -43,19 +45,25 @@ export function renderProfileView(options: {
     kv(t('prof.joined'), options.user.createdAtUtc),
     kv(
       t('prof.subStatus'),
-      s.status,
-      s.isPremiumActive ? 'text-[#6EE7B7]' : s.status === 'EXPIRED' ? 'text-[#FCA5A5]' : 'text-[#FCD34D]',
+      isAdFree ? t('bar.premiumActive') : 'FREE',
+      isAdFree ? 'text-[#6EE7B7]' : 'text-[#FCD34D]',
     ),
-    kv(t('prof.start'), s.startAtUtc ?? '—'),
-    kv(t('prof.expires'), s.expiresAtUtc ?? '—'),
-    kv(t('prof.daysLeft'), s.isPremiumActive ? t('prof.daysUnit', { days: s.daysRemaining }) : '0'),
+    kv(t('prof.daysLeft'), isAdFree ? t('prof.daysUnit') : 'FREE (1 / UTC)'),
   );
+  if (isAdFree) {
+    subCard.append(
+      kv(t('prof.start'), s.purchasedAtUtc ?? s.startAtUtc ?? '—'),
+      kv(t('prof.expires'), t('pay.expires'), 'text-[#6EE7B7]'),
+    );
+    if (s.network) subCard.append(kv(t('pay.networkLabel'), s.network));
+    if (s.txId) subCard.append(kv('TXID', `${s.txId.slice(0, 16)}…`));
+  }
 
   const btnRow = el('div', 'flex flex-wrap gap-2 pt-2');
   const renewBtn = el(
     'button',
     'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] cursor-pointer',
-    s.isPremiumActive ? t('prof.extendBtn') : t('prof.renewBtn'),
+    isAdFree ? t('prof.extendBtn') : t('prof.renewBtn'),
   );
   renewBtn.type = 'button';
   renewBtn.addEventListener('click', options.onRenew);
@@ -149,6 +157,53 @@ export function renderProfileView(options: {
     }
   }
   wrap.appendChild(notifCard);
+
+  // Advertising Consent Preferences (Android APK / UMP) — hidden for lifetime AD-FREE users
+  if (!isAdFree) {
+    const consentCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-3');
+    consentCard.append(
+      el('h3', 'font-[Manrope] text-sm font-bold text-white', t('admob.consentTitle')),
+      el('p', 'text-xs text-[#94A3B8] leading-relaxed', t('admob.consentDesc')),
+    );
+    const statusEl = el('div', 'text-xs font-mono text-[#F0D98A]');
+    const syncConsentLabel = () => {
+      const c = adMobService.getConsent();
+      const label =
+        c === 'GRANTED'
+          ? t('admob.consentGranted')
+          : c === 'DECLINED'
+            ? t('admob.consentDeclined')
+            : t('admob.consentUnknown');
+      statusEl.textContent = `${t('admob.consentStatus')} ${label}`;
+    };
+    syncConsentLabel();
+
+    const cBtns = el('div', 'flex flex-wrap gap-2 pt-1');
+    const acceptBtn = el(
+      'button',
+      'px-3.5 py-2 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-bold hover:bg-[#E5C65C] cursor-pointer',
+      t('admob.consentAccept'),
+    );
+    acceptBtn.type = 'button';
+    acceptBtn.addEventListener('click', async () => {
+      adMobService.setConsent('GRANTED');
+      await adMobService.requestNativeConsent();
+      syncConsentLabel();
+    });
+    const declineBtn = el(
+      'button',
+      'px-3.5 py-2 rounded-lg border border-white/[0.16] text-[#CBD5E1] text-xs font-semibold hover:bg-white/[0.06] cursor-pointer',
+      t('admob.consentDecline'),
+    );
+    declineBtn.type = 'button';
+    declineBtn.addEventListener('click', () => {
+      adMobService.setConsent('DECLINED');
+      syncConsentLabel();
+    });
+    cBtns.append(acceptBtn, declineBtn);
+    consentCard.append(statusEl, cBtns);
+    wrap.appendChild(consentCard);
+  }
 
   return wrap;
 }

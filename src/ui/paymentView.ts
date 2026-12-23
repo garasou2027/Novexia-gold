@@ -3,8 +3,7 @@ import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { syncManualPaymentRequestToFirestore } from '../services/firestoreSync.ts';
 import {
-  SUBSCRIPTION_DURATION_DAYS,
-  SUBSCRIPTION_PRICE_USD,
+  AD_FREE_PRICE_USD,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
   type SubscriptionDto,
@@ -53,23 +52,25 @@ export function renderPaymentView(options: {
   // Header
   const head = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-r from-[#11151E] to-[#0B0E14] p-6 flex flex-wrap items-center justify-between gap-4');
   const hLeft = el('div', 'space-y-1');
+  const isAdFree = Boolean(options.subscription.isAdFreeLifetime);
   hLeft.append(
     el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', t('pay.eyebrow')),
-    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', t('pay.title', { price: SUBSCRIPTION_PRICE_USD, days: SUBSCRIPTION_DURATION_DAYS })),
+    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', t('pay.title', { price: AD_FREE_PRICE_USD })),
     el('p', 'text-xs text-[#94A3B8]', t('pay.subtitle')),
   );
   const hRight = el('div', 'flex flex-col items-end gap-1');
   hRight.append(
     el(
       'span',
-      `px-3 py-1 rounded-full text-xs font-semibold border ${options.subscription.isPremiumActive ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'}`,
-      options.subscription.isPremiumActive
-        ? t('pay.activeDays', { days: options.subscription.daysRemaining })
-        : options.subscription.status,
+      `px-3 py-1 rounded-full text-xs font-semibold border ${isAdFree ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'}`,
+      isAdFree ? t('pay.activeDays') : 'FREE',
     ),
   );
-  if (options.subscription.expiresAtUtc) {
-    hRight.append(el('span', 'text-[11px] font-mono text-[#94A3B8]', t('pay.expires', { date: options.subscription.expiresAtUtc })));
+  if (isAdFree) {
+    hRight.append(el('span', 'text-[11px] font-mono text-[#6EE7B7]', t('pay.expires')));
+    if (options.subscription.purchasedAtUtc) {
+      hRight.append(el('span', 'text-[10px] font-mono text-[#94A3B8]', `${t('prof.start')}: ${options.subscription.purchasedAtUtc}`));
+    }
   }
   head.append(hLeft, hRight);
   wrap.appendChild(head);
@@ -157,7 +158,7 @@ export function renderPaymentView(options: {
   );
   mHead.append(
     mTitle,
-    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', t('pay.perMonth', { price: SUBSCRIPTION_PRICE_USD })),
+    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', t('pay.perMonth', { price: AD_FREE_PRICE_USD })),
   );
   manualCard.appendChild(mHead);
 
@@ -294,9 +295,9 @@ export function renderPaymentView(options: {
         el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID : ${r.txId}`),
         el('div', 'text-[10px] font-mono text-[#64748B]', t('pay.sentOn', { date: r.createdAtUtc })),
       );
-      if (r.status === 'APPROVED' && r.subscriptionExpiresAtUtc) {
+      if (r.status === 'APPROVED') {
         item.appendChild(
-          el('div', 'text-[11px] text-[#6EE7B7]', t('pay.activeFromTo', { start: r.subscriptionStartAtUtc ?? '—', end: r.subscriptionExpiresAtUtc })),
+          el('div', 'text-[11px] text-[#6EE7B7]', t('pay.activeFromTo', { start: r.subscriptionStartAtUtc ?? r.reviewedAtUtc ?? '—' })),
         );
       }
       if (r.status === 'REJECTED' && r.rejectionReason) {
@@ -392,7 +393,7 @@ export function renderPaymentView(options: {
       `Envoyez uniquement le token officiel USDT sur le réseau ${inv.chainName}.`,
       'Tout autre token ou mauvais réseau ne sera pas validé.',
       'Collez ci-dessous l’identifiant unique (txHash) après votre envoi.',
-      'Votre abonnement de 30 jours s’active automatiquement dès confirmation blockchain.',
+      'Votre accès NOVEXIA AD-FREE à vie (sans expiration) est activé dès validation.',
     ]) {
       instr.appendChild(el('li', '', line));
     }

@@ -15,7 +15,7 @@ import type { UsdtNetwork } from '../saas/types.ts';
 /**
  * Mirrors a client-submitted manual TXID payment proof into Firestore
  * `manual_payment_requests/{requestId}` when the user has a verified Firebase Auth session.
- * Strictly obeys firestore.rules (status MUST be PENDING_VALIDATION, amountUsdt MUST be 9,
+ * Strictly obeys firestore.rules (status MUST be PENDING_VALIDATION, amountUsdt MUST be 15,
  * createdAt MUST be serverTimestamp(), never writes to `subscriptions`).
  */
 export async function syncManualPaymentRequestToFirestore(input: {
@@ -41,7 +41,7 @@ export async function syncManualPaymentRequestToFirestore(input: {
       userEmail: user.email,
       network: input.network,
       walletAddress: input.walletAddress.trim().slice(0, 128),
-      amountUsdt: 9,
+      amountUsdt: 15,
       txId: input.txId.trim(),
       status: 'PENDING_VALIDATION',
       createdAt: serverTimestamp(),
@@ -126,3 +126,54 @@ export function subscribeOwnFirestoreNotifications(
     return null;
   }
 }
+
+/**
+ * Subscribes in real time (onSnapshot) to the signed-in user's own `signal_credits/{uid}` document.
+ */
+export function subscribeOwnSignalCredits(
+  onUpdate: (credits: {
+    available: number;
+    adsWatched: number;
+    earned: number;
+    used: number;
+    dailyDateUtc?: string;
+    dailyFreeUsed?: number;
+    dailyRewardsEarned?: number;
+  }) => void,
+): Unsubscribe | null {
+  const user = auth.currentUser;
+  if (!user) return null;
+
+  const docPath = `signal_credits/${user.uid}`;
+  try {
+    return onSnapshot(
+      doc(db, 'signal_credits', user.uid),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate({ available: 0, adsWatched: 0, earned: 0, used: 0 });
+          return;
+        }
+        const d = snap.data();
+        onUpdate({
+          available: Math.max(0, Math.floor(Number(d.available ?? 0))),
+          adsWatched: Math.max(0, Math.floor(Number(d.adsWatched ?? 0))),
+          earned: Math.max(0, Math.floor(Number(d.earned ?? 0))),
+          used: Math.max(0, Math.floor(Number(d.used ?? 0))),
+          dailyDateUtc: typeof d.dailyDateUtc === 'string' ? d.dailyDateUtc : undefined,
+          dailyFreeUsed: Math.max(0, Math.floor(Number(d.dailyFreeUsed ?? 0))),
+          dailyRewardsEarned: Math.max(0, Math.floor(Number(d.dailyRewardsEarned ?? 0))),
+        });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, docPath);
+        } catch {
+          // Non-fatal fallback to backend /api/saas/rewards/credits
+        }
+      },
+    );
+  } catch {
+    return null;
+  }
+}
+

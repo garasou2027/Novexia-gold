@@ -6,9 +6,12 @@ import { renderPaymentView } from './paymentView.ts';
 import { renderProfileView } from './profileView.ts';
 import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
 import { renderNotificationCenterPanel } from './notificationCenter.ts';
+import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
+import { openAdFreeModal } from './adFreeModal.ts';
 import {
   subscribeAdminPendingManualRequests,
   subscribeOwnFirestoreNotifications,
+  subscribeOwnSignalCredits,
 } from '../services/firestoreSync.ts';
 import {
   registerSubscriptionBlockedHandler,
@@ -16,6 +19,8 @@ import {
   setSessionToken,
   type PublicOverviewDto,
 } from '../services/saasApi.ts';
+import { xauusdApi } from '../services/xauusdApi.ts';
+import { adMobService } from '../services/adMobService.ts';
 import {
   applyDocumentLanguage,
   createLanguageSelector,
@@ -27,6 +32,7 @@ import type {
   ManualPaymentRequestDto,
   PaymentInvoiceDto,
   ProfileDto,
+  SignalCreditsDto,
   SubscriptionDto,
   UsdtNetwork,
 } from '../saas/types.ts';
@@ -52,6 +58,10 @@ export class NovexiaSaasShell {
   private session: AuthSessionPayload | null = null;
   private networks: NetworkOption[] = [];
   private manualRequests: ManualPaymentRequestDto[] = [];
+  private signalCredits: SignalCreditsDto | null = null;
+  private freeSignalRunning = false;
+  private stopFreeSignalFn: (() => void) | null = null;
+  private freeSignalStatus: string | null = null;
   private pendingAdminCount = 0;
   private notifOpen = false;
   private notifPanelEl: HTMLElement | null = null;
@@ -79,18 +89,7 @@ export class NovexiaSaasShell {
         this.openNotifPanel();
       }
     });
-    registerSubscriptionBlockedHandler((status, message) => {
-      if (this.session) {
-        this.session = {
-          ...this.session,
-          subscription: {
-            ...this.session.subscription,
-            isPremiumActive: false,
-            status: (status as SubscriptionDto['status']) || 'EXPIRED',
-          },
-        };
-      }
-      this.disposeTerminal();
+    registerSubscriptionBlockedHandler((_status, message) => {
       this.banner = { kind: 'warn', text: message };
       this.route = 'payment';
       void this.loadPaymentState().then(() => this.render());
@@ -148,9 +147,24 @@ export class NovexiaSaasShell {
     this.render();
   }
 
-  private canAccessPremium(): boolean {
+  private isAdFreeOrAdmin(): boolean {
     if (!this.session) return false;
-    return this.session.user.role === 'ADMIN' || this.session.subscription.isPremiumActive;
+    return this.session.user.role === 'ADMIN' || Boolean(this.session.subscription.isAdFreeLifetime);
+  }
+
+  private canAccessPremium(): boolean {
+    return Boolean(this.session);
+  }
+
+  private showAdFreeModal(): void {
+    openAdFreeModal({
+      onProceedToPayment: () => {
+        this.disposeTerminal();
+        this.banner = null;
+        this.route = 'payment';
+        void this.loadPaymentState().then(() => this.render());
+      },
+    });
   }
 
   private disposeTerminal(): void {
@@ -165,7 +179,10 @@ export class NovexiaSaasShell {
     this.unsubLang = null;
     this.stopRealtimeListeners();
     this.closeNotifPanel();
+    this.stopFreeSignalFn?.();
+    this.stopFreeSignalFn = null;
     this.disposeTerminal();
+    adMobService.hideBanner();
   }
 
   private stopRealtimeListeners(): void {
@@ -199,12 +216,14 @@ export class NovexiaSaasShell {
           newTop.id !== prevTopId &&
           (newTop.kind === 'PAYMENT_APPROVED' ||
             newTop.kind === 'PAYMENT_REJECTED' ||
+            newTop.kind === 'AD_FREE_ACTIVATED' ||
             newTop.kind === 'SUBSCRIPTION_ACTIVATED' ||
             newTop.kind === 'SUBSCRIPTION_EXPIRED')
         ) {
           const fresh = await saasApi.getSession();
           if (fresh.authenticated) {
             this.session = fresh;
+            this.syncAdPolicy();
             if (this.route === 'payment') {
               await this.loadPaymentState();
               this.render();
@@ -232,6 +251,37 @@ export class NovexiaSaasShell {
       void refreshLiveAlerts();
     });
     if (unsubNotif) this.fbUnsubs.push(unsubNotif);
+
+    const unsubCredits = subscribeOwnSignalCredits((c) => {
+      if (!this.session) return;
+      const isAdmin = this.session.user.role === 'ADMIN';
+      const isAdFreeLifetime = Boolean(this.session.subscription.isAdFreeLifetime);
+      const dailyFreeUsed = c.dailyFreeUsed ?? 0;
+      const dailyFreeLimit = 1;
+      const dailyFreeAvailable = Math.max(0, dailyFreeLimit - dailyFreeUsed);
+      this.signalCredits = {
+        userId: this.session.user.id,
+        available: c.available,
+        adsWatched: c.adsWatched,
+        earned: c.earned,
+        used: c.used,
+        dailyDateUtc: new Date().toISOString().slice(0, 10),
+        dailyFreeAvailable,
+        dailyFreeUsed,
+        dailyFreeLimit,
+        dailyRewardsEarned: c.dailyRewardsEarned ?? 0,
+        dailyRewardsLimit: 10,
+        totalAvailableToday: isAdFreeLifetime ? dailyFreeAvailable : dailyFreeAvailable + c.available,
+        isUnlimited: isAdmin,
+        isAdFreeLifetime,
+        adsEnabled: !isAdFreeLifetime && !isAdmin,
+        updatedAtUtc: new Date().toISOString(),
+      };
+      if (this.route === 'payment') {
+        this.render();
+      }
+    });
+    if (unsubCredits) this.fbUnsubs.push(unsubCredits);
 
     if (this.session.user.role === 'ADMIN') {
       const unsubAdmin = subscribeAdminPendingManualRequests((count) => {
@@ -318,13 +368,20 @@ export class NovexiaSaasShell {
   private async loadPaymentState(): Promise<void> {
     if (!this.session) return;
     try {
-      const [netRes, invRes, mprRes] = await Promise.all([
+      const [netRes, invRes, mprRes, credRes] = await Promise.all([
         saasApi.getPaymentNetworks(),
         saasApi.listInvoices(),
         saasApi.listManualRequests(),
+        saasApi.getRewardCredits().catch(() => null),
       ]);
       this.networks = netRes.networks;
       this.manualRequests = mprRes.requests;
+      if (credRes) {
+        this.signalCredits = credRes.credits;
+        if (this.overview) {
+          this.overview = { ...this.overview, adMob: credRes.adMob };
+        }
+      }
       this.session = { ...this.session, invoices: invRes.invoices };
       if (!this.activeInvoice) {
         this.activeInvoice = invRes.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
@@ -332,6 +389,70 @@ export class NovexiaSaasShell {
     } catch {
       // Keep UI responsive even if network list call fails momentarily
     }
+  }
+
+  private syncAdPolicy(): void {
+    const adFree = this.isAdFreeOrAdmin();
+    adMobService.configure(this.overview?.adMob ?? null, {
+      isPremiumActive: adFree,
+      isAdFreeLifetime: adFree,
+    });
+    if (adFree) {
+      adMobService.hideBanner();
+    }
+  }
+
+  private launchFreeUserSignal(): void {
+    if (!this.session || this.freeSignalRunning) return;
+    const totalLeft =
+      this.signalCredits?.totalAvailableToday ??
+      ((this.signalCredits?.dailyFreeAvailable ?? 0) + (this.signalCredits?.available ?? 0));
+    if (!this.signalCredits || totalLeft <= 0) {
+      this.banner = { kind: 'warn', text: t('credits.zeroBlocked') };
+      this.render();
+      return;
+    }
+    this.freeSignalRunning = true;
+    this.freeSignalStatus = 'Analyse XAUUSD en cours (1 tentative consommée)…';
+    adMobService.setAnalysisInProgress(true);
+    this.render();
+
+    this.stopFreeSignalFn?.();
+    this.stopFreeSignalFn = xauusdApi.streamAnalysis(
+      {
+        timeframe: 'M15',
+        includeAi: true,
+        minConfluence: 65,
+        minRiskReward: 1.8,
+        newsBlackoutMin: 30,
+      },
+      {
+        onStep: (step) => {
+          this.freeSignalStatus = `Étape ${step.step}/15 — ${step.label}`;
+          const statusEl = this.root.querySelector('[data-free-signal-status]') as HTMLElement | null;
+          if (statusEl) statusEl.textContent = this.freeSignalStatus;
+        },
+        onResult: (res) => {
+          this.freeSignalRunning = false;
+          adMobService.setAnalysisInProgress(false);
+          const entry = res.entry_price_indicative !== null ? ` · Entrée ${res.entry_price_indicative}` : '';
+          this.freeSignalStatus = `Résultat ${res.timeframe} : ${res.direction}${entry} · Confluence ${res.confluence_score.total}/100`;
+          void saasApi.getRewardCredits().then((cr) => {
+            this.signalCredits = cr.credits;
+            this.render();
+          }).catch(() => this.render());
+        },
+        onError: (msg) => {
+          this.freeSignalRunning = false;
+          adMobService.setAnalysisInProgress(false);
+          this.freeSignalStatus = `Erreur : ${msg}`;
+          void saasApi.getRewardCredits().then((cr) => {
+            this.signalCredits = cr.credits;
+            this.render();
+          }).catch(() => this.render());
+        },
+      },
+    );
   }
 
   private async handleAuthSuccess(payload: AuthSessionPayload, notice?: string): Promise<void> {
@@ -359,11 +480,21 @@ export class NovexiaSaasShell {
     setSessionToken(null);
     this.session = null;
     this.activeInvoice = null;
+    this.stopFreeSignalFn?.();
+    this.stopFreeSignalFn = null;
+    this.freeSignalRunning = false;
+    this.freeSignalStatus = null;
+    this.signalCredits = null;
     this.manualRequests = [];
     this.pendingAdminCount = 0;
     this.networks = [];
     this.banner = null;
     this.route = 'landing';
+    adMobService.hideBanner();
+    adMobService.configure(this.overview?.adMob ?? null, {
+      isPremiumActive: false,
+      isAdFreeLifetime: false,
+    });
     void this.refreshOverview();
     this.render();
   }
@@ -382,6 +513,7 @@ export class NovexiaSaasShell {
   private async handleOpenAdminEntry(): Promise<void> {
     if (this.session?.user.role === 'ADMIN') {
       this.disposeTerminal();
+      adMobService.hideBanner();
       this.banner = null;
       this.route = 'admin';
       this.render();
@@ -409,7 +541,7 @@ export class NovexiaSaasShell {
     const s = this.session!;
     const sub = s.subscription;
     const isAdmin = s.user.role === 'ADMIN';
-    const isActive = sub.isPremiumActive;
+    const isAdFree = Boolean(sub.isAdFreeLifetime);
 
     const bar = el(
       'div',
@@ -423,20 +555,12 @@ export class NovexiaSaasShell {
       el('span', 'text-[#E2E8F0] truncate max-w-[180px]', t('bar.welcome', { name: s.profile.displayName || s.user.fullName })),
     );
 
-    const badgeText = isAdmin
-      ? 'ADMIN'
-      : isActive
-        ? t('bar.premiumActive', { days: sub.daysRemaining })
-        : sub.status === 'EXPIRED'
-          ? t('bar.expired')
-          : sub.status;
+    const badgeText = isAdmin ? 'ADMIN' : isAdFree ? t('bar.premiumActive') : t('bar.expired');
     const badgeCls = isAdmin
       ? 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F0D98A]'
-      : isActive
-        ? sub.isExpiringSoon
-          ? 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FCD34D]'
-          : 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]'
-        : 'border-[#EF4444]/50 bg-[#EF4444]/15 text-[#FCA5A5]';
+      : isAdFree
+        ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]'
+        : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FCD34D]';
 
     left.append(
       el('span', `px-2.5 py-0.5 rounded-full border font-mono text-[10px] font-bold whitespace-nowrap ${badgeCls}`, badgeText),
@@ -455,12 +579,6 @@ export class NovexiaSaasShell {
       );
       b.type = 'button';
       b.addEventListener('click', () => {
-        if (target === 'premium' && !this.canAccessPremium()) {
-          this.banner = { kind: 'warn', text: t('bar.expiredAlert') };
-          this.route = 'payment';
-          this.render();
-          return;
-        }
         if (target !== 'premium') {
           this.disposeTerminal();
         }
@@ -475,12 +593,19 @@ export class NovexiaSaasShell {
       return b;
     };
 
-    if (this.canAccessPremium()) {
-      nav.appendChild(navBtn(t('bar.dashboard'), 'premium'));
+    nav.appendChild(navBtn(t('bar.dashboard'), 'premium'));
+    if (!isAdmin && !isAdFree) {
+      const upgradeBtn = el(
+        'button',
+        'px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#D4AF37]/15 border border-[#D4AF37]/60 text-[#F0D98A] hover:bg-[#D4AF37] hover:text-[#06080D] transition cursor-pointer whitespace-nowrap',
+        t('bar.subscribe'),
+      );
+      upgradeBtn.type = 'button';
+      upgradeBtn.addEventListener('click', () => this.showAdFreeModal());
+      nav.appendChild(upgradeBtn);
+    } else {
+      nav.appendChild(navBtn(t('bar.renew'), 'payment'));
     }
-    nav.appendChild(
-      navBtn(isActive ? t('bar.renew') : t('bar.subscribe'), 'payment', isActive ? '' : 'border-[#D4AF37]/60 text-[#F0D98A]'),
-    );
     nav.appendChild(navBtn(t('bar.profile'), 'profile'));
 
     // Notification Center Bell Button with unread badge
@@ -642,7 +767,7 @@ export class NovexiaSaasShell {
       return;
     }
 
-    // Authenticated member shell
+    // Authenticated member shell (FREE, AD_FREE lifetime, ADMIN all access dashboard)
     if (this.route === 'premium' && this.canAccessPremium()) {
       if (!this.terminalApp) {
         this.root.replaceChildren();
@@ -651,42 +776,16 @@ export class NovexiaSaasShell {
         const b = this.renderBanner();
         if (b) shell.appendChild(b);
 
-        if (this.session!.subscription.isExpiringSoon && this.session!.subscription.isPremiumActive) {
-          const warnBar = el(
-            'div',
-            'px-4 py-2 bg-[#F59E0B]/12 border-b border-[#F59E0B]/35 text-xs text-[#FCD34D] flex flex-wrap items-center justify-between gap-2',
-          );
-          warnBar.appendChild(
-            el(
-              'span',
-              '',
-              t('bar.expiringSoon', {
-                days: this.session!.subscription.daysRemaining,
-                date: this.session!.subscription.expiresAtUtc ?? '',
-              }),
-            ),
-          );
-          const renewBtn = el(
-            'button',
-            'px-3 py-1 rounded bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold cursor-pointer',
-            t('bar.renewNow'),
-          );
-          renewBtn.type = 'button';
-          renewBtn.addEventListener('click', () => {
-            this.disposeTerminal();
-            this.route = 'payment';
-            void this.loadPaymentState().then(() => this.render());
-          });
-          warnBar.appendChild(renewBtn);
-          shell.appendChild(warnBar);
-        }
-
         const appHost = el('div', 'flex-1 min-h-0');
         shell.appendChild(appHost);
         this.root.appendChild(shell);
 
         this.terminalApp = new NovexiaTerminalApp(appHost);
         void this.terminalApp.mount();
+        this.syncAdPolicy();
+        if (!this.isAdFreeOrAdmin()) {
+          adMobService.syncBanner('dashboard_bottom');
+        }
       }
       return;
     }
@@ -702,15 +801,47 @@ export class NovexiaSaasShell {
     shell.appendChild(content);
     this.root.appendChild(shell);
 
-    if (this.route === 'payment') {
-      if (this.session!.subscription.status === 'EXPIRED') {
-        const expAlert = el(
-          'div',
-          'max-w-5xl mx-auto mb-5 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 p-4 text-xs text-[#FCA5A5] flex flex-wrap items-center justify-between gap-2',
-        );
-        expAlert.appendChild(el('span', '', t('bar.expiredAlert')));
-        content.appendChild(expAlert);
+    this.syncAdPolicy();
+    if (this.route === 'admin') {
+      adMobService.hideBanner();
+    } else if (this.route === 'payment' || this.route === 'profile') {
+      adMobService.hideBanner();
+      if (!this.isAdFreeOrAdmin()) {
+        void adMobService.recordNaturalNavigation();
       }
+    }
+
+    if (this.route === 'payment') {
+      const isAdmin = this.session!.user.role === 'ADMIN';
+      const isAdFree = Boolean(this.session!.subscription.isAdFreeLifetime);
+
+      const creditsHost = el('div', 'max-w-5xl mx-auto mb-6 space-y-3');
+      creditsHost.appendChild(
+        renderRewardedCreditsCard({
+          userId: this.session!.user.id,
+          isAdmin,
+          isAdFreeLifetime: isAdFree,
+          credits: this.signalCredits,
+          adMobConfig: this.overview?.adMob ?? null,
+          onCreditsUpdated: (next) => {
+            this.signalCredits = next;
+            this.render();
+          },
+          onGenerateSignalWithCredit: isAdmin ? undefined : () => this.launchFreeUserSignal(),
+          onOpenAdFreeModal: !isAdmin && !isAdFree ? () => this.showAdFreeModal() : undefined,
+        }),
+      );
+      if (this.freeSignalStatus) {
+        const st = el(
+          'div',
+          'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] px-4 py-3 text-xs font-mono text-[#F0D98A]',
+          this.freeSignalStatus,
+        );
+        st.setAttribute('data-free-signal-status', '1');
+        creditsHost.appendChild(st);
+      }
+      content.appendChild(creditsHost);
+
       content.appendChild(
         renderPaymentView({
           userName: this.session!.user.fullName,
@@ -742,9 +873,10 @@ export class NovexiaSaasShell {
           onPaymentConfirmed: (sub) => {
             this.session = { ...this.session!, subscription: sub };
             this.activeInvoice = null;
+            this.syncAdPolicy();
             this.banner = {
               kind: 'ok',
-              text: 'Paiement USDT confirmé sur la blockchain ! Votre accès Premium (30 jours) est actif.',
+              text: 'Paiement USDT confirmé ! NOVEXIA AD-FREE est activé à vie sur votre compte.',
             };
             this.route = 'premium';
             this.render();

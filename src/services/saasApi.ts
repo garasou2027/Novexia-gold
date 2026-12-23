@@ -1,5 +1,8 @@
 import type {
   AdminAuditLogDto,
+  AdMobMode,
+  AdMobSettingsDto,
+  AdRewardEventDto,
   AppDistributionSettingsDto,
   AuthSessionPayload,
   ManualPaymentRequestDto,
@@ -7,9 +10,11 @@ import type {
   PaymentInvoiceDto,
   PaymentTransactionDto,
   ProfileDto,
+  PublicAdMobConfigDto,
   PublicAppDistributionDto,
   PublicUserDto,
   SavedSignalDto,
+  SignalCreditsDto,
   SubscriptionDto,
   UsdtNetwork,
   WalletSettingDto,
@@ -85,7 +90,10 @@ export interface PublicOverviewDto {
   brand: string;
   instrument: string;
   priceUsd: number;
-  durationDays: number;
+  billingType?: 'one_time_lifetime';
+  durationDays: number | null;
+  dailyFreeAttempts?: number;
+  maxDailyAdRewards?: number;
   networks: Array<{
     network: UsdtNetwork;
     chainName: string;
@@ -96,14 +104,22 @@ export interface PublicOverviewDto {
   adminBootstrapRequired: boolean;
   smtpConfigured: boolean;
   appDistribution: PublicAppDistributionDto;
+  adMob?: PublicAdMobConfigDto;
 }
 
 export interface AdminStatsDto {
   totalClients: number;
+  freeClients: number;
+  adFreeClients: number;
+  legacyActiveSubscriptions: number;
   activePremium: number;
   expiredSubscriptions: number;
+  totalPaymentRequests: number;
   pendingPayments: number;
+  approvedPayments: number;
+  rejectedPayments: number;
   confirmedPayments: number;
+  totalAdFreeRevenueUsdt: number;
   totalRevenueUsdt: number;
   revenueHistory: Array<{
     dateUtc: string;
@@ -208,7 +224,8 @@ export const saasApi = {
 
   getPaymentNetworks(): Promise<{
     priceUsd: number;
-    durationDays: number;
+    billingType?: 'one_time_lifetime';
+    durationDays: number | null;
     networks: Array<{
       network: UsdtNetwork;
       chainName: string;
@@ -300,7 +317,7 @@ export const saasApi = {
   updateAdminSubscription(
     userId: string,
     patch: {
-      action: 'ACTIVATE' | 'EXTEND_DAYS' | 'SET_DATES' | 'SUSPEND' | 'REVOKE';
+      action: 'GRANT_AD_FREE' | 'REVOKE_AD_FREE' | 'ACTIVATE' | 'EXTEND_DAYS' | 'SET_DATES' | 'SUSPEND' | 'REVOKE';
       days?: number;
       startAtIso?: string;
       expiresAtIso?: string;
@@ -468,5 +485,45 @@ export const saasApi = {
     return saasFetch('/api/saas/admin/app-settings/uploaded-apk', {
       method: 'DELETE',
     });
+  },
+
+  getAdminAdMobSettings(): Promise<{
+    settings: AdMobSettingsDto;
+    publicConfig: PublicAdMobConfigDto;
+  }> {
+    return saasFetch('/api/saas/admin/admob');
+  },
+
+  updateAdminAdMobSettings(patch: {
+    enabled?: boolean;
+    mode?: AdMobMode;
+    hideForPremium?: boolean;
+    bannerEnabled?: boolean;
+    interstitialEnabled?: boolean;
+    rewardedEnabled?: boolean;
+    requireConsent?: boolean;
+    androidAppId?: string;
+    bannerUnitId?: string;
+    interstitialUnitId?: string;
+    rewardedUnitId?: string;
+    interstitialCooldownSec?: number;
+    minNavTransitionsBeforeInterstitial?: number;
+    maxInterstitialsPerSession?: number;
+  }): Promise<{
+    settings: AdMobSettingsDto;
+    publicConfig: PublicAdMobConfigDto;
+  }> {
+    return saasFetch('/api/saas/admin/admob', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  getRewardCredits(): Promise<{
+    credits: SignalCreditsDto;
+    recentEvents: AdRewardEventDto[];
+    adMob: PublicAdMobConfigDto;
+  }> {
+    return saasFetch('/api/saas/rewards/credits');
   },
 };

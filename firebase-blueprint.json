@@ -31,14 +31,21 @@
     },
     "Subscription": {
       "title": "Subscription",
-      "description": "Server-controlled 9 USD / 30 days Premium subscription state.",
+      "description": "Server-controlled Freemium / lifetime NOVEXIA AD-FREE (15 USD one-time) entitlement state.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "status": { "type": "string", "enum": ["FREE", "PENDING_PAYMENT", "ACTIVE", "EXPIRED", "SUSPENDED", "PAYMENT_REVIEW"] },
+        "status": { "type": "string", "enum": ["FREE", "PENDING_PAYMENT", "AD_FREE", "ACTIVE", "EXPIRED", "SUSPENDED", "PAYMENT_REVIEW"] },
+        "entitlementType": { "type": "string", "enum": ["free", "lifetime", "legacy_subscription"] },
         "priceUsd": { "type": "number" },
+        "adsEnabled": { "type": "boolean" },
+        "purchasedAt": { "type": "string", "format": "date-time" },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "network": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
+        "txId": { "type": "string", "maxLength": 128 },
+        "amountPaidUsdt": { "type": "number" },
         "startAt": { "type": "string", "format": "date-time" },
-        "expiresAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": ["string", "null"], "format": "date-time" },
         "adminNote": { "type": "string", "maxLength": 500 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -129,6 +136,7 @@
             "PAYMENT_REJECTED",
             "PAYMENT_RECEIVED",
             "PAYMENT_CONFIRMED",
+            "AD_FREE_ACTIVATED",
             "SUBSCRIPTION_ACTIVATED",
             "SUBSCRIPTION_EXPIRING",
             "SUBSCRIPTION_EXPIRED",
@@ -162,6 +170,63 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "userName", "userEmail", "network", "walletAddress", "amountUsdt", "txId", "status", "createdAt"]
+    },
+    "AdMobSettings": {
+      "title": "AdMobSettings",
+      "description": "Admin-managed Google AdMob monetization settings for the native Android APK build (never fakes web ads).",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["test", "production"] },
+        "hideForPremium": { "type": "boolean" },
+        "bannerEnabled": { "type": "boolean" },
+        "interstitialEnabled": { "type": "boolean" },
+        "rewardedEnabled": { "type": "boolean" },
+        "requireConsent": { "type": "boolean" },
+        "androidAppId": { "type": "string", "maxLength": 80 },
+        "bannerUnitId": { "type": "string", "maxLength": 80 },
+        "interstitialUnitId": { "type": "string", "maxLength": 80 },
+        "rewardedUnitId": { "type": "string", "maxLength": 80 },
+        "interstitialCooldownSec": { "type": "number" },
+        "minNavTransitionsBeforeInterstitial": { "type": "number" },
+        "maxInterstitialsPerSession": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "mode", "hideForPremium", "bannerEnabled", "interstitialEnabled", "rewardedEnabled", "requireConsent", "updatedAt"]
+    },
+    "SignalCredits": {
+      "title": "SignalCredits",
+      "description": "Server-controlled daily free signal attempt and SSV rewarded ad credit counters per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "available": { "type": "number" },
+        "adsWatched": { "type": "number" },
+        "earned": { "type": "number" },
+        "used": { "type": "number" },
+        "dailyDateUtc": { "type": "string", "maxLength": 16 },
+        "dailyFreeUsed": { "type": "number" },
+        "dailyRewardsEarned": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "available", "adsWatched", "earned", "used", "updatedAt"]
+    },
+    "AdRewardEvent": {
+      "title": "AdRewardEvent",
+      "description": "Immutable idempotent Google AdMob SSV verified reward event keyed by transaction_id.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adUnitId": { "type": "string", "maxLength": 128 },
+        "network": { "type": "string", "maxLength": 64 },
+        "source": { "type": "string", "enum": ["ADMOB_SSV"] },
+        "status": { "type": "string", "enum": ["CREDITED", "DUPLICATE", "REJECTED", "REJECTED_CAP"] },
+        "rewardAmount": { "type": "number" },
+        "rewardItem": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "source", "status", "rewardAmount", "createdAt"]
     }
   },
   "firestore": {
@@ -175,6 +240,9 @@
     "/admin_audit_logs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Immutable admin audit log." },
     "/signal_history/{signalId}": { "schema": { "$ref": "#/entities/SignalHistory" }, "description": "Per-user saved XAUUSD signals." },
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Per-user billing, payment validation, and expiry alerts." },
-    "/manual_payment_requests/{requestId}": { "schema": { "$ref": "#/entities/ManualPaymentRequest" }, "description": "Client-submitted manual USDT TXID requests. Clients may create PENDING_VALIDATION only and read their own; updates/approvals strictly server-side." }
+    "/manual_payment_requests/{requestId}": { "schema": { "$ref": "#/entities/ManualPaymentRequest" }, "description": "Client-submitted manual USDT TXID requests. Clients may create PENDING_VALIDATION only and read their own; updates/approvals strictly server-side." },
+    "/admob_settings/{configId}": { "schema": { "$ref": "#/entities/AdMobSettings" }, "description": "Admin-managed Google AdMob settings for native Android APK. Client read-only on global doc; mutations strictly server/admin only." },
+    "/signal_credits/{userId}": { "schema": { "$ref": "#/entities/SignalCredits" }, "description": "Read-only for owner/admin; mutations strictly server-side via Cloud Functions SSV and signal consumption." },
+    "/ad_reward_events/{eventId}": { "schema": { "$ref": "#/entities/AdRewardEvent" }, "description": "Immutable SSV reward ledger keyed by AdMob transaction_id; writes strictly server-side only." }
   }
 }

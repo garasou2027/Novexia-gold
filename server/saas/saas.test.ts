@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OFFICIAL_USDT_CONTRACTS, SUBSCRIPTION_DURATION_MS, SUBSCRIPTION_PRICE_USD } from '../../src/saas/types.ts';
+import { AD_FREE_PRICE_USD, OFFICIAL_USDT_CONTRACTS, SUBSCRIPTION_PRICE_USD } from '../../src/saas/types.ts';
 import { verifyUsdtOnChain } from './blockchainVerifier.ts';
 import {
   SlidingRateLimiter,
@@ -131,7 +131,7 @@ test('Scenario 9 & 10: Wallet validation & unconfigured network refuses invoice 
   assert.deepEqual(store.createInvoice(reg.user.id, 'TRC20'), { error: 'NETWORK_UNAVAILABLE' });
 });
 
-test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer and rejects invalid/underpaid', async () => {
+test('Scenario 11: Real on-chain TRC20 verifier confirms valid 15 USDT transfer and rejects invalid/underpaid', async () => {
   const validFetch = mkMockFetch((url) => {
     if (url.includes('/events')) {
       return new Response(
@@ -141,7 +141,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
               event_name: 'Transfer',
               contract_address: OFFICIAL_USDT_CONTRACTS.TRC20.tokenContract,
               block_number: 1000,
-              result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '9000000' },
+              result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '15000000' },
             },
           ],
         }),
@@ -159,10 +159,10 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
     fetcher: validFetch,
   });
   assert.equal(ok.status, 'CONFIRMED');
-  assert.equal(ok.amountUsdt, 9);
+  assert.equal(ok.amountUsdt, AD_FREE_PRICE_USD);
   assert.equal(ok.confirmations, 26);
 
-  // Underpaid TRC20 (8.50 USDT)
+  // Underpaid TRC20 (9.00 USDT < 15.00 USDT)
   const underpaidFetch = mkMockFetch((url) => {
     if (url.includes('/events')) {
       return new Response(
@@ -172,7 +172,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
               event_name: 'Transfer',
               contract_address: OFFICIAL_USDT_CONTRACTS.TRC20.tokenContract,
               block_number: 1000,
-              result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '8500000' },
+              result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '9000000' },
             },
           ],
         }),
@@ -184,7 +184,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
     network: 'TRC20',
     txHash: TRON_TX,
     expectedRecipient: VALID_TRC20_ADDR,
-    expectedAmountUsdt: 9,
+    expectedAmountUsdt: AD_FREE_PRICE_USD,
     minConfirmations: 19,
     fetcher: underpaidFetch,
   });
@@ -199,7 +199,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
             event_name: 'Transfer',
             contract_address: 'TFakeTokenContract1111111111111111',
             block_number: 1000,
-            result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '9000000' },
+            result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '15000000' },
           },
         ],
       }),
@@ -209,7 +209,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
     network: 'TRC20',
     txHash: TRON_TX,
     expectedRecipient: VALID_TRC20_ADDR,
-    expectedAmountUsdt: 9,
+    expectedAmountUsdt: AD_FREE_PRICE_USD,
     minConfirmations: 19,
     fetcher: fakeContractFetch,
   });
@@ -217,7 +217,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 9 USDT transfer a
 });
 
 test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verification, wrong recipient, unconfirmed & outage', async () => {
-  // BEP20 valid 9 * 10^18
+  // BEP20 valid 15 * 10^18
   const bepOkFetch = mkMockFetch((_url, init) => {
     const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
     if (body.method === 'eth_getTransactionReceipt') {
@@ -230,7 +230,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
               {
                 address: OFFICIAL_USDT_CONTRACTS.BEP20.tokenContract,
                 topics: [ERC20_TRANSFER_TOPIC, padEvmTopic(OTHER_EVM_ADDR), padEvmTopic(VALID_EVM_ADDR)],
-                data: encodeUint256(9n * 10n ** 18n),
+                data: encodeUint256(15n * 10n ** 18n),
               },
             ],
           },
@@ -243,12 +243,12 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
     network: 'BEP20',
     txHash: EVM_TX,
     expectedRecipient: VALID_EVM_ADDR,
-    expectedAmountUsdt: 9,
+    expectedAmountUsdt: AD_FREE_PRICE_USD,
     minConfirmations: 15,
     fetcher: bepOkFetch,
   });
   assert.equal(bepOk.status, 'CONFIRMED');
-  assert.equal(bepOk.amountUsdt, 9);
+  assert.equal(bepOk.amountUsdt, 15);
 
   // ERC20 wrong recipient
   const ercWrongRec = mkMockFetch((_url, init) => {
@@ -263,7 +263,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
               {
                 address: OFFICIAL_USDT_CONTRACTS.ERC20.tokenContract,
                 topics: [ERC20_TRANSFER_TOPIC, padEvmTopic(OTHER_EVM_ADDR), padEvmTopic(OTHER_EVM_ADDR)],
-                data: encodeUint256(9_000_000n),
+                data: encodeUint256(15_000_000n),
               },
             ],
           },
@@ -276,7 +276,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
     network: 'ERC20',
     txHash: EVM_TX,
     expectedRecipient: VALID_EVM_ADDR,
-    expectedAmountUsdt: 9,
+    expectedAmountUsdt: AD_FREE_PRICE_USD,
     minConfirmations: 12,
     fetcher: ercWrongRec,
   });
@@ -295,7 +295,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
               {
                 address: OFFICIAL_USDT_CONTRACTS.ERC20.tokenContract,
                 topics: [ERC20_TRANSFER_TOPIC, padEvmTopic(OTHER_EVM_ADDR), padEvmTopic(VALID_EVM_ADDR)],
-                data: encodeUint256(9_000_000n),
+                data: encodeUint256(15_000_000n),
               },
             ],
           },
@@ -308,7 +308,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
     network: 'ERC20',
     txHash: EVM_TX,
     expectedRecipient: VALID_EVM_ADDR,
-    expectedAmountUsdt: 9,
+    expectedAmountUsdt: AD_FREE_PRICE_USD,
     minConfirmations: 12,
     fetcher: ercLowConf,
   });
@@ -320,14 +320,14 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
     network: 'ERC20',
     txHash: EVM_TX,
     expectedRecipient: VALID_EVM_ADDR,
-    expectedAmountUsdt: 9,
+    expectedAmountUsdt: AD_FREE_PRICE_USD,
     minConfirmations: 12,
     fetcher: outageFetch,
   });
   assert.equal(out.status, 'PENDING_VERIFICATION');
 });
 
-test('Scenario 14–20: Duplicate txHash anti-double-spend, idempotent 30d activation, auto-expiry, renewal, admin audit & stats', () => {
+test('Scenario 14–20: Duplicate txHash anti-double-spend, lifetime AD-FREE persistence (no expiry), admin GRANT/REVOKE & stats', () => {
   const store = new SaasStore({ disableDisk: true });
   const t0 = Date.UTC(2026, 2, 1, 10, 0, 0);
   const admin = store.claimFirstAdmin({ email: 'admin@novexia.test', fullName: 'Admin', password: 'AdminPassword1' });
@@ -338,18 +338,24 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, idempotent 30d activ
   const u2 = store.registerUser({ email: 'u2@example.com', fullName: 'User Two', password: 'Password123', nowMs: t0 });
   assert.ok('user' in u1 && 'user' in u2);
 
+  // Default account is FREE with ads enabled
+  const initialSub = store.getSubscription(u1.user.id, t0);
+  assert.equal(initialSub.status, 'FREE');
+  assert.equal(initialSub.isAdFreeLifetime, false);
+  assert.equal(initialSub.adsEnabled, true);
+
   const inv1 = store.createInvoice(u1.user.id, 'TRC20', t0);
   const inv2 = store.createInvoice(u2.user.id, 'TRC20', t0);
   assert.ok('invoice' in inv1 && 'invoice' in inv2);
 
-  // Confirm u1
+  // Confirm u1 for 15 USDT lifetime AD_FREE
   const rec1 = store.recordPaymentVerification({
     invoiceId: inv1.invoice.id,
     network: 'TRC20',
     txHash: TRON_TX,
     fromAddress: 'TFrom',
     toAddress: VALID_TRC20_ADDR,
-    amountUsdt: 9,
+    amountUsdt: 15,
     confirmations: 25,
     blockNumber: 1000,
     status: 'CONFIRMED',
@@ -357,25 +363,12 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, idempotent 30d activ
     nowMs: t0,
   });
   assert.equal(rec1.ok, true);
-  assert.equal(rec1.subscription.isPremiumActive, true);
-  assert.equal(rec1.subscription.expiresAtMs, t0 + SUBSCRIPTION_DURATION_MS);
-
-  // Idempotent retry on same invoice MUST NOT add another 30 days
-  const rec1Retry = store.recordPaymentVerification({
-    invoiceId: inv1.invoice.id,
-    network: 'TRC20',
-    txHash: TRON_TX,
-    fromAddress: 'TFrom',
-    toAddress: VALID_TRC20_ADDR,
-    amountUsdt: 9,
-    confirmations: 30,
-    blockNumber: 1000,
-    status: 'CONFIRMED',
-    summary: 'OK',
-    nowMs: t0 + 10_000,
-  });
-  assert.equal(rec1Retry.ok, true);
-  assert.equal(rec1Retry.subscription.expiresAtMs, t0 + SUBSCRIPTION_DURATION_MS);
+  assert.equal(rec1.subscription.status, 'AD_FREE');
+  assert.equal(rec1.subscription.isAdFreeLifetime, true);
+  assert.equal(rec1.subscription.entitlementType, 'lifetime');
+  assert.equal(rec1.subscription.adsEnabled, false);
+  assert.equal(rec1.subscription.expiresAtMs, null);
+  assert.equal(rec1.subscription.expiresAtUtc, null);
 
   // Double-spend attempt by u2 with SAME txHash must be rejected!
   const dup = store.recordPaymentVerification({
@@ -384,7 +377,7 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, idempotent 30d activ
     txHash: TRON_TX,
     fromAddress: 'TFrom',
     toAddress: VALID_TRC20_ADDR,
-    amountUsdt: 9,
+    amountUsdt: 15,
     confirmations: 30,
     blockNumber: 1000,
     status: 'CONFIRMED',
@@ -393,54 +386,38 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, idempotent 30d activ
   });
   assert.equal(dup.ok, false);
   assert.equal(dup.duplicate, true);
-  assert.equal(store.hasActivePremium(u2.user.id, t0 + 20_000), false);
+  assert.equal(store.hasAdFreeLifetime(u2.user.id), false);
 
-  // Expiring soon alert at day 28
-  const day28 = t0 + 28 * 24 * 60 * 60 * 1000;
-  const subDay28 = store.getSubscription(u1.user.id, day28);
-  assert.equal(subDay28.isPremiumActive, true);
-  assert.equal(subDay28.isExpiringSoon, true);
+  // Lifetime AD_FREE NEVER expires (check +10 years later) and persists across re-login
+  const tenYearsLater = t0 + 10 * 365 * 24 * 60 * 60 * 1000;
+  const subTenYears = store.getSubscription(u1.user.id, tenYearsLater);
+  assert.equal(subTenYears.status, 'AD_FREE');
+  assert.equal(subTenYears.isAdFreeLifetime, true);
+  assert.equal(subTenYears.adsEnabled, false);
+  assert.equal(subTenYears.expiresAtMs, null);
+  assert.equal(subTenYears.isExpiringSoon, false);
 
-  // Auto-expiration after day 30
-  const day31 = t0 + 31 * 24 * 60 * 60 * 1000;
-  const expiredSub = store.getSubscription(u1.user.id, day31);
-  assert.equal(expiredSub.status, 'EXPIRED');
-  assert.equal(expiredSub.isPremiumActive, false);
-  assert.equal(store.hasActivePremium(u1.user.id, day31), false);
+  const relogin = store.verifyCredentials('u1@example.com', 'Password123', tenYearsLater);
+  assert.ok('user' in relogin);
+  assert.equal(store.getSubscription(relogin.user.id, tenYearsLater).isAdFreeLifetime, true);
 
-  // Renewal extends 30 days from day31
-  const invRenew = store.createInvoice(u1.user.id, 'TRC20', day31);
-  assert.ok('invoice' in invRenew);
-  const renewed = store.recordPaymentVerification({
-    invoiceId: invRenew.invoice.id,
-    network: 'TRC20',
-    txHash: 'c'.repeat(64),
-    fromAddress: 'TFrom',
-    toAddress: VALID_TRC20_ADDR,
-    amountUsdt: 9,
-    confirmations: 25,
-    blockNumber: 2000,
-    status: 'CONFIRMED',
-    summary: 'Renewed',
-    nowMs: day31,
-  });
-  assert.equal(renewed.ok, true);
-  assert.equal(renewed.subscription.expiresAtMs, day31 + SUBSCRIPTION_DURATION_MS);
+  // Explicit admin GRANT_AD_FREE and REVOKE_AD_FREE
+  const granted = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'GRANT_AD_FREE', note: 'VIP' }, tenYearsLater);
+  assert.ok(granted && granted.isAdFreeLifetime && !granted.adsEnabled && granted.expiresAtMs === null);
 
-  // Manual admin extension + stats + audit logs
-  const ext = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'ACTIVATE', days: 15, note: 'Promo VIP' }, day31);
-  assert.ok(ext && ext.isPremiumActive);
-  assert.equal(ext.daysRemaining, 15);
-  assert.equal(ext.adminNote, 'Promo VIP');
-
-  const stats = store.adminGetStats(day31);
+  const stats = store.adminGetStats(tenYearsLater);
   assert.equal(stats.totalClients, 2);
-  assert.equal(stats.activePremium, 2);
-  assert.equal(stats.confirmedPayments, 2);
-  assert.equal(stats.totalRevenueUsdt, 18);
+  assert.equal(stats.adFreeClients, 2);
+  assert.equal(stats.freeClients, 0);
+  assert.equal(stats.approvedPayments, 1);
+  assert.equal(stats.totalAdFreeRevenueUsdt, 15);
+
+  const revoked = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'REVOKE_AD_FREE', note: 'Reset' }, tenYearsLater);
+  assert.ok(revoked && !revoked.isAdFreeLifetime && revoked.adsEnabled && revoked.status === 'FREE');
 
   const logs = store.adminListAuditLogs();
   assert.ok(logs.some((l) => l.action === 'ADMIN_CLAIMED'));
   assert.ok(logs.some((l) => l.action === 'WALLET_UPDATED'));
-  assert.ok(logs.some((l) => l.action === 'SUB_ACTIVATE'));
+  assert.ok(logs.some((l) => l.action === 'SUB_GRANT_AD_FREE'));
+  assert.ok(logs.some((l) => l.action === 'SUB_REVOKE_AD_FREE'));
 });
