@@ -3,12 +3,14 @@ import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { adMobService } from '../services/adMobService.ts';
 import { TIMEFRAMES, type Timeframe } from '../xauusd/types.ts';
-import type {
-  NotificationDto,
-  PaymentInvoiceDto,
-  ProfileDto,
-  PublicUserDto,
-  SubscriptionDto,
+import { openDeleteAccountModal } from './privacyAndDeletion.ts';
+import {
+  isAdminOnlyNotificationKind,
+  type NotificationDto,
+  type PaymentInvoiceDto,
+  type ProfileDto,
+  type PublicUserDto,
+  type SubscriptionDto,
 } from '../saas/types.ts';
 
 export function renderProfileView(options: {
@@ -20,6 +22,8 @@ export function renderProfileView(options: {
   onProfileUpdated: (profile: ProfileDto) => void;
   onRenew: () => void;
   onLogout: () => void;
+  onAccountDeleted?: () => void;
+  onOpenPrivacy?: () => void;
 }): HTMLElement {
   const wrap = el('div', 'max-w-5xl mx-auto space-y-5');
 
@@ -138,15 +142,19 @@ export function renderProfileView(options: {
   grid.append(subCard, prefCard);
   wrap.appendChild(grid);
 
-  // Notifications
+  // Notifications (defense-in-depth: hide admin-only notifications from non-admin users)
+  const visibleNotifs =
+    options.user.role === 'ADMIN'
+      ? options.notifications
+      : options.notifications.filter((n) => !isAdminOnlyNotificationKind(n.kind));
   const notifCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-3');
   const nHead = el('div', 'flex items-center justify-between');
   nHead.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', t('prof.notifsTitle')));
   notifCard.appendChild(nHead);
-  if (options.notifications.length === 0) {
+  if (visibleNotifs.length === 0) {
     notifCard.appendChild(el('p', 'text-xs text-[#94A3B8]', t('prof.noNotifs')));
   } else {
-    for (const n of options.notifications.slice(0, 12)) {
+    for (const n of visibleNotifs.slice(0, 12)) {
       const item = el('div', 'py-2 border-b border-white/[0.06] text-xs');
       item.append(
         el('div', 'flex items-center justify-between gap-2 font-semibold text-white', n.title),
@@ -204,6 +212,51 @@ export function renderProfileView(options: {
     consentCard.append(statusEl, cBtns);
     wrap.appendChild(consentCard);
   }
+
+  // Privacy & Permanent Account Deletion (Google Play Readiness)
+  const dangerCard = el('section', 'rounded-2xl border border-[#EF4444]/35 bg-[#0D1119] p-6 space-y-3');
+  dangerCard.append(
+    el(
+      'span',
+      'inline-flex items-center px-2.5 py-0.5 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D] text-[10px] font-bold',
+      t('privacy.playStatusBadge'),
+    ),
+    el('h3', 'font-[Manrope] text-sm font-bold text-white', t('del.title')),
+    el('p', 'text-xs text-[#94A3B8] leading-relaxed', t('del.subtitle')),
+  );
+  const dBtns = el('div', 'flex flex-wrap items-center gap-2.5 pt-1');
+  const deleteBtn = el(
+    'button',
+    'px-4 py-2 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/45 text-[#FCA5A5] text-xs font-extrabold hover:bg-[#EF4444]/25 cursor-pointer',
+    t('del.openBtn'),
+  );
+  deleteBtn.type = 'button';
+  deleteBtn.addEventListener('click', () => {
+    openDeleteAccountModal({
+      email: options.user.email,
+      onDeleted: () => {
+        if (options.onAccountDeleted) {
+          options.onAccountDeleted();
+        } else {
+          options.onLogout();
+        }
+      },
+    });
+  });
+  dBtns.appendChild(deleteBtn);
+
+  if (options.onOpenPrivacy) {
+    const privBtn = el(
+      'button',
+      'px-4 py-2 rounded-lg border border-white/[0.14] text-[#CBD5E1] text-xs font-semibold hover:text-white hover:border-[#D4AF37]/45 cursor-pointer',
+      t('privacy.link'),
+    );
+    privBtn.type = 'button';
+    privBtn.addEventListener('click', options.onOpenPrivacy);
+    dBtns.appendChild(privBtn);
+  }
+  dangerCard.appendChild(dBtns);
+  wrap.appendChild(dangerCard);
 
   return wrap;
 }

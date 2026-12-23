@@ -1,6 +1,6 @@
 import { el } from './dom.ts';
 import { t } from '../i18n/index.ts';
-import type { NotificationDto } from '../saas/types.ts';
+import { isAdminOnlyNotificationKind, type NotificationDto } from '../saas/types.ts';
 
 function notifStyle(kind: NotificationDto['kind']): { badge: string; cls: string } {
   switch (kind) {
@@ -8,6 +8,11 @@ function notifStyle(kind: NotificationDto['kind']): { badge: string; cls: string
       return {
         badge: t('notif.badgeNew'),
         cls: 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F0D98A]',
+      };
+    case 'DELETION_REQUEST_SUBMITTED':
+      return {
+        badge: t('notif.badgeDeletion'),
+        cls: 'border-[#EF4444]/50 bg-[#EF4444]/15 text-[#FCA5A5]',
       };
     case 'PAYMENT_APPROVED':
     case 'PAYMENT_CONFIRMED':
@@ -51,11 +56,15 @@ function notifStyle(kind: NotificationDto['kind']): { badge: string; cls: string
 
 export function renderNotificationCenterPanel(options: {
   notifications: NotificationDto[];
+  isAdmin?: boolean;
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => void;
   onClose: () => void;
 }): HTMLElement {
-  const unread = options.notifications.filter((n) => !n.read).length;
+  const visible = options.isAdmin
+    ? options.notifications
+    : options.notifications.filter((n) => !isAdminOnlyNotificationKind(n.kind));
+  const unread = visible.filter((n) => !n.read).length;
 
   const panel = el(
     'div',
@@ -102,10 +111,10 @@ export function renderNotificationCenterPanel(options: {
   panel.appendChild(head);
 
   const body = el('div', 'max-h-[420px] overflow-y-auto divide-y divide-white/[0.06]');
-  if (options.notifications.length === 0) {
+  if (visible.length === 0) {
     body.appendChild(el('div', 'p-6 text-center text-xs text-[#94A3B8]', t('notif.empty')));
   } else {
-    for (const n of options.notifications.slice(0, 40)) {
+    for (const n of visible.slice(0, 40)) {
       const style = notifStyle(n.kind);
       const item = el(
         'div',

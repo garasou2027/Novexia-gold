@@ -3,6 +3,7 @@ import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import {
   GOOGLE_ADMOB_TEST_IDS,
+  type AccountDeletionRequestDto,
   type AdminAuditLogDto,
   type AdMobMode,
   type AdMobSettingsDto,
@@ -17,7 +18,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'app' | 'admob' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -100,6 +101,8 @@ export class AdminPanelController {
   private wallets: WalletSettingDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
   private adMobSettings: AdMobSettingsDto | null = null;
+  private deletionRequests: AccountDeletionRequestDto[] = [];
+  private pendingDeletionCount = 0;
   private logs: AdminAuditLogDto[] = [];
   private message: { kind: 'ok' | 'err'; text: string } | null = null;
   private host: HTMLElement | null = null;
@@ -122,7 +125,7 @@ export class AdminPanelController {
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, payRes, mprRes, walRes, appRes, adMobRes, logRes] = await Promise.all([
+      const [stats, usersRes, payRes, mprRes, walRes, appRes, adMobRes, delRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
         saasApi.getAdminPayments(),
@@ -130,6 +133,7 @@ export class AdminPanelController {
         saasApi.getAdminWallets(),
         saasApi.getAdminAppSettings(),
         saasApi.getAdminAdMobSettings(),
+        saasApi.getAdminDeletionRequests(),
         saasApi.getAdminAuditLogs(),
       ]);
       this.stats = stats;
@@ -137,10 +141,12 @@ export class AdminPanelController {
       this.payments = payRes;
       this.manualRequests = mprRes.requests;
       this.pendingManualCount = mprRes.pendingCount;
-      this.onPendingCountChanged?.(this.pendingManualCount);
+      this.onPendingCountChanged?.(this.pendingManualCount + delRes.pendingCount);
       this.wallets = walRes.wallets;
       this.appSettings = appRes.settings;
       this.adMobSettings = adMobRes.settings;
+      this.deletionRequests = delRes.requests;
+      this.pendingDeletionCount = delRes.pendingCount;
       this.logs = logRes.logs;
     } catch (err) {
       this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Accès administrateur refusé.' };
@@ -243,6 +249,7 @@ export class AdminPanelController {
       { id: 'wallets', label: t('adm.tabWallets') },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: t('adm.tabAdMob') },
+      { id: 'deletions', label: t('adm.tabDeletions'), badge: this.pendingDeletionCount },
       { id: 'audit', label: t('adm.tabAudit') },
     ];
     for (const t of tabs) {
@@ -1093,6 +1100,106 @@ export class AdminPanelController {
         }
       });
       box.appendChild(saveBtn);
+      wrap.appendChild(box);
+    } else if (this.subTab === 'deletions') {
+      const box = el('section', 'rounded-xl border border-[#EF4444]/30 bg-[#0D1119] p-5 space-y-4');
+      box.append(
+        el('h3', 'font-[Manrope] text-sm font-extrabold text-white', t('adm.tabDeletions')),
+        el(
+          'p',
+          'text-xs text-[#94A3B8] leading-relaxed',
+          'Demandes issues du formulaire web public ou suppressions directes effectuées dans l’application. Les adresses e-mail des comptes déjà supprimés sont automatiquement anonymisées.',
+        ),
+      );
+      if (this.deletionRequests.length === 0) {
+        box.appendChild(el('p', 'text-xs text-[#94A3B8]', 'Aucune demande de suppression enregistrée.'));
+      } else {
+        for (const dr of this.deletionRequests) {
+          const isPending = dr.status === 'PENDING';
+          const card = el(
+            'div',
+            `rounded-xl p-4 border space-y-2.5 text-xs ${
+              isPending ? 'bg-[#06080D] border-[#EF4444]/40' : 'bg-[#06080D]/60 border-white/[0.08]'
+            }`,
+          );
+          const top = el('div', 'flex flex-wrap items-start justify-between gap-2');
+          const info = el('div', 'space-y-0.5');
+          info.append(
+            el('div', 'font-mono font-bold text-white break-all', dr.email),
+            el('div', 'text-[11px] text-[#94A3B8]', `Source : ${dr.source} · Créée : ${dr.createdAtUtc}`),
+          );
+          if (dr.reason) {
+            info.append(el('div', 'text-[11px] text-[#CBD5E1]', `Motif : ${dr.reason}`));
+          }
+          top.append(
+            info,
+            el(
+              'span',
+              `px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                dr.status === 'COMPLETED'
+                  ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]'
+                  : dr.status === 'REJECTED'
+                    ? 'border-white/[0.18] bg-white/[0.05] text-[#CBD5E1]'
+                    : 'border-[#EF4444]/45 bg-[#EF4444]/12 text-[#FCA5A5]'
+              }`,
+              dr.status,
+            ),
+          );
+          card.appendChild(top);
+
+          if (isPending) {
+            const noteIn = document.createElement('input');
+            noteIn.type = 'text';
+            noteIn.placeholder = 'Note de résolution (optionnel)…';
+            noteIn.className = 'w-full px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.14] text-xs text-white';
+
+            const btns = el('div', 'flex flex-wrap gap-2');
+            const doneBtn = el(
+              'button',
+              'px-3.5 py-2 rounded-lg bg-[#EF4444] text-white text-[11px] font-extrabold hover:bg-[#DC2626] cursor-pointer',
+              'Supprimer le compte & clôturer',
+            );
+            doneBtn.type = 'button';
+            doneBtn.addEventListener('click', async () => {
+              doneBtn.disabled = true;
+              try {
+                await saasApi.resolveAdminDeletionRequest(dr.id, 'COMPLETE', noteIn.value.trim());
+                this.message = { kind: 'ok', text: 'Demande traitée et compte/données supprimés.' };
+                await this.refreshData();
+                this.render();
+              } catch (err) {
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur traitement.' };
+                this.render();
+              }
+            });
+            const rejBtn = el(
+              'button',
+              'px-3.5 py-2 rounded-lg border border-white/[0.16] text-[#CBD5E1] text-[11px] font-semibold hover:bg-white/[0.05] cursor-pointer',
+              'Refuser la demande',
+            );
+            rejBtn.type = 'button';
+            rejBtn.addEventListener('click', async () => {
+              rejBtn.disabled = true;
+              try {
+                await saasApi.resolveAdminDeletionRequest(dr.id, 'REJECT', noteIn.value.trim());
+                this.message = { kind: 'ok', text: 'Demande de suppression refusée.' };
+                await this.refreshData();
+                this.render();
+              } catch (err) {
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur refus.' };
+                this.render();
+              }
+            });
+            btns.append(doneBtn, rejBtn);
+            card.append(noteIn, btns);
+          } else {
+            card.appendChild(
+              el('div', 'text-[11px] font-mono text-[#64748B]', `Clôturée par ${dr.resolvedBy ?? '—'} le ${dr.resolvedAtUtc ?? '—'} · ${dr.resolutionNote}`),
+            );
+          }
+          box.appendChild(card);
+        }
+      }
       wrap.appendChild(box);
     } else if (this.subTab === 'audit') {
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');

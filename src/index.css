@@ -126,25 +126,90 @@ body.xr-mode {
   }
 }
 
+@keyframes novexiaSweepReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
 @keyframes novexiaPulseRing {
   0% {
-    transform: scale(0.92);
-    opacity: 0.65;
+    transform: scale(0.88);
+    opacity: 0.85;
   }
   70% {
-    transform: scale(1.12);
+    transform: scale(1.24);
     opacity: 0;
   }
   100% {
-    transform: scale(1.12);
+    transform: scale(1.24);
     opacity: 0;
+  }
+}
+
+@keyframes novexiaCoreBreath {
+  0%, 100% {
+    box-shadow: 0 0 22px rgba(212, 175, 55, 0.28), inset 0 0 20px rgba(212, 175, 55, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 46px rgba(240, 217, 138, 0.62), inset 0 0 28px rgba(240, 217, 138, 0.28);
+  }
+}
+
+@keyframes novexiaShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
   }
 }
 
 @keyframes novexiaConfirmIn {
   0% {
     opacity: 0;
-    transform: translateY(8px) scale(0.99);
+    transform: translateY(12px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes novexiaGlowBurstBuy {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.45), 0 18px 60px -18px rgba(16, 185, 129, 0.45), inset 0 0 36px rgba(16, 185, 129, 0.08);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.78), 0 24px 80px -14px rgba(16, 185, 129, 0.7), inset 0 0 54px rgba(52, 211, 153, 0.14);
+  }
+}
+
+@keyframes novexiaGlowBurstSell {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.45), 0 18px 60px -18px rgba(239, 68, 68, 0.45), inset 0 0 36px rgba(239, 68, 68, 0.08);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.78), 0 24px 80px -14px rgba(239, 68, 68, 0.7), inset 0 0 54px rgba(248, 113, 113, 0.14);
+  }
+}
+
+@keyframes novexiaGlowBurstWait {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35), 0 16px 50px -22px rgba(245, 158, 11, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(252, 211, 77, 0.62), 0 20px 62px -18px rgba(245, 158, 11, 0.5);
+  }
+}
+
+@keyframes novexiaAsstIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
   }
   100% {
     opacity: 1;
@@ -153,33 +218,77 @@ body.xr-mode {
 }
 
 .novexia-radar-sweep {
-  background: conic-gradient(from 0deg, rgba(212, 175, 55, 0.42), rgba(212, 175, 55, 0.04) 35%, transparent 60%);
-  animation: novexiaSweep 2.6s linear infinite;
+  background: conic-gradient(
+    from 0deg,
+    rgba(240, 217, 138, 0.78),
+    rgba(212, 175, 55, 0.25) 28%,
+    rgba(56, 189, 248, 0.12) 48%,
+    transparent 65%
+  );
+  animation: novexiaSweep 1.9s linear infinite;
 }
 
 .novexia-radar-sweep-idle {
-  background: conic-gradient(from 0deg, rgba(212, 175, 55, 0.14), transparent 32%);
-  animation: novexiaSweep 14s linear infinite;
+  background: conic-gradient(
+    from 0deg,
+    rgba(240, 217, 138, 0.38),
+    rgba(212, 175, 55, 0.12) 24%,
+    transparent 45%
+  );
+  animation: novexiaSweep 10s linear infinite;
+}
+
+.novexia-orbit-reverse {
+  animation: novexiaSweepReverse 4.8s linear infinite;
 }
 
 .novexia-pulse-ring {
-  animation: novexiaPulseRing 2s ease-out infinite;
+  animation: novexiaPulseRing 1.7s ease-out infinite;
+}
+
+.novexia-pulse-ring-delayed {
+  animation: novexiaPulseRing 1.7s ease-out 0.85s infinite;
+}
+
+.novexia-core-luminous {
+  animation: novexiaCoreBreath 2.6s ease-in-out infinite;
+}
+
+.novexia-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    #b8911e 0%,
+    #f0d98a 30%,
+    #fff6d1 50%,
+    #38bdf8 70%,
+    #d4af37 100%
+  );
+  background-size: 200% 100%;
+  animation: novexiaShimmer 2.1s linear infinite;
 }
 
 .novexia-confirm-card {
-  animation: novexiaConfirmIn 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .novexia-glow-gold {
-  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.22), 0 18px 60px -24px rgba(212, 175, 55, 0.28);
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.32), 0 20px 72px -22px rgba(212, 175, 55, 0.42);
 }
 
 .novexia-glow-buy {
-  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35), 0 20px 64px -26px rgba(16, 185, 129, 0.38);
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, novexiaGlowBurstBuy 3.2s ease-in-out infinite;
 }
 
 .novexia-glow-sell {
-  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.35), 0 20px 64px -26px rgba(239, 68, 68, 0.38);
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, novexiaGlowBurstSell 3.2s ease-in-out infinite;
+}
+
+.novexia-glow-wait {
+  animation: novexiaConfirmIn 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, novexiaGlowBurstWait 3.6s ease-in-out infinite;
+}
+
+.novexia-asst-panel {
+  animation: novexiaAsstIn 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

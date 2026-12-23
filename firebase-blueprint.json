@@ -132,6 +132,7 @@
           "type": "string",
           "enum": [
             "PAYMENT_REQUEST_SUBMITTED",
+            "DELETION_REQUEST_SUBMITTED",
             "PAYMENT_APPROVED",
             "PAYMENT_REJECTED",
             "PAYMENT_RECEIVED",
@@ -227,6 +228,20 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "source", "status", "rewardAmount", "createdAt"]
+    },
+    "DeletionRequest": {
+      "title": "DeletionRequest",
+      "description": "Web or in-app account and personal data deletion request (server-managed, admin read-only).",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REJECTED"] },
+        "source": { "type": "string", "enum": ["IN_APP", "WEB_FORM"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "status", "source", "createdAt"]
     }
   },
   "firestore": {
@@ -243,6 +258,7 @@
     "/manual_payment_requests/{requestId}": { "schema": { "$ref": "#/entities/ManualPaymentRequest" }, "description": "Client-submitted manual USDT TXID requests. Clients may create PENDING_VALIDATION only and read their own; updates/approvals strictly server-side." },
     "/admob_settings/{configId}": { "schema": { "$ref": "#/entities/AdMobSettings" }, "description": "Admin-managed Google AdMob settings for native Android APK. Client read-only on global doc; mutations strictly server/admin only." },
     "/signal_credits/{userId}": { "schema": { "$ref": "#/entities/SignalCredits" }, "description": "Read-only for owner/admin; mutations strictly server-side via Cloud Functions SSV and signal consumption." },
-    "/ad_reward_events/{eventId}": { "schema": { "$ref": "#/entities/AdRewardEvent" }, "description": "Immutable SSV reward ledger keyed by AdMob transaction_id; writes strictly server-side only." }
+    "/ad_reward_events/{eventId}": { "schema": { "$ref": "#/entities/AdRewardEvent" }, "description": "Immutable SSV reward ledger keyed by AdMob transaction_id; writes strictly server-side only." },
+    "/deletion_requests/{requestId}": { "schema": { "$ref": "#/entities/DeletionRequest" }, "description": "Admin-only read queue for account deletion requests; writes strictly server-side only." }
   }
 }

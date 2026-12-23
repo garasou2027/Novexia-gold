@@ -8,6 +8,8 @@ export function renderLandingPage(options: {
   onRegister: () => void;
   onSubscribe: () => void;
   onOpenAdmin: () => void;
+  onOpenPrivacy?: () => void;
+  onOpenDeleteAccount?: () => void;
 }): HTMLElement {
   const root = el('div', 'min-h-screen bg-[#06080D] text-[#F8FAFC] flex flex-col overflow-x-clip');
   const dlData = options.overview?.appDistribution;
@@ -608,10 +610,24 @@ export function renderLandingPage(options: {
     'mt-auto border-t border-white/[0.08] px-4 sm:px-8 py-6 text-xs text-[#64748B] flex flex-wrap items-center justify-between gap-3 max-w-7xl w-full mx-auto',
   );
   footer.append(el('span', '', t('footer.copy')));
+  const footerLinks = el('div', 'flex flex-wrap items-center gap-4');
+  if (options.onOpenPrivacy) {
+    const privLink = el('button', 'text-[#94A3B8] hover:text-[#F0D98A] transition cursor-pointer', t('privacy.link'));
+    privLink.type = 'button';
+    privLink.addEventListener('click', options.onOpenPrivacy);
+    footerLinks.appendChild(privLink);
+  }
+  if (options.onOpenDeleteAccount) {
+    const delLink = el('button', 'text-[#94A3B8] hover:text-[#FCA5A5] transition cursor-pointer', t('privacy.deleteLink'));
+    delLink.type = 'button';
+    delLink.addEventListener('click', options.onOpenDeleteAccount);
+    footerLinks.appendChild(delLink);
+  }
   const admLink = el('button', 'text-[#64748B] hover:text-[#F0D98A] transition cursor-pointer', t('common.admin'));
   admLink.type = 'button';
   admLink.addEventListener('click', options.onOpenAdmin);
-  footer.appendChild(admLink);
+  footerLinks.appendChild(admLink);
+  footer.appendChild(footerLinks);
   root.appendChild(footer);
 
   return root;

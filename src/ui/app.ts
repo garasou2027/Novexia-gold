@@ -30,6 +30,7 @@ import {
   FIFTEEN_ANALYSIS_STEPS,
   renderSignalGeneratorView,
 } from './signalGenerator.ts';
+import { TradingAssistantWidget } from './tradingAssistantWidget.ts';
 import {
   applyLiveTickToCandles,
   evaluateWatchLevel,
@@ -122,6 +123,7 @@ export class NovexiaTerminalApp {
   private sseState: 'connecting' | 'connected' | 'disconnected' = 'connecting';
 
   private chartInstance: TradingViewXauusdChart | null = null;
+  private assistantWidget: TradingAssistantWidget | null = null;
   private clockTimer: number | null = null;
   private pollTimer: number | null = null;
   private eventSource: EventSource | null = null;
@@ -152,6 +154,32 @@ export class NovexiaTerminalApp {
     this.pollTimer = window.setInterval(() => {
       void this.refreshMarketData(false);
     }, 30_000);
+
+    // Mount floating 24/7 Trading-Only AI Assistant (7 languages, read-only snapshot)
+    this.assistantWidget = new TradingAssistantWidget({
+      getSnapshot: () => {
+        const a = this.analysisData;
+        const p = this.priceData?.quote?.price ?? a?.market_price ?? null;
+        if (!a && p === null) return null;
+        return {
+          symbol: 'XAUUSD',
+          timeframe: a?.timeframe ?? this.timeframe,
+          price: p,
+          direction: a?.direction,
+          entryZone: a?.entry_zone ? `${a.entry_zone.low.toFixed(2)}-${a.entry_zone.high.toFixed(2)}` : null,
+          stopLoss: a?.stop_loss ?? null,
+          tp1: a?.take_profit_1 ?? null,
+          tp2: a?.take_profit_2 ?? null,
+          tp3: a?.take_profit_3 ?? null,
+          riskReward: a?.risk_reward?.tp2 ?? null,
+          confluenceScore: a?.confluence_score?.total ?? null,
+          trendSummary: a?.trend_analysis?.dominant ?? null,
+          newsRisk: a?.news_risk?.level ?? null,
+          invalidation: a?.invalidation ?? null,
+        };
+      },
+    });
+    document.body.appendChild(this.assistantWidget.getElement());
   }
 
   dispose(): void {
@@ -160,6 +188,8 @@ export class NovexiaTerminalApp {
     this.stopStreamFn?.();
     this.eventSource?.close();
     this.chartInstance?.dispose();
+    this.assistantWidget?.dispose();
+    this.assistantWidget = null;
     adMobService.setAnalysisInProgress(false);
   }
 
@@ -704,6 +734,7 @@ export class NovexiaTerminalApp {
     if (this.analyzingStream) return;
     this.stopStreamFn?.();
     this.analyzingStream = true;
+    this.chartInstance?.setAnalyzing(true);
     adMobService.setAnalysisInProgress(true);
     this.analysisSteps = FIFTEEN_ANALYSIS_STEPS.map((s, idx) => ({
       ...s,
@@ -728,6 +759,7 @@ export class NovexiaTerminalApp {
         },
         onResult: (result) => {
           this.analyzingStream = false;
+          this.chartInstance?.setAnalyzing(false);
           adMobService.setAnalysisInProgress(false);
           this.analysisData = result;
           this.watchEval =
@@ -758,6 +790,7 @@ export class NovexiaTerminalApp {
         },
         onError: (msg) => {
           this.analyzingStream = false;
+          this.chartInstance?.setAnalyzing(false);
           adMobService.setAnalysisInProgress(false);
           this.errorMessage = msg;
           this.pushNotification('DATA_ISSUE', 'Erreur du pipeline d’analyse', msg);
@@ -1088,6 +1121,7 @@ export class NovexiaTerminalApp {
     addIndChip('FVG', disp.fvg, () => { disp.fvg = !disp.fvg; });
     addIndChip('Fib', disp.fibonacci, () => { disp.fibonacci = !disp.fibonacci; });
     addIndChip('Liq.', disp.liquidity, () => { disp.liquidity = !disp.liquidity; });
+    addIndChip(t('chart.aiVisuals'), disp.aiVisuals, () => { disp.aiVisuals = !disp.aiVisuals; });
 
     // OHLC Live Readout Strip + Signal Active/Expired Badge
     const ohlcRow = el(
@@ -1331,6 +1365,7 @@ export class NovexiaTerminalApp {
     });
     this.chartInstance.setData(candles, this.overlaysData, cachedBanner);
     this.chartInstance.setSignalOverlay({ analysis: this.analysisData, expired: signalExpired });
+    this.chartInstance.setAnalyzing(this.analyzingStream);
   }
 
   private renderQualityTab(): void {

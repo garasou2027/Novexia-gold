@@ -52,6 +52,10 @@ export class TradingViewXauusdChart {
   private cachedBannerEl: HTMLElement | null = null;
   private resizeObserver: ResizeObserver;
   private resizeRaf: number | null = null;
+  private overlayCanvas: HTMLCanvasElement | null = null;
+  private overlayRaf: number | null = null;
+  private isAnalyzing = false;
+  private scanPhase = 0;
   private lastWidth = 0;
   private lastHeight = 0;
   private onHover?: (payload: HoverCandlePayload) => void;
@@ -76,6 +80,8 @@ export class TradingViewXauusdChart {
         this.lastWidth = w;
         this.lastHeight = h;
         this.chart.applyOptions({ width: w, height: h });
+        this.syncOverlayCanvasSize(w, h);
+        this.scheduleOverlayDraw();
       });
     });
     this.resizeObserver.observe(container);
@@ -164,11 +170,289 @@ export class TradingViewXauusdChart {
       this.onHover({ candle: key !== null ? (this.candleMap.get(key) ?? null) : null });
     });
 
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      this.scheduleOverlayDraw();
+    });
+
+    this.ensureOverlayCanvas(width, height);
     this.populateMainSeries();
     this.rebuildIndicatorSeries();
     this.rebuildPriceLines();
     if (this.candles.length > 0 && this.prefs.options.autoScroll) {
       chart.timeScale().scrollToRealTime();
+    }
+    this.scheduleOverlayDraw();
+  }
+
+  setAnalyzing(active: boolean): void {
+    this.isAnalyzing = active;
+    if (active) {
+      this.scheduleOverlayDraw();
+    } else if (this.overlayRaf !== null) {
+      window.cancelAnimationFrame(this.overlayRaf);
+      this.overlayRaf = null;
+      this.drawAiOverlay();
+    }
+  }
+
+  private ensureOverlayCanvas(width: number, height: number): void {
+    if (!this.overlayCanvas) {
+      const c = document.createElement('canvas');
+      c.className = 'absolute inset-0 z-10 pointer-events-none';
+      c.setAttribute('aria-hidden', 'true');
+      c.setAttribute('data-ai-chart-overlay', '1');
+      if (getComputedStyle(this.container).position === 'static') {
+        this.container.style.position = 'relative';
+      }
+      this.container.appendChild(c);
+      this.overlayCanvas = c;
+    }
+    this.syncOverlayCanvasSize(width, height);
+  }
+
+  private syncOverlayCanvasSize(width: number, height: number): void {
+    if (!this.overlayCanvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.overlayCanvas.width = Math.max(1, Math.floor(width * dpr));
+    this.overlayCanvas.height = Math.max(1, Math.floor(height * dpr));
+    this.overlayCanvas.style.width = `${width}px`;
+    this.overlayCanvas.style.height = `${height}px`;
+  }
+
+  private scheduleOverlayDraw(): void {
+    if (this.overlayRaf !== null) return;
+    this.overlayRaf = window.requestAnimationFrame(() => {
+      this.overlayRaf = null;
+      this.drawAiOverlay();
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (this.isAnalyzing && !reduced && this.container.isConnected) {
+        this.scanPhase = (this.scanPhase + 0.018) % 1;
+        this.scheduleOverlayDraw();
+      }
+    });
+  }
+
+  private drawAiOverlay(): void {
+    const canvas = this.overlayCanvas;
+    if (!canvas || !this.chart || !this.mainSeries) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = canvas.width / dpr;
+    const height = canvas.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (!this.prefs.display.aiVisuals) return;
+
+    const priceScaleReserve = 72;
+    const plotRight = Math.max(120, width - priceScaleReserve);
+    const mainBottom = Math.max(120, height - 30);
+
+    const drawZoneBand = (
+      low: number,
+      high: number,
+      fillColor: string,
+      strokeColor: string,
+      label: string,
+      xStart = 0,
+      xEnd = plotRight,
+      tagSide: 'left' | 'right' = 'left',
+    ) => {
+      if (!this.mainSeries) return;
+      const y1 = this.mainSeries.priceToCoordinate(high);
+      const y2 = this.mainSeries.priceToCoordinate(low);
+      if (y1 === null || y2 === null) return;
+      const top = Math.min(y1, y2);
+      const bandH = Math.max(6, Math.abs(y2 - y1));
+      if (top + bandH < 0 || top > mainBottom) return;
+
+      const x = Math.max(0, Math.min(xStart, plotRight - 10));
+      const w = Math.max(16, Math.min(xEnd, plotRight) - x);
+
+      ctx.save();
+      ctx.fillStyle = fillColor;
+      ctx.fillRect(x, top, w, bandH);
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, top + 0.5, Math.max(1, w - 1), Math.max(1, bandH - 1));
+
+      if (label) {
+        ctx.font = "600 9px 'JetBrains Mono', ui-monospace, monospace";
+        const tw = ctx.measureText(label).width;
+        const px = tagSide === 'right' ? Math.max(4, x + w - tw - 12) : x + 6;
+        const py = Math.max(12, Math.min(mainBottom - 6, top + Math.min(13, bandH * 0.5 + 3)));
+        ctx.fillStyle = 'rgba(6,8,13,0.82)';
+        ctx.fillRect(px - 3, py - 9, tw + 6, 12);
+        ctx.fillStyle = strokeColor;
+        ctx.fillText(label, px, py);
+      }
+      ctx.restore();
+    };
+
+    // 1. Shaded AI Market Structure Zones (using real backend overlaysData only)
+    if (this.overlays) {
+      if (this.prefs.display.supportsResistances) {
+        for (const s of this.overlays.supports.slice(0, 2)) {
+          drawZoneBand(s.low, s.high, 'rgba(16,185,129,0.08)', 'rgba(52,211,153,0.48)', 'IA SUP');
+        }
+        for (const r of this.overlays.resistances.slice(0, 2)) {
+          drawZoneBand(r.low, r.high, 'rgba(239,68,68,0.08)', 'rgba(248,113,113,0.48)', 'IA RES');
+        }
+      }
+
+      if (this.prefs.display.orderBlocks) {
+        for (const ob of this.overlays.orderBlocks.slice(-2)) {
+          const bull = ob.kind === 'ORDER_BLOCK_BULLISH';
+          drawZoneBand(
+            ob.priceLow,
+            ob.priceHigh,
+            bull ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)',
+            bull ? 'rgba(52,211,153,0.75)' : 'rgba(248,113,113,0.75)',
+            bull ? 'AI OB+' : 'AI OB-',
+            plotRight * 0.35,
+            plotRight,
+            'right',
+          );
+        }
+      }
+
+      if (this.prefs.display.fvg) {
+        for (const fvg of this.overlays.fvgZones.slice(-2)) {
+          const bull = fvg.kind === 'FVG_BULLISH';
+          drawZoneBand(
+            fvg.priceLow,
+            fvg.priceHigh,
+            'rgba(56,189,248,0.13)',
+            'rgba(56,189,248,0.7)',
+            bull ? 'AI FVG+' : 'AI FVG-',
+            plotRight * 0.45,
+            plotRight,
+            'right',
+          );
+        }
+      }
+
+      if (this.prefs.display.liquidity) {
+        for (const lz of this.overlays.liquidityZones.slice(-2)) {
+          drawZoneBand(
+            lz.priceLow,
+            lz.priceHigh,
+            'rgba(240,217,138,0.12)',
+            'rgba(240,217,138,0.7)',
+            'AI LIQ',
+            plotRight * 0.25,
+            plotRight,
+            'left',
+          );
+        }
+      }
+    }
+
+    // 2. Active Signal Visual Risk:Reward Position Box (glowing TP / SL / Entry)
+    const sig = this.signalOverlay.analysis;
+    if (sig && !this.signalOverlay.expired && (sig.direction === 'BUY' || sig.direction === 'SELL')) {
+      const entry = sig.entry_price_indicative;
+      const sl = sig.stop_loss;
+      const tp = sig.take_profit_2 ?? sig.take_profit_1;
+      if (entry !== null && sl !== null && tp !== null) {
+        const boxStart = Math.max(40, plotRight * 0.62);
+        const boxEnd = plotRight - 4;
+        const yEntry = this.mainSeries.priceToCoordinate(entry);
+        const ySl = this.mainSeries.priceToCoordinate(sl);
+        const yTp = this.mainSeries.priceToCoordinate(tp);
+
+        if (yEntry !== null && ySl !== null) {
+          drawZoneBand(
+            Math.min(entry, sl),
+            Math.max(entry, sl),
+            'rgba(239,68,68,0.18)',
+            'rgba(248,113,113,0.88)',
+            `SL ${sl.toFixed(2)}`,
+            boxStart,
+            boxEnd,
+            'right',
+          );
+        }
+        if (yEntry !== null && yTp !== null) {
+          const rrTxt = sig.risk_reward?.tp2 ? ` · R:R 1:${sig.risk_reward.tp2}` : '';
+          drawZoneBand(
+            Math.min(entry, tp),
+            Math.max(entry, tp),
+            'rgba(16,185,129,0.2)',
+            'rgba(52,211,153,0.9)',
+            `TP ${tp.toFixed(2)}${rrTxt}`,
+            boxStart,
+            boxEnd,
+            'right',
+          );
+        }
+        if (yEntry !== null && yEntry >= 0 && yEntry <= mainBottom) {
+          ctx.save();
+          ctx.shadowColor = '#F0D98A';
+          ctx.shadowBlur = 12;
+          ctx.strokeStyle = '#F0D98A';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(boxStart, yEntry);
+          ctx.lineTo(boxEnd, yEntry);
+          ctx.stroke();
+          ctx.restore();
+
+          // Luminous Entry Verdict Pill
+          const pillTxt = `✦ IA ${sig.direction} ${sig.confluence_score.total}/100`;
+          ctx.save();
+          ctx.font = "700 10px 'Manrope', 'DM Sans', sans-serif";
+          const tw = ctx.measureText(pillTxt).width;
+          const px = boxStart + 6;
+          const py = Math.max(18, Math.min(mainBottom - 10, yEntry - 6));
+          ctx.fillStyle = sig.direction === 'BUY' ? 'rgba(6,78,59,0.94)' : 'rgba(127,29,29,0.94)';
+          ctx.strokeStyle = sig.direction === 'BUY' ? '#34D399' : '#F87171';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(px, py - 13, tw + 12, 18, 9);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#F8FAFC';
+          ctx.fillText(pillTxt, px + 6, py - 1);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 3. Sweeping AI Scan Beam while pipeline is actively analyzing
+    if (this.isAnalyzing) {
+      const scanX = this.scanPhase * plotRight;
+      const grad = ctx.createLinearGradient(scanX - 90, 0, scanX + 20, 0);
+      grad.addColorStop(0, 'rgba(212,175,55,0)');
+      grad.addColorStop(0.65, 'rgba(240,217,138,0.22)');
+      grad.addColorStop(0.92, 'rgba(56,189,248,0.34)');
+      grad.addColorStop(1, 'rgba(56,189,248,0)');
+      ctx.save();
+      ctx.fillStyle = grad;
+      ctx.fillRect(Math.max(0, scanX - 90), 0, 110, mainBottom);
+      ctx.strokeStyle = 'rgba(240,217,138,0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(scanX, 0);
+      ctx.lineTo(scanX, mainBottom);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = "700 10px 'JetBrains Mono', ui-monospace, monospace";
+      const label = '✦ SCAN IA XAUUSD EN COURS…';
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(6,8,13,0.88)';
+      ctx.strokeStyle = 'rgba(240,217,138,0.7)';
+      ctx.beginPath();
+      ctx.roundRect(12, 12, tw + 16, 22, 11);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#F0D98A';
+      ctx.fillText(label, 20, 26);
+      ctx.restore();
     }
   }
 
@@ -259,6 +543,7 @@ export class TradingViewXauusdChart {
     if (this.prefs.options.autoScroll) {
       this.chart.timeScale().scrollToRealTime();
     }
+    this.scheduleOverlayDraw();
   }
 
   setOverlays(overlays: ChartOverlaysResponse | null): void {
@@ -665,6 +950,7 @@ export class TradingViewXauusdChart {
         }
       }
     }
+    this.scheduleOverlayDraw();
   }
 
   private updateCachedBanner(text: string | null): void {
@@ -698,6 +984,12 @@ export class TradingViewXauusdChart {
       window.cancelAnimationFrame(this.resizeRaf);
       this.resizeRaf = null;
     }
+    if (this.overlayRaf !== null) {
+      window.cancelAnimationFrame(this.overlayRaf);
+      this.overlayRaf = null;
+    }
+    this.overlayCanvas?.remove();
+    this.overlayCanvas = null;
     this.resizeObserver.disconnect();
     this.cachedBannerEl?.remove();
     this.cachedBannerEl = null;

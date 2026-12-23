@@ -50,6 +50,7 @@ import {
   validateTxHash,
   validateWalletAddress,
 } from './security.ts';
+import { askTradingAssistant } from '../analysis/tradingAssistant.ts';
 import { saasStore } from './store.ts';
 
 function isUsdtNetwork(raw: unknown): raw is UsdtNetwork {
@@ -77,6 +78,8 @@ export function createSaasRouter(): Router {
   const registerLimiter = new SlidingRateLimiter(10, 60 * 60 * 1000);
   const resetLimiter = new SlidingRateLimiter(5, 30 * 60 * 1000);
   const verifyLimiter = new SlidingRateLimiter(15, 5 * 60 * 1000);
+  const deletionReqLimiter = new SlidingRateLimiter(5, 60 * 60 * 1000);
+  const assistantLimiter = new SlidingRateLimiter(25, 10 * 60 * 1000);
 
   router.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -113,6 +116,7 @@ export function createSaasRouter(): Router {
       smtpConfigured: Boolean(process.env.SMTP_HOST?.trim()),
       appDistribution: saasStore.getPublicAppDistribution(),
       adMob: saasStore.getPublicAdMobConfig(),
+      playStoreReadiness: 'IN_REVIEW_NOT_CERTIFIED',
     });
   });
 
@@ -204,7 +208,7 @@ export function createSaasRouter(): Router {
       user: result.user,
       profile: saasStore.getProfile(result.user.id),
       subscription: saasStore.getSubscription(result.user.id),
-      notifications: saasStore.listNotifications(result.user.id),
+      notifications: saasStore.listNotifications(result.user.id, 50, result.user.role === 'ADMIN'),
       invoices: saasStore.listUserInvoices(result.user.id),
       emailVerificationNotice: smtpConfigured
         ? 'Un lien de vérification a été envoyé à votre adresse email.'
@@ -251,7 +255,7 @@ export function createSaasRouter(): Router {
         user: saasStore.toPublicUser(adm),
         profile: saasStore.getProfile(adm.id),
         subscription: saasStore.getSubscription(adm.id),
-        notifications: saasStore.listNotifications(adm.id),
+        notifications: saasStore.listNotifications(adm.id, 50, true),
         invoices: saasStore.listUserInvoices(adm.id),
       });
       return;
@@ -281,7 +285,7 @@ export function createSaasRouter(): Router {
       user: saasStore.toPublicUser(resCred.user),
       profile: saasStore.getProfile(resCred.user.id),
       subscription: saasStore.getSubscription(resCred.user.id),
-      notifications: saasStore.listNotifications(resCred.user.id),
+      notifications: saasStore.listNotifications(resCred.user.id, 50, resCred.user.role === 'ADMIN'),
       invoices: saasStore.listUserInvoices(resCred.user.id),
     });
   });
@@ -334,7 +338,7 @@ export function createSaasRouter(): Router {
         user: saasStore.toPublicUser(user),
         profile: saasStore.getProfile(user.id),
         subscription: saasStore.getSubscription(user.id),
-        notifications: saasStore.listNotifications(user.id),
+        notifications: saasStore.listNotifications(user.id, 50, user.role === 'ADMIN'),
         invoices: saasStore.listUserInvoices(user.id),
       });
     } catch {
@@ -371,7 +375,7 @@ export function createSaasRouter(): Router {
       user: ctx.user,
       profile: saasStore.getProfile(ctx.user.id),
       subscription: ctx.subscription,
-      notifications: saasStore.listNotifications(ctx.user.id),
+      notifications: saasStore.listNotifications(ctx.user.id, 50, ctx.user.role === 'ADMIN'),
       invoices,
     });
   });
@@ -386,7 +390,7 @@ export function createSaasRouter(): Router {
       user: ctx.user,
       profile: saasStore.getProfile(ctx.user.id),
       subscription: ctx.subscription,
-      notifications: saasStore.listNotifications(ctx.user.id),
+      notifications: saasStore.listNotifications(ctx.user.id, 50, ctx.user.role === 'ADMIN'),
       invoices,
     });
   });
@@ -486,7 +490,8 @@ export function createSaasRouter(): Router {
   });
 
   router.get('/notifications', requireAuth, (req: Request, res: Response) => {
-    const notifications = saasStore.listNotifications(getReqAuth(req)!.user.id, 50);
+    const user = getReqAuth(req)!.user;
+    const notifications = saasStore.listNotifications(user.id, 50, user.role === 'ADMIN');
     const unreadCount = notifications.filter((n) => !n.read).length;
     res.json({ notifications, unreadCount });
   });
@@ -758,7 +763,7 @@ export function createSaasRouter(): Router {
       user: claimed.user,
       profile: saasStore.getProfile(claimed.user.id),
       subscription: saasStore.getSubscription(claimed.user.id),
-      notifications: saasStore.listNotifications(claimed.user.id),
+      notifications: saasStore.listNotifications(claimed.user.id, 50, true),
       invoices: saasStore.listUserInvoices(claimed.user.id),
     });
   });
@@ -1288,6 +1293,172 @@ export function createSaasRouter(): Router {
       rewardAdded: result.status === 'CREDITED' && !result.alreadyCredited ? 1 : 0,
       ...(result.reason ? { reason: result.reason } : {}),
     });
+  });
+
+  // ── Google Play Readiness: In-App Account Deletion & Web Deletion Form ──
+  router.delete('/auth/account', requireAuth, (req: Request, res: Response) => {
+    const auth = getReqAuth(req)!;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const confirmation = sanitizeText(body.confirmation, 32).toUpperCase();
+    const reason = sanitizeText(body.reason, 400);
+
+    if (confirmation !== 'SUPPRIMER' && confirmation !== 'DELETE') {
+      res.status(400).json({
+        error: 'CONFIRMATION_REQUIRED',
+        message: 'Veuillez saisir SUPPRIMER ou DELETE pour confirmer la suppression définitive.',
+      });
+      return;
+    }
+
+    const result = saasStore.deleteUserAccount(auth.user.id, reason, Date.now(), 'IN_APP');
+    if (!result.ok) {
+      const code = result.error === 'CANNOT_DELETE_LAST_ADMIN' ? 409 : 400;
+      const msg =
+        result.error === 'CANNOT_DELETE_LAST_ADMIN'
+          ? 'Impossible de supprimer le dernier compte administrateur actif.'
+          : 'Impossible de supprimer ce compte.';
+      res.status(code).json({ error: result.error, message: msg });
+      return;
+    }
+
+    clearSessionCookie(res);
+    res.json({
+      ok: true,
+      deleted: true,
+      message:
+        'Votre compte Novexia et vos données personnelles applicatives ont été supprimés définitivement.',
+    });
+  });
+
+  // Public Web Deletion Request Mechanism (no login required — Google Play requirement)
+  router.post('/privacy/deletion-request', (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const rl = deletionReqLimiter.check(`delreq:${ip}`);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: `Trop de demandes envoyées. Réessayez dans ${rl.retryAfterSec}s.`,
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // Honeypot anti-bot field: silently accept without creating spam
+    if (typeof body.website === 'string' && body.website.trim().length > 0) {
+      res.status(200).json({
+        ok: true,
+        message: 'Si un compte correspond à cette adresse e-mail, votre demande de suppression sera traitée sous 30 jours maximum.',
+      });
+      return;
+    }
+
+    const email = sanitizeText(body.email, 254);
+    const reason = sanitizeText(body.reason, 500);
+    const acknowledged = body.acknowledged === true;
+
+    if (!validateEmail(email)) {
+      res.status(400).json({
+        error: 'INVALID_EMAIL',
+        message: 'Veuillez saisir une adresse e-mail valide.',
+      });
+      return;
+    }
+    if (!acknowledged) {
+      res.status(400).json({
+        error: 'ACK_REQUIRED',
+        message: 'Veuillez confirmer que vous comprenez le caractère définitif de la suppression.',
+      });
+      return;
+    }
+
+    saasStore.createDeletionRequest({
+      email,
+      reason,
+      source: 'WEB_FORM',
+    });
+
+    // Neutral response prevents account enumeration
+    res.status(201).json({
+      ok: true,
+      message:
+        'Demande enregistrée. Si un compte correspond à cette adresse e-mail, la suppression de vos données personnelles sera traitée sous 30 jours maximum.',
+    });
+  });
+
+  router.get('/admin/deletion-requests', requireAdmin, (_req: Request, res: Response) => {
+    const requests = saasStore.listDeletionRequests();
+    const pendingCount = requests.filter((r) => r.status === 'PENDING').length;
+    res.json({ requests, pendingCount });
+  });
+
+  router.post('/admin/deletion-requests/:id/resolve', requireAdmin, (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const decisionRaw = sanitizeText(body.decision, 16).toUpperCase();
+    const note = sanitizeText(body.note, 300);
+
+    if (decisionRaw !== 'COMPLETE' && decisionRaw !== 'REJECT') {
+      res.status(400).json({ error: 'INVALID_DECISION', message: 'Décision invalide (COMPLETE ou REJECT).' });
+      return;
+    }
+
+    const result = saasStore.adminResolveDeletionRequest(
+      getReqAuth(req)!.user,
+      String(req.params.id),
+      decisionRaw,
+      note,
+    );
+    if (!result.ok) {
+      const status =
+        result.error === 'REQUEST_NOT_FOUND'
+          ? 404
+          : result.error === 'CANNOT_DELETE_LAST_ADMIN'
+            ? 409
+            : 400;
+      res.status(status).json({
+        error: result.error,
+        message:
+          result.error === 'CANNOT_DELETE_LAST_ADMIN'
+            ? 'Impossible de supprimer le dernier administrateur actif.'
+            : result.error === 'ALREADY_RESOLVED'
+              ? 'Cette demande a déjà été traitée.'
+              : 'Demande introuvable ou erreur de traitement.',
+      });
+      return;
+    }
+    res.json({ ok: true, request: result.request });
+  });
+
+  // ── 24/7 Trading-Only AI Assistant (7 languages, server-side Gemini, store: false) ──
+  router.post('/assistant/chat', requireAuth, async (req: Request, res: Response) => {
+    const userId = getReqAuth(req)!.user.id;
+    const rl = assistantLimiter.check(`asst:${userId}`);
+    if (!rl.allowed) {
+      res.status(429).json({
+        ok: false,
+        status: 'ERROR',
+        error: 'RATE_LIMITED',
+        message: `Limite de messages atteinte. Réessayez dans ${rl.retryAfterSec}s.`,
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await askTradingAssistant({
+      message: body.message,
+      history: body.history,
+      lang: body.lang,
+      snapshot: body.snapshot,
+    });
+
+    const httpStatus =
+      result.status === 'OK'
+        ? 200
+        : result.status === 'INVALID_INPUT'
+          ? 400
+          : result.status === 'NOT_CONFIGURED'
+            ? 503
+            : 502;
+    res.status(httpStatus).json(result);
   });
 
   return router;

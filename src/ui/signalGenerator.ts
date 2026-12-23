@@ -100,27 +100,54 @@ export function renderSignalGeneratorView(options: {
     ),
   );
 
-  // Rotating Radar / Sweep Scanner Ring
-  const radarWrap = el('div', 'relative my-7 w-44 h-44 sm:w-52 sm:h-52 flex items-center justify-center');
+  // Luminous Rotating Orbital AI Radar Scanner
+  const radarWrap = el('div', 'relative my-7 w-48 h-48 sm:w-56 sm:h-56 flex items-center justify-center');
+  radarWrap.appendChild(
+    el(
+      'div',
+      `absolute inset-[-12px] rounded-full blur-2xl pointer-events-none ${
+        options.analyzing
+          ? 'bg-[#D4AF37]/30'
+          : options.analysis?.direction === 'BUY'
+            ? 'bg-[#10B981]/25'
+            : options.analysis?.direction === 'SELL'
+              ? 'bg-[#EF4444]/25'
+              : 'bg-[#D4AF37]/15'
+      }`,
+    ),
+  );
   if (options.analyzing) {
-    radarWrap.appendChild(
-      el('div', 'absolute inset-0 rounded-full border border-[#D4AF37]/40 novexia-pulse-ring'),
+    radarWrap.append(
+      el('div', 'absolute inset-0 rounded-full border-2 border-[#F0D98A]/55 novexia-pulse-ring'),
+      el('div', 'absolute inset-0 rounded-full border border-[#38BDF8]/45 novexia-pulse-ring-delayed'),
     );
   }
+  const orbitRing = el('div', 'absolute inset-2 rounded-full border border-dashed border-[#D4AF37]/45 novexia-orbit-reverse');
+  orbitRing.append(
+    el('span', 'absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#F0D98A] shadow-[0_0_12px_#F0D98A]'),
+    el('span', 'absolute -bottom-1 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[#38BDF8] shadow-[0_0_10px_#38BDF8]'),
+  );
   radarWrap.append(
-    el('div', 'absolute inset-0 rounded-full border border-white/[0.08]'),
-    el('div', 'absolute inset-4 rounded-full border border-[#D4AF37]/20'),
-    el('div', 'absolute inset-10 rounded-full border border-white/[0.06]'),
+    el('div', 'absolute inset-0 rounded-full border border-[#D4AF37]/25'),
+    orbitRing,
+    el('div', 'absolute inset-5 rounded-full border border-[#D4AF37]/35'),
+    el('div', 'absolute inset-10 rounded-full border border-white/[0.12]'),
     el(
       'div',
       `absolute inset-1 rounded-full ${options.analyzing ? 'novexia-radar-sweep' : 'novexia-radar-sweep-idle'}`,
     ),
   );
 
-  // Center numeric core
+  // Center luminous numeric core
   const core = el(
     'div',
-    'relative z-10 w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-[#0B0E14] border border-[#D4AF37]/35 flex flex-col items-center justify-center shadow-inner',
+    `relative z-10 w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-gradient-to-b from-[#131926] to-[#080B12] border flex flex-col items-center justify-center novexia-core-luminous ${
+      options.analysis?.direction === 'BUY'
+        ? 'border-[#34D399]/75'
+        : options.analysis?.direction === 'SELL'
+          ? 'border-[#F87171]/75'
+          : 'border-[#F0D98A]/65'
+    }`,
   );
   const verdict = options.analysis?.direction;
   const coreLabel = options.analyzing
@@ -219,10 +246,14 @@ export function renderSignalGeneratorView(options: {
     el('span', '', options.analyzing ? `Analyse en cours… (${completedSteps}/15 étapes)` : `Progression du pipeline (${completedSteps}/15)`),
     el('span', 'text-[#F0D98A] tabular-nums', `${pct}%`),
   );
-  const progTrack = el('div', 'w-full h-2 rounded-full bg-[#0B0E14] overflow-hidden border border-white/[0.06]');
+  const progTrack = el('div', 'w-full h-2.5 rounded-full bg-[#0B0E14] overflow-hidden border border-[#D4AF37]/25 shadow-inner');
   const progFill = el(
     'div',
-    'h-full rounded-full bg-gradient-to-r from-[#D4AF37] via-[#F0D98A] to-[#D4AF37] transition-all duration-300',
+    `h-full rounded-full transition-all duration-300 ${
+      options.analyzing || pct > 0
+        ? 'novexia-shimmer-bar shadow-[0_0_16px_rgba(240,217,138,0.65)]'
+        : 'bg-[#D4AF37]/40'
+    }`,
   );
   progFill.style.width = `${pct}%`;
   progTrack.appendChild(progFill);

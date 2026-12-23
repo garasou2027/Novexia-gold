@@ -31,6 +31,7 @@ export interface ChartPreferences {
     entry: boolean;
     stopLoss: boolean;
     takeProfits: boolean;
+    aiVisuals: boolean;
   };
   options: {
     gridVisible: boolean;
@@ -72,6 +73,7 @@ export const DEFAULT_CHART_PREFERENCES: ChartPreferences = {
     entry: true,
     stopLoss: true,
     takeProfits: true,
+    aiVisuals: true,
   },
   options: {
     gridVisible: true,

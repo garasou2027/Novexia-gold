@@ -1,4 +1,5 @@
 import type {
+  AccountDeletionRequestDto,
   AdminAuditLogDto,
   AdMobMode,
   AdMobSettingsDto,
@@ -16,6 +17,10 @@ import type {
   SavedSignalDto,
   SignalCreditsDto,
   SubscriptionDto,
+  SupportedAssistantLang,
+  TradingAssistantMessage,
+  TradingAssistantResponseDto,
+  TradingAssistantSnapshotInput,
   UsdtNetwork,
   WalletSettingDto,
 } from '../saas/types.ts';
@@ -525,5 +530,58 @@ export const saasApi = {
     adMob: PublicAdMobConfigDto;
   }> {
     return saasFetch('/api/saas/rewards/credits');
+  },
+
+  deleteAccount(payload: { confirmation: string; reason?: string }): Promise<{
+    ok: boolean;
+    deleted: boolean;
+    message: string;
+  }> {
+    return saasFetch('/api/saas/auth/account', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitWebDeletionRequest(payload: {
+    email: string;
+    reason?: string;
+    acknowledged: boolean;
+    website?: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    return saasFetch('/api/saas/privacy/deletion-request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getAdminDeletionRequests(): Promise<{
+    requests: AccountDeletionRequestDto[];
+    pendingCount: number;
+  }> {
+    return saasFetch('/api/saas/admin/deletion-requests');
+  },
+
+  resolveAdminDeletionRequest(
+    requestId: string,
+    decision: 'COMPLETE' | 'REJECT',
+    note: string,
+  ): Promise<{ ok: boolean; request: AccountDeletionRequestDto }> {
+    return saasFetch(`/api/saas/admin/deletion-requests/${encodeURIComponent(requestId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, note }),
+    });
+  },
+
+  askTradingAssistant(payload: {
+    message: string;
+    history: TradingAssistantMessage[];
+    lang: SupportedAssistantLang;
+    snapshot?: TradingAssistantSnapshotInput | null;
+  }): Promise<TradingAssistantResponseDto> {
+    return saasFetch('/api/saas/assistant/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

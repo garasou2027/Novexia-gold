@@ -130,10 +130,22 @@ export interface SubscriptionDto {
   updatedAtUtc: string;
 }
 
+export const ADMIN_ONLY_NOTIFICATION_KINDS = [
+  'PAYMENT_REQUEST_SUBMITTED',
+  'DELETION_REQUEST_SUBMITTED',
+] as const;
+
+export type AdminOnlyNotificationKind = (typeof ADMIN_ONLY_NOTIFICATION_KINDS)[number];
+
+export function isAdminOnlyNotificationKind(kind: NotificationDto['kind'] | string): boolean {
+  return (ADMIN_ONLY_NOTIFICATION_KINDS as readonly string[]).includes(kind);
+}
+
 export interface NotificationDto {
   id: string;
   kind:
     | 'PAYMENT_REQUEST_SUBMITTED'
+    | 'DELETION_REQUEST_SUBMITTED'
     | 'PAYMENT_APPROVED'
     | 'PAYMENT_REJECTED'
     | 'PAYMENT_RECEIVED'
@@ -148,6 +160,56 @@ export interface NotificationDto {
   read: boolean;
   createdAtUtc: string;
   relatedRequestId?: string | null;
+}
+
+export type DeletionRequestStatus = 'PENDING' | 'COMPLETED' | 'REJECTED';
+export type DeletionRequestSource = 'IN_APP' | 'WEB_FORM';
+
+export interface AccountDeletionRequestDto {
+  id: string;
+  email: string;
+  userId: string | null;
+  reason: string;
+  status: DeletionRequestStatus;
+  source: DeletionRequestSource;
+  createdAtUtc: string;
+  resolvedAtUtc: string | null;
+  resolvedBy: string | null;
+  resolutionNote: string;
+}
+
+export type SupportedAssistantLang = 'fr' | 'en' | 'ar' | 'es' | 'de' | 'ru' | 'zh';
+
+export interface TradingAssistantMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface TradingAssistantSnapshotInput {
+  symbol?: string;
+  timeframe?: string;
+  price?: number | null;
+  direction?: 'BUY' | 'SELL' | 'NO TRADE' | string;
+  entryZone?: string | null;
+  stopLoss?: number | null;
+  tp1?: number | null;
+  tp2?: number | null;
+  tp3?: number | null;
+  riskReward?: number | null;
+  confluenceScore?: number | null;
+  trendSummary?: string | null;
+  newsRisk?: string | null;
+  invalidation?: string | null;
+}
+
+export interface TradingAssistantResponseDto {
+  ok: boolean;
+  status: 'OK' | 'NOT_CONFIGURED' | 'ERROR' | 'INVALID_INPUT';
+  lang: SupportedAssistantLang;
+  reply: string;
+  model: string;
+  disclaimer: string;
+  error?: string;
 }
 
 export type ManualPaymentStatus = 'PENDING_VALIDATION' | 'APPROVED' | 'REJECTED';

@@ -8,6 +8,7 @@ import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
 import { renderNotificationCenterPanel } from './notificationCenter.ts';
 import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
 import { openAdFreeModal } from './adFreeModal.ts';
+import { renderAccountDeletionRequestView, renderPrivacyPolicyView } from './privacyAndDeletion.ts';
 import {
   subscribeAdminPendingManualRequests,
   subscribeOwnFirestoreNotifications,
@@ -27,17 +28,27 @@ import {
   onLanguageChange,
   t,
 } from '../i18n/index.ts';
-import type {
-  AuthSessionPayload,
-  ManualPaymentRequestDto,
-  PaymentInvoiceDto,
-  ProfileDto,
-  SignalCreditsDto,
-  SubscriptionDto,
-  UsdtNetwork,
+import {
+  isAdminOnlyNotificationKind,
+  type AuthSessionPayload,
+  type ManualPaymentRequestDto,
+  type PaymentInvoiceDto,
+  type ProfileDto,
+  type SignalCreditsDto,
+  type SubscriptionDto,
+  type UsdtNetwork,
 } from '../saas/types.ts';
 
-type ShellRoute = 'landing' | 'auth' | 'premium' | 'payment' | 'profile' | 'admin' | 'admin-claim';
+type ShellRoute =
+  | 'landing'
+  | 'auth'
+  | 'premium'
+  | 'payment'
+  | 'profile'
+  | 'admin'
+  | 'admin-claim'
+  | 'privacy'
+  | 'delete-account';
 
 interface NetworkOption {
   network: UsdtNetwork;
@@ -100,10 +111,16 @@ export class NovexiaSaasShell {
     const params = new URLSearchParams(window.location.search);
     const verifyTok = params.get('verifyToken');
     const resetTok = params.get('resetToken');
+    const pageParam = (params.get('page') ?? '').toLowerCase();
+    const hashParam = window.location.hash.replace(/^#/, '').toLowerCase();
     if (resetTok) {
       this.resetTokenFromUrl = resetTok;
       this.authMode = 'reset';
       this.route = 'auth';
+    } else if (pageParam === 'privacy' || hashParam === 'privacy') {
+      this.route = 'privacy';
+    } else if (pageParam === 'delete-account' || hashParam === 'delete-account') {
+      this.route = 'delete-account';
     }
 
     try {
@@ -133,7 +150,7 @@ export class NovexiaSaasShell {
         this.activeInvoice = sess.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
         await this.loadPaymentState();
         this.startRealtimeListeners();
-        if (this.route !== 'auth') {
+        if (this.route !== 'auth' && this.route !== 'privacy' && this.route !== 'delete-account') {
           this.route = this.canAccessPremium() ? 'premium' : 'payment';
         }
       } else {
@@ -300,7 +317,12 @@ export class NovexiaSaasShell {
 
   private updateMemberBarBadges(): void {
     const notifBadge = this.root.querySelector('[data-notif-badge]') as HTMLElement | null;
-    const unread = this.session ? this.session.notifications.filter((n) => !n.read).length : 0;
+    const isAdmin = this.session?.user.role === 'ADMIN';
+    const unread = this.session
+      ? this.session.notifications.filter(
+          (n) => !n.read && (isAdmin || !isAdminOnlyNotificationKind(n.kind)),
+        ).length
+      : 0;
     if (notifBadge) {
       notifBadge.textContent = unread > 0 ? String(unread) : '';
       notifBadge.classList.toggle('hidden', unread === 0);
@@ -331,6 +353,7 @@ export class NovexiaSaasShell {
     this.notifOpen = true;
     const panel = renderNotificationCenterPanel({
       notifications: this.session.notifications,
+      isAdmin: this.session.user.role === 'ADMIN',
       onMarkRead: async (id) => {
         try {
           await saasApi.markNotificationRead(id);
@@ -608,8 +631,10 @@ export class NovexiaSaasShell {
     }
     nav.appendChild(navBtn(t('bar.profile'), 'profile'));
 
-    // Notification Center Bell Button with unread badge
-    const unreadCount = s.notifications.filter((n) => !n.read).length;
+    // Notification Center Bell Button with unread badge (strictly excludes admin-only kinds for clients)
+    const unreadCount = s.notifications.filter(
+      (n) => !n.read && (s.user.role === 'ADMIN' || !isAdminOnlyNotificationKind(n.kind)),
+    ).length;
     const notifBtn = el(
       'button',
       'relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.12] text-[#CBD5E1] text-[11px] font-semibold hover:border-[#D4AF37]/50 hover:text-[#F0D98A] cursor-pointer whitespace-nowrap',
@@ -701,6 +726,38 @@ export class NovexiaSaasShell {
       this.authMode = 'login';
     }
 
+    if (this.route === 'privacy') {
+      this.root.replaceChildren(
+        renderPrivacyPolicyView({
+          onBack: () => {
+            this.route = this.session ? (this.canAccessPremium() ? 'premium' : 'payment') : 'landing';
+            this.render();
+          },
+          onOpenDeleteRequest: () => {
+            this.route = 'delete-account';
+            this.render();
+          },
+        }),
+      );
+      return;
+    }
+
+    if (this.route === 'delete-account') {
+      this.root.replaceChildren(
+        renderAccountDeletionRequestView({
+          onBack: () => {
+            this.route = this.session ? 'profile' : 'landing';
+            this.render();
+          },
+          onOpenPrivacy: () => {
+            this.route = 'privacy';
+            this.render();
+          },
+        }),
+      );
+      return;
+    }
+
     if (this.route === 'landing') {
       this.root.replaceChildren(
         renderLandingPage({
@@ -721,6 +778,14 @@ export class NovexiaSaasShell {
             this.render();
           },
           onOpenAdmin: () => void this.handleOpenAdminEntry(),
+          onOpenPrivacy: () => {
+            this.route = 'privacy';
+            this.render();
+          },
+          onOpenDeleteAccount: () => {
+            this.route = 'delete-account';
+            this.render();
+          },
         }),
       );
       return;
@@ -903,6 +968,17 @@ export class NovexiaSaasShell {
             void this.loadPaymentState().then(() => this.render());
           },
           onLogout: () => void this.handleLogout(),
+          onAccountDeleted: () => {
+            this.banner = {
+              kind: 'ok',
+              text: 'Votre compte et vos données personnelles applicatives ont été supprimés définitivement.',
+            };
+            void this.handleLogout();
+          },
+          onOpenPrivacy: () => {
+            this.route = 'privacy';
+            this.render();
+          },
         }),
       );
       return;

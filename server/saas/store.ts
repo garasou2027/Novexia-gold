@@ -12,10 +12,13 @@ import {
   SUBSCRIPTION_PRICE_USD,
   USDT_NETWORKS,
   type AccountStatus,
+  type AccountDeletionRequestDto,
   type AdminAuditLogDto,
   type AdMobSettingsDto,
   type AdRewardEventDto,
   type AppDistributionSettingsDto,
+  type DeletionRequestSource,
+  type DeletionRequestStatus,
   type EntitlementType,
   type InvoiceStatus,
   type ManualPaymentRequestDto,
@@ -36,6 +39,7 @@ import {
   type UserRole,
   type WalletSettingDto,
   buildExplorerTxUrl,
+  isAdminOnlyNotificationKind,
 } from '../../src/saas/types.ts';
 import { buildPublicAdMobConfig, defaultAdMobSettings } from './admob.ts';
 import { computeSha256Hex, formatFileSize, sanitizeApkFilename } from './appRelease.ts';
@@ -184,6 +188,7 @@ interface SaasDatabase {
     }
   >;
   adRewardEvents: AdRewardEventDto[];
+  deletionRequests: AccountDeletionRequestDto[];
 }
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -263,6 +268,7 @@ function emptyDb(): SaasDatabase {
     manualPaymentRequests: [],
     signalCredits: {},
     adRewardEvents: [],
+    deletionRequests: [],
   };
 }
 
@@ -357,6 +363,7 @@ export class SaasStore {
             ? parsed.signalCredits
             : {},
         adRewardEvents: Array.isArray(parsed.adRewardEvents) ? parsed.adRewardEvents : [],
+        deletionRequests: Array.isArray(parsed.deletionRequests) ? parsed.deletionRequests : [],
       };
     } catch {
       return emptyDb();
@@ -586,9 +593,13 @@ export class SaasStore {
     };
   }
 
-  listNotifications(userId: string, limit = 50): NotificationDto[] {
+  listNotifications(userId: string, limit = 50, includeAdminOnly = false): NotificationDto[] {
     return this.db.notifications
-      .filter((n) => n.userId === userId)
+      .filter((n) => {
+        if (n.userId !== userId) return false;
+        if (!includeAdminOnly && isAdminOnlyNotificationKind(n.kind)) return false;
+        return true;
+      })
       .slice(0, limit)
       .map((n) => ({
         id: n.id,
@@ -2728,6 +2739,205 @@ export class SaasStore {
         this.persist();
       }
     }
+  }
+
+  // ── Account Deletion & Privacy Requests (Google Play Readiness) ─────────
+  private hashEmailMarker(email: string): string {
+    return `deleted-${sha256(normalizeEmail(email)).slice(0, 12)}@redacted.invalid`;
+  }
+
+  deleteUserAccount(
+    userId: string,
+    reason = '',
+    nowMs = Date.now(),
+    source: DeletionRequestSource = 'IN_APP',
+  ): { ok: boolean; error?: string; redactedEmail?: string; record?: AccountDeletionRequestDto } {
+    const user = this.db.users.find((u) => u.id === userId);
+    if (!user) return { ok: false, error: 'USER_NOT_FOUND' };
+    if (user.role === 'ADMIN') {
+      const activeAdmins = this.db.users.filter((u) => u.role === 'ADMIN' && u.accountStatus === 'ACTIVE');
+      if (activeAdmins.length <= 1) {
+        return { ok: false, error: 'CANNOT_DELETE_LAST_ADMIN' };
+      }
+    }
+
+    const utc = nowUtc(nowMs);
+    const emailHashMarker = this.hashEmailMarker(user.email);
+
+    // 1. Delete user identity, profile, credentials, sessions, reset tokens, notifications, signal history & credits
+    this.db.users = this.db.users.filter((u) => u.id !== userId);
+    this.db.profiles = this.db.profiles.filter((p) => p.userId !== userId);
+    this.db.subscriptions = this.db.subscriptions.filter((s) => s.userId !== userId);
+    this.db.sessions = this.db.sessions.filter((s) => s.userId !== userId);
+    this.db.passwordResetTokens = this.db.passwordResetTokens.filter((t) => t.userId !== userId);
+    this.db.notifications = this.db.notifications.filter((n) => n.userId !== userId);
+    this.db.signalHistory = this.db.signalHistory.filter((h) => h.userId !== userId);
+    this.db.adminUsers = this.db.adminUsers.filter((a) => a.userId !== userId);
+    this.activeSignalGenerations.delete(userId);
+    delete this.db.signalCredits[userId];
+    this.db.adRewardEvents = this.db.adRewardEvents.filter((e) => e.userId !== userId);
+
+    // 2. Redact PII on accounting / anti-double-spend records (keep TXID hash/amount integrity for fraud prevention)
+    for (const req of this.db.manualPaymentRequests) {
+      if (req.userId === userId) {
+        req.userId = emailHashMarker;
+        req.userName = 'Compte supprimé';
+        req.userEmail = emailHashMarker;
+      }
+    }
+    for (const inv of this.db.paymentInvoices) {
+      if (inv.userId === userId) {
+        inv.userId = emailHashMarker;
+      }
+    }
+    for (const tx of this.db.paymentTransactions) {
+      if (tx.userId === userId) {
+        tx.userId = emailHashMarker;
+      }
+    }
+
+    // 3. Mark any pending deletion requests for this user as completed & redact email
+    for (const dr of this.db.deletionRequests) {
+      if (dr.userId === userId || normalizeEmail(dr.email) === normalizeEmail(user.email)) {
+        dr.userId = null;
+        dr.email = emailHashMarker;
+        if (dr.status === 'PENDING') {
+          dr.status = 'COMPLETED';
+          dr.resolvedAtUtc = utc;
+          dr.resolvedBy = source === 'IN_APP' ? 'self-service' : 'admin';
+          dr.resolutionNote = 'Compte et données personnelles supprimés.';
+        }
+      }
+    }
+
+    // 4. Append minimal anonymized completion record
+    const record: AccountDeletionRequestDto = {
+      id: `del_${crypto.randomUUID()}`,
+      email: emailHashMarker,
+      userId: null,
+      reason: reason.trim().slice(0, 400),
+      status: 'COMPLETED',
+      source,
+      createdAtUtc: utc,
+      resolvedAtUtc: utc,
+      resolvedBy: source === 'IN_APP' ? 'self-service' : 'admin',
+      resolutionNote: 'Compte supprimé définitivement.',
+    };
+    this.db.deletionRequests.unshift(record);
+    if (this.db.deletionRequests.length > 500) {
+      this.db.deletionRequests = this.db.deletionRequests.slice(0, 500);
+    }
+
+    this.persist();
+    return { ok: true, redactedEmail: emailHashMarker, record };
+  }
+
+  createDeletionRequest(input: {
+    email: string;
+    reason?: string;
+    source: DeletionRequestSource;
+    nowMs?: number;
+  }): AccountDeletionRequestDto {
+    const nowMs = input.nowMs ?? Date.now();
+    const utc = nowUtc(nowMs);
+    const email = normalizeEmail(input.email);
+    const user = this.db.users.find((u) => u.email === email) ?? null;
+
+    const reqDto: AccountDeletionRequestDto = {
+      id: `del_${crypto.randomUUID()}`,
+      email,
+      userId: user?.id ?? null,
+      reason: (input.reason ?? '').trim().slice(0, 500),
+      status: 'PENDING',
+      source: input.source,
+      createdAtUtc: utc,
+      resolvedAtUtc: null,
+      resolvedBy: null,
+      resolutionNote: '',
+    };
+
+    this.db.deletionRequests.unshift(reqDto);
+    if (this.db.deletionRequests.length > 500) {
+      this.db.deletionRequests = this.db.deletionRequests.slice(0, 500);
+    }
+
+    // Notify ONLY active administrators (strictly isolated via ADMIN_ONLY_NOTIFICATION_KINDS)
+    const admins = this.db.users.filter((u) => u.role === 'ADMIN' && u.accountStatus === 'ACTIVE');
+    for (const adm of admins) {
+      this.pushNotification(
+        adm.id,
+        'DELETION_REQUEST_SUBMITTED',
+        'Demande de suppression de compte',
+        `Demande web reçue (${input.source}) pour ${email}. À traiter dans l’onglet Suppressions.`,
+        nowMs,
+        reqDto.id,
+      );
+    }
+
+    this.persist();
+    return { ...reqDto };
+  }
+
+  listDeletionRequests(): AccountDeletionRequestDto[] {
+    return this.db.deletionRequests.map((d) => ({ ...d }));
+  }
+
+  adminResolveDeletionRequest(
+    admin: PublicUserDto,
+    requestId: string,
+    decision: 'COMPLETE' | 'REJECT',
+    note: string,
+    nowMs = Date.now(),
+  ): { ok: boolean; error?: string; request?: AccountDeletionRequestDto } {
+    const target = this.db.deletionRequests.find((r) => r.id === requestId);
+    if (!target) return { ok: false, error: 'REQUEST_NOT_FOUND' };
+    if (target.status !== 'PENDING') return { ok: false, error: 'ALREADY_RESOLVED' };
+
+    const utc = nowUtc(nowMs);
+    if (decision === 'COMPLETE') {
+      const matchedUser =
+        (target.userId ? this.db.users.find((u) => u.id === target.userId) : undefined) ??
+        this.db.users.find((u) => u.email === normalizeEmail(target.email));
+
+      if (matchedUser) {
+        const deleted = this.deleteUserAccount(matchedUser.id, target.reason, nowMs, 'WEB_FORM');
+        if (!deleted.ok) {
+          return { ok: false, error: deleted.error };
+        }
+      } else {
+        target.email = this.hashEmailMarker(target.email);
+        target.userId = null;
+        target.status = 'COMPLETED';
+        target.resolvedAtUtc = utc;
+        target.resolvedBy = admin.email;
+        target.resolutionNote = note.trim().slice(0, 300) || 'Aucun compte actif trouvé ; demande clôturée et e-mail anonymisé.';
+      }
+      this.appendAudit(
+        admin,
+        'DELETION_REQUEST_COMPLETED',
+        'deletion_request',
+        requestId,
+        'PENDING',
+        `COMPLETED (${note.trim().slice(0, 120)})`,
+      );
+      this.persist();
+      return { ok: true, request: { ...target } };
+    }
+
+    target.status = 'REJECTED' as DeletionRequestStatus;
+    target.resolvedAtUtc = utc;
+    target.resolvedBy = admin.email;
+    target.resolutionNote = note.trim().slice(0, 300) || 'Refusée par l’administrateur.';
+    this.appendAudit(
+      admin,
+      'DELETION_REQUEST_REJECTED',
+      'deletion_request',
+      requestId,
+      'PENDING',
+      `REJECTED (${target.resolutionNote})`,
+    );
+    this.persist();
+    return { ok: true, request: { ...target } };
   }
 }
 

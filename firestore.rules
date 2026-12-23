@@ -170,12 +170,19 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // Per-user notifications (client may only toggle `read`)
+    // Per-user notifications (client may only toggle `read`; admin-only kinds strictly hidden from clients)
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid && !(existing().kind in ['PAYMENT_REQUEST_SUBMITTED', 'DELETION_REQUEST_SUBMITTED']))
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid && !(existing().kind in ['PAYMENT_REQUEST_SUBMITTED', 'DELETION_REQUEST_SUBMITTED']))
+      );
       allow create, delete: if false;
       allow update: if isVerified() && isValidId(notificationId) && isOwner(existing().userId)
+        && !(existing().kind in ['PAYMENT_REQUEST_SUBMITTED', 'DELETION_REQUEST_SUBMITTED'])
         && isValidNotificationReadUpdate(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
     }
@@ -200,6 +207,12 @@ service cloud.firestore {
     match /ad_reward_events/{eventId} {
       allow get: if isValidId(eventId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Account deletion requests (Google Play readiness): server-managed writes, admin-only reads
+    match /deletion_requests/{requestId} {
+      allow get, list: if isAdmin();
       allow create, update, delete: if false;
     }
 
