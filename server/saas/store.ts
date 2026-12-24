@@ -8,6 +8,7 @@ import {
   INVOICE_EXPIRY_MS,
   MAX_DAILY_AD_REWARDS,
   OFFICIAL_USDT_CONTRACTS,
+  QUOTA_TIMEZONE,
   RESET_TOKEN_EXPIRY_MS,
   SUBSCRIPTION_DURATION_MS,
   SUBSCRIPTION_PRICE_USD,
@@ -15,14 +16,21 @@ import {
   type AccountStatus,
   type AccountDeletionRequestDto,
   type AdminAuditLogDto,
+  type AdminClientAdsStatusDto,
+  type AdminClientGoldDto,
+  type AdminClientQuotaDto,
+  type AdminGoldSummaryDto,
   type AdMobSettingsDto,
   type AdRewardEventDto,
   type AppDistributionSettingsDto,
+  type DailyQuotaDto,
   type DeletionRequestSource,
   type DeletionRequestStatus,
   type EntitlementType,
   type ExtraCryptoAsset,
   type ExtraCryptoWalletDto,
+  type GoldTransactionDto,
+  type GoldTransactionType,
   type InvoiceStatus,
   type ManualPaymentRequestDto,
   type NotificationDto,
@@ -95,6 +103,10 @@ interface StoredSubscription {
   planName: string;
   priceUsd: number;
   adsEnabled: boolean;
+  adminAdsDisabled?: boolean;
+  adminAdsDisabledAtUtc?: string | null;
+  adminAdsDisabledById?: string | null;
+  adminAdsDisabledByEmail?: string | null;
   purchasedAtMs: number | null;
   purchasedAtUtc: string | null;
   paymentId: string | null;
@@ -188,10 +200,28 @@ interface SaasDatabase {
       dailyDateUtc?: string;
       dailyFreeUsed?: number;
       dailyRewardsEarned?: number;
+      goldLastModifiedUtc?: string | null;
+      goldModifiedByEmail?: string | null;
       updatedAtUtc: string;
     }
   >;
   adRewardEvents: AdRewardEventDto[];
+  goldTransactions: GoldTransactionDto[];
+  dailyQuotas: Record<
+    string,
+    {
+      dailyDateAlgiers: string;
+      dailyFreeUsed: number;
+      bonusAttempts: number;
+      dailyRewardsEarned: number;
+      unlimitedAccess: boolean;
+      unlimitedGrantedBy: string | null;
+      unlimitedGrantedAtUtc: string | null;
+      lastResetAtUtc: string | null;
+      lastResetBy: string | null;
+      updatedAtUtc: string;
+    }
+  >;
   deletionRequests: AccountDeletionRequestDto[];
 }
 
@@ -201,12 +231,27 @@ const BACKUP_DIR = path.resolve(process.cwd(), 'data', 'backups');
 const RELEASES_DIR = path.resolve(process.cwd(), 'data', 'releases');
 const MAX_BACKUPS = 5;
 
+const ALGIERS_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: QUOTA_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 function nowUtc(nowMs = Date.now()): string {
   return formatDualTimestamp(nowMs).utc;
 }
 
 function utcDateKey(nowMs = Date.now()): string {
   return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Returns the calendar date key `YYYY-MM-DD` in `Africa/Algiers` timezone.
+ * Used for automatic daily quota resets at 00:00 Algeria time.
+ */
+export function algiersDateKey(nowMs = Date.now()): string {
+  return ALGIERS_DATE_FORMATTER.format(new Date(nowMs));
 }
 
 function defaultWallets(): WalletSettingDto[] {
@@ -326,6 +371,8 @@ function emptyDb(): SaasDatabase {
     manualPaymentRequests: [],
     signalCredits: {},
     adRewardEvents: [],
+    goldTransactions: [],
+    dailyQuotas: {},
     deletionRequests: [],
   };
 }
@@ -336,7 +383,7 @@ export class SaasStore {
   private memUploadedApk: Buffer | null = null;
   private readonly activeSignalGenerations = new Map<
     string,
-    { reservationId: string; source: 'DAILY_FREE' | 'REWARDED_CREDIT' | 'ADMIN' }
+    { reservationId: string; source: 'DAILY_FREE' | 'BONUS_ATTEMPT' | 'REWARDED_CREDIT' | 'ADMIN' | 'UNLIMITED_GRANT' }
   >();
 
   constructor(options?: { disableDisk?: boolean }) {
@@ -358,7 +405,11 @@ export class SaasStore {
       entitlementType: isLifetime ? 'lifetime' : isLegacySub ? 'legacy_subscription' : 'free',
       planName: isLifetime ? 'NOVEXIA AD-FREE' : raw.planName || 'NOVEXIA AD-FREE',
       priceUsd: typeof raw.priceUsd === 'number' ? raw.priceUsd : AD_FREE_PRICE_USD,
-      adsEnabled: !isLifetime,
+      adsEnabled: !isLifetime && !Boolean(raw.adminAdsDisabled),
+      adminAdsDisabled: Boolean(raw.adminAdsDisabled),
+      adminAdsDisabledAtUtc: typeof raw.adminAdsDisabledAtUtc === 'string' ? raw.adminAdsDisabledAtUtc : null,
+      adminAdsDisabledById: typeof raw.adminAdsDisabledById === 'string' ? raw.adminAdsDisabledById : null,
+      adminAdsDisabledByEmail: typeof raw.adminAdsDisabledByEmail === 'string' ? raw.adminAdsDisabledByEmail : null,
       purchasedAtMs: typeof raw.purchasedAtMs === 'number' ? raw.purchasedAtMs : null,
       purchasedAtUtc: typeof raw.purchasedAtUtc === 'string' ? raw.purchasedAtUtc : null,
       paymentId: typeof raw.paymentId === 'string' ? raw.paymentId : null,
@@ -421,6 +472,11 @@ export class SaasStore {
             ? parsed.signalCredits
             : {},
         adRewardEvents: Array.isArray(parsed.adRewardEvents) ? parsed.adRewardEvents : [],
+        goldTransactions: Array.isArray(parsed.goldTransactions) ? parsed.goldTransactions : [],
+        dailyQuotas:
+          parsed.dailyQuotas && typeof parsed.dailyQuotas === 'object' && !Array.isArray(parsed.dailyQuotas)
+            ? parsed.dailyQuotas
+            : {},
         deletionRequests: Array.isArray(parsed.deletionRequests) ? parsed.deletionRequests : [],
         extraCryptoWallets: normalizeExtraWallets(parsed.extraCryptoWallets),
       };
@@ -545,8 +601,12 @@ export class SaasStore {
           : 'free',
       planName: isAdFreeLifetime ? 'NOVEXIA AD-FREE' : effective.planName,
       priceUsd: isAdFreeLifetime ? AD_FREE_PRICE_USD : AD_FREE_PRICE_USD,
-      adsEnabled: !isAdFreeLifetime,
+      adsEnabled: !isAdFreeLifetime && !Boolean(effective.adminAdsDisabled),
       isAdFreeLifetime,
+      adminAdsDisabled: Boolean(effective.adminAdsDisabled),
+      adminAdsDisabledAtUtc: effective.adminAdsDisabledAtUtc ?? null,
+      adminAdsDisabledBy: effective.adminAdsDisabledByEmail ?? null,
+      adminAdsDisabledById: effective.adminAdsDisabledById ?? null,
       purchasedAtMs: effective.purchasedAtMs ?? null,
       purchasedAtUtc: effective.purchasedAtUtc ?? null,
       paymentId: effective.paymentId ?? null,
@@ -1503,6 +1563,94 @@ export class SaasStore {
       }));
   }
 
+  private toClientAdsStatusDto(user: StoredUser, nowMs = Date.now()): AdminClientAdsStatusDto {
+    const sub = this.getSubscription(user.id, nowMs);
+    const adminAdsDisabled = Boolean(sub.adminAdsDisabled);
+    const isAdFreeLifetime = Boolean(sub.isAdFreeLifetime);
+    const adsEnabled = !isAdFreeLifetime && !adminAdsDisabled;
+    return {
+      userId: user.id,
+      username: user.fullName,
+      email: user.email,
+      accountStatus: user.accountStatus,
+      adStatus: adsEnabled ? 'ADS_ACTIVE' : 'ADS_DISABLED',
+      adminAdsDisabled,
+      isAdFreeLifetime,
+      adsEnabled,
+      lastModifiedUtc: sub.adminAdsDisabledAtUtc ?? sub.updatedAtUtc ?? null,
+      modifiedByEmail: sub.adminAdsDisabledBy ?? null,
+      modifiedById: sub.adminAdsDisabledById ?? null,
+    };
+  }
+
+  listClientsForAdsManagement(search = '', nowMs = Date.now()): AdminClientAdsStatusDto[] {
+    const q = search.trim().toLowerCase();
+    return this.db.users
+      .filter((u) => u.role === 'USER')
+      .filter((u) => !q || u.email.toLowerCase().includes(q) || u.fullName.toLowerCase().includes(q))
+      .map((u) => this.toClientAdsStatusDto(u, nowMs))
+      .sort((a, b) => a.email.localeCompare(b.email));
+  }
+
+  setClientAdsDisabled(
+    admin: PublicUserDto,
+    targetUserId: string,
+    disabled: boolean,
+    nowMs = Date.now(),
+  ): AdminClientAdsStatusDto | null {
+    const target = this.findUserById(targetUserId);
+    if (!target || target.role !== 'USER') return null;
+
+    this.getSubscription(targetUserId, nowMs);
+    const sub = this.db.subscriptions.find((s) => s.userId === targetUserId)!;
+    const isAdFreeLifetime = sub.entitlementType === 'lifetime' || sub.status === 'AD_FREE';
+    const utc = nowUtc(nowMs);
+
+    const before = JSON.stringify({
+      adminAdsDisabled: Boolean(sub.adminAdsDisabled),
+      adsEnabled: !isAdFreeLifetime && !Boolean(sub.adminAdsDisabled),
+      isAdFreeLifetime,
+      modifiedBy: sub.adminAdsDisabledByEmail ?? null,
+    });
+
+    // Strictly separate from $15 lifetime AD-FREE purchase state (never mutate isAdFreeLifetime/status/txId)
+    sub.adminAdsDisabled = disabled;
+    sub.adminAdsDisabledAtUtc = utc;
+    sub.adminAdsDisabledById = admin.id;
+    sub.adminAdsDisabledByEmail = admin.email;
+    sub.adsEnabled = !isAdFreeLifetime && !disabled;
+    sub.updatedAtUtc = utc;
+
+    const after = JSON.stringify({
+      adminAdsDisabled: disabled,
+      adsEnabled: sub.adsEnabled,
+      isAdFreeLifetime,
+      modifiedBy: admin.email,
+    });
+
+    this.logAdminAction(
+      admin,
+      disabled ? 'CLIENT_ADS_DISABLED' : 'CLIENT_ADS_RESTORED',
+      'client_ads',
+      targetUserId,
+      before,
+      after,
+    );
+
+    this.pushNotification(
+      targetUserId,
+      'ADS_STATUS_UPDATED',
+      disabled ? 'Advertising disabled' : 'Advertising restored',
+      disabled
+        ? 'An administrator has disabled all advertisements on your account. You now have an ad-free experience.'
+        : 'An administrator has restored standard advertisements on your account.',
+      nowMs,
+    );
+
+    this.persist();
+    return this.toClientAdsStatusDto(target, nowMs);
+  }
+
   adminSetUserAccountStatus(
     admin: PublicUserDto,
     targetUserId: string,
@@ -1573,7 +1721,7 @@ export class SaasStore {
     } else if (patch.action === 'REVOKE_AD_FREE') {
       sub.status = 'FREE';
       sub.entitlementType = 'free';
-      sub.adsEnabled = true;
+      sub.adsEnabled = !Boolean(sub.adminAdsDisabled);
       sub.expiresAtMs = null;
       sub.expiresAtUtc = null;
       if (patch.note !== undefined) sub.adminNote = patch.note;
@@ -1603,7 +1751,7 @@ export class SaasStore {
     } else if (patch.action === 'REVOKE') {
       sub.status = 'FREE';
       sub.entitlementType = 'free';
-      sub.adsEnabled = true;
+      sub.adsEnabled = !Boolean(sub.adminAdsDisabled);
       sub.expiresAtMs = null;
       sub.expiresAtUtc = null;
       if (patch.note !== undefined) sub.adminNote = patch.note;
@@ -2466,9 +2614,269 @@ export class SaasStore {
     return { ...updated };
   }
 
-  // ── Rewarded Ad Signal Credits & Daily Free Attempt ──────────────
+  // ── Daily Free Attempts (10/day Africa/Algiers) & Rewarded Ad Quotas ──
+  private ensureDailyQuotaRow(userId: string, nowMs = Date.now()) {
+    const today = algiersDateKey(nowMs);
+    const utc = nowUtc(nowMs);
+    const existing = this.db.dailyQuotas[userId];
+    if (!existing) {
+      const legacy = this.db.signalCredits[userId];
+      const legacySameDay = legacy?.dailyDateUtc === today || legacy?.dailyDateUtc === utcDateKey(nowMs);
+      const fresh = {
+        dailyDateAlgiers: today,
+        dailyFreeUsed: legacySameDay ? Math.max(0, Math.floor(legacy?.dailyFreeUsed ?? 0)) : 0,
+        bonusAttempts: 0,
+        dailyRewardsEarned: legacySameDay ? Math.max(0, Math.floor(legacy?.dailyRewardsEarned ?? 0)) : 0,
+        unlimitedAccess: false,
+        unlimitedGrantedBy: null as string | null,
+        unlimitedGrantedAtUtc: null as string | null,
+        lastResetAtUtc: null as string | null,
+        lastResetBy: null as string | null,
+        updatedAtUtc: utc,
+      };
+      this.db.dailyQuotas[userId] = fresh;
+      return fresh;
+    }
+    if (existing.dailyDateAlgiers !== today) {
+      existing.dailyDateAlgiers = today;
+      existing.dailyFreeUsed = 0;
+      existing.dailyRewardsEarned = 0;
+      existing.updatedAtUtc = utc;
+    } else {
+      existing.dailyFreeUsed = Math.max(0, Math.floor(existing.dailyFreeUsed ?? 0));
+      existing.dailyRewardsEarned = Math.max(0, Math.floor(existing.dailyRewardsEarned ?? 0));
+      existing.bonusAttempts = Math.max(0, Math.floor(existing.bonusAttempts ?? 0));
+    }
+    return existing;
+  }
+
+  getDailyQuota(userId: string, nowMs = Date.now()): DailyQuotaDto {
+    const user = this.db.users.find((u) => u.id === userId);
+    const sub = this.getSubscription(userId, nowMs);
+    const isAdmin = user?.role === 'ADMIN';
+    const isAdFreeLifetime = sub.isAdFreeLifetime;
+    const adminAdsDisabled = Boolean(sub.adminAdsDisabled);
+    const row = this.ensureDailyQuotaRow(userId, nowMs);
+    const freeUsed = Math.min(DAILY_FREE_SIGNAL_ATTEMPTS, Math.max(0, Math.floor(row.dailyFreeUsed)));
+    const freeRemaining = Math.max(0, DAILY_FREE_SIGNAL_ATTEMPTS - freeUsed);
+    const bonusAttempts = Math.max(0, Math.floor(row.bonusAttempts));
+    const adsUsedToday = Math.min(MAX_DAILY_AD_REWARDS, Math.max(0, Math.floor(row.dailyRewardsEarned)));
+    const adsRemainingToday = Math.max(0, MAX_DAILY_AD_REWARDS - adsUsedToday);
+    const unlimitedGrantedByAdmin = Boolean(row.unlimitedAccess);
+    const isUnlimited = isAdmin || unlimitedGrantedByAdmin;
+    return {
+      userId,
+      timezone: QUOTA_TIMEZONE,
+      dailyDateAlgiers: row.dailyDateAlgiers,
+      freeLimit: DAILY_FREE_SIGNAL_ATTEMPTS,
+      freeUsed,
+      freeRemaining,
+      bonusAttempts,
+      bonusCapFromAds: MAX_DAILY_AD_REWARDS,
+      adsUsedToday,
+      adsRemainingToday,
+      totalRemaining: isUnlimited ? 9999 : freeRemaining + bonusAttempts,
+      isUnlimited,
+      unlimitedGrantedByAdmin,
+      unlimitedGrantedBy: row.unlimitedGrantedBy,
+      unlimitedGrantedAtUtc: row.unlimitedGrantedAtUtc,
+      isAdFreeLifetime,
+      adminAdsDisabled,
+      adsEnabled: !isAdFreeLifetime && !adminAdsDisabled && !isAdmin,
+      lastResetAtUtc: row.lastResetAtUtc,
+      lastResetBy: row.lastResetBy,
+      updatedAtUtc: row.updatedAtUtc,
+    };
+  }
+
+  listClientsForQuotaManagement(search = '', nowMs = Date.now()): AdminClientQuotaDto[] {
+    const q = search.trim().toLowerCase();
+    return this.db.users
+      .filter((u) => u.role === 'USER')
+      .map((u) => {
+        const profile = this.db.profiles.find((p) => p.userId === u.id);
+        const quota = this.getDailyQuota(u.id, nowMs);
+        const goldCoinBalance = Math.max(0, Math.floor(this.db.signalCredits[u.id]?.available ?? 0));
+        return {
+          ...quota,
+          username: profile?.displayName || u.fullName || u.email.split('@')[0],
+          email: u.email,
+          accountStatus: u.accountStatus,
+          goldCoinBalance,
+        };
+      })
+      .filter((c) => {
+        if (!q) return true;
+        return c.email.toLowerCase().includes(q) || c.username.toLowerCase().includes(q);
+      })
+      .sort((a, b) => a.email.localeCompare(b.email));
+  }
+
+  adminAdjustClientBonusAttempts(
+    admin: PublicUserDto,
+    userId: string,
+    mode: 'ADD' | 'REMOVE',
+    amount: number,
+    note = '',
+    nowMs = Date.now(),
+  ): {
+    ok: boolean;
+    error?: 'INVALID_AMOUNT' | 'CLIENT_NOT_FOUND' | 'FORBIDDEN_TARGET' | 'INSUFFICIENT_BONUS';
+    quota?: AdminClientQuotaDto;
+  } {
+    const rawAmount = Number(amount);
+    if (!Number.isFinite(rawAmount) || !Number.isInteger(rawAmount) || rawAmount <= 0 || rawAmount > 100_000) {
+      return { ok: false, error: 'INVALID_AMOUNT' };
+    }
+    const target = this.db.users.find((u) => u.id === userId);
+    if (!target) return { ok: false, error: 'CLIENT_NOT_FOUND' };
+    if (target.role !== 'USER') return { ok: false, error: 'FORBIDDEN_TARGET' };
+
+    const row = this.ensureDailyQuotaRow(target.id, nowMs);
+    const before = Math.max(0, Math.floor(row.bonusAttempts));
+    if (mode === 'REMOVE' && before < rawAmount) {
+      return { ok: false, error: 'INSUFFICIENT_BONUS' };
+    }
+    const after = mode === 'ADD' ? before + rawAmount : before - rawAmount;
+    const utc = nowUtc(nowMs);
+    row.bonusAttempts = after;
+    row.updatedAtUtc = utc;
+
+    const cleanNote = note.trim().slice(0, 200);
+    this.logAdminAction(
+      admin,
+      mode === 'ADD' ? 'QUOTA_BONUS_ADDED' : 'QUOTA_BONUS_REMOVED',
+      'daily_quotas',
+      target.id,
+      JSON.stringify({ email: target.email, bonusAttempts: before }),
+      JSON.stringify({ email: target.email, bonusAttempts: after, delta: mode === 'ADD' ? rawAmount : -rawAmount, note: cleanNote }),
+    );
+    this.pushNotification(
+      target.id,
+      'QUOTA_UPDATED',
+      mode === 'ADD' ? `+${rawAmount} bonus attempt(s) granted` : `-${rawAmount} bonus attempt(s) removed`,
+      mode === 'ADD'
+        ? `Administrator added ${rawAmount} bonus signal attempt(s). Bonus attempts available: ${after}.${cleanNote ? ` Note: ${cleanNote}` : ''}`
+        : `Administrator removed ${rawAmount} bonus signal attempt(s). Bonus attempts available: ${after}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+      nowMs,
+    );
+    this.persist();
+    const profile = this.db.profiles.find((p) => p.userId === target.id);
+    return {
+      ok: true,
+      quota: {
+        ...this.getDailyQuota(target.id, nowMs),
+        username: profile?.displayName || target.fullName || target.email.split('@')[0],
+        email: target.email,
+        accountStatus: target.accountStatus,
+        goldCoinBalance: Math.max(0, Math.floor(this.db.signalCredits[target.id]?.available ?? 0)),
+      },
+    };
+  }
+
+  adminResetClientDailyQuota(
+    admin: PublicUserDto,
+    userId: string,
+    nowMs = Date.now(),
+  ): AdminClientQuotaDto | null {
+    const target = this.db.users.find((u) => u.id === userId);
+    if (!target || target.role !== 'USER') return null;
+
+    const row = this.ensureDailyQuotaRow(target.id, nowMs);
+    const before = JSON.stringify({
+      dailyDateAlgiers: row.dailyDateAlgiers,
+      dailyFreeUsed: row.dailyFreeUsed,
+      dailyRewardsEarned: row.dailyRewardsEarned,
+    });
+    const utc = nowUtc(nowMs);
+    row.dailyDateAlgiers = algiersDateKey(nowMs);
+    row.dailyFreeUsed = 0;
+    row.dailyRewardsEarned = 0;
+    row.lastResetAtUtc = utc;
+    row.lastResetBy = admin.email;
+    row.updatedAtUtc = utc;
+
+    // Also keep legacy daily fields in sync
+    const legacy = this.ensureDailyCreditRow(target.id, nowMs);
+    legacy.dailyDateUtc = row.dailyDateAlgiers;
+    legacy.dailyFreeUsed = 0;
+    legacy.dailyRewardsEarned = 0;
+    legacy.updatedAtUtc = utc;
+
+    this.logAdminAction(
+      admin,
+      'QUOTA_DAILY_RESET',
+      'daily_quotas',
+      target.id,
+      before,
+      JSON.stringify({ email: target.email, dailyFreeUsed: 0, dailyRewardsEarned: 0, dailyDateAlgiers: row.dailyDateAlgiers }),
+    );
+    this.pushNotification(
+      target.id,
+      'QUOTA_UPDATED',
+      'Daily attempts reset',
+      `Administrator reset your daily signal counter. You now have ${DAILY_FREE_SIGNAL_ATTEMPTS}/${DAILY_FREE_SIGNAL_ATTEMPTS} free attempts available today.`,
+      nowMs,
+    );
+    this.persist();
+    const profile = this.db.profiles.find((p) => p.userId === target.id);
+    return {
+      ...this.getDailyQuota(target.id, nowMs),
+      username: profile?.displayName || target.fullName || target.email.split('@')[0],
+      email: target.email,
+      accountStatus: target.accountStatus,
+      goldCoinBalance: Math.max(0, Math.floor(this.db.signalCredits[target.id]?.available ?? 0)),
+    };
+  }
+
+  adminSetClientUnlimitedAccess(
+    admin: PublicUserDto,
+    userId: string,
+    enabled: boolean,
+    nowMs = Date.now(),
+  ): AdminClientQuotaDto | null {
+    const target = this.db.users.find((u) => u.id === userId);
+    if (!target || target.role !== 'USER') return null;
+
+    const row = this.ensureDailyQuotaRow(target.id, nowMs);
+    const before = Boolean(row.unlimitedAccess);
+    const utc = nowUtc(nowMs);
+    row.unlimitedAccess = enabled;
+    row.unlimitedGrantedBy = enabled ? admin.email : null;
+    row.unlimitedGrantedAtUtc = enabled ? utc : null;
+    row.updatedAtUtc = utc;
+
+    this.logAdminAction(
+      admin,
+      enabled ? 'QUOTA_UNLIMITED_GRANTED' : 'QUOTA_UNLIMITED_REVOKED',
+      'daily_quotas',
+      target.id,
+      JSON.stringify({ email: target.email, unlimitedAccess: before }),
+      JSON.stringify({ email: target.email, unlimitedAccess: enabled }),
+    );
+    this.pushNotification(
+      target.id,
+      'QUOTA_UPDATED',
+      enabled ? 'Unlimited signal access granted' : 'Unlimited signal access revoked',
+      enabled
+        ? 'Administrator granted you unlimited signal-generation access with no daily restrictions.'
+        : `Administrator restored the standard daily quota (${DAILY_FREE_SIGNAL_ATTEMPTS}/day + rewarded ad bonuses) on your account.`,
+      nowMs,
+    );
+    this.persist();
+    const profile = this.db.profiles.find((p) => p.userId === target.id);
+    return {
+      ...this.getDailyQuota(target.id, nowMs),
+      username: profile?.displayName || target.fullName || target.email.split('@')[0],
+      email: target.email,
+      accountStatus: target.accountStatus,
+      goldCoinBalance: Math.max(0, Math.floor(this.db.signalCredits[target.id]?.available ?? 0)),
+    };
+  }
+
+  // ── Rewarded Ad Signal Credits (GOLD Coin Wallet — Separate from Attempts) ──
   private ensureDailyCreditRow(userId: string, nowMs = Date.now()) {
-    const today = utcDateKey(nowMs);
+    const today = algiersDateKey(nowMs);
     const utc = nowUtc(nowMs);
     const existing = this.db.signalCredits[userId];
     if (!existing) {
@@ -2498,32 +2906,27 @@ export class SaasStore {
   }
 
   getSignalCredits(userId: string, nowMs = Date.now()): SignalCreditsDto {
-    const user = this.db.users.find((u) => u.id === userId);
-    const sub = this.getSubscription(userId, nowMs);
-    const isAdmin = user?.role === 'ADMIN';
-    const isAdFreeLifetime = sub.isAdFreeLifetime;
+    const quota = this.getDailyQuota(userId, nowMs);
     const row = this.ensureDailyCreditRow(userId, nowMs);
-    const dailyFreeUsed = Math.max(0, Math.floor(row.dailyFreeUsed ?? 0));
-    const dailyFreeAvailable = Math.max(0, DAILY_FREE_SIGNAL_ATTEMPTS - dailyFreeUsed);
     const available = Math.max(0, Math.floor(row.available));
     return {
       userId,
-      available,
+      available, // Separate GOLD coin balance (never auto-converted into signal attempts)
       adsWatched: Math.max(0, Math.floor(row.adsWatched)),
       earned: Math.max(0, Math.floor(row.earned)),
       used: Math.max(0, Math.floor(row.used)),
-      dailyDateUtc: row.dailyDateUtc ?? utcDateKey(nowMs),
-      dailyFreeLimit: DAILY_FREE_SIGNAL_ATTEMPTS,
-      dailyFreeUsed,
-      dailyFreeAvailable,
-      dailyRewardsEarned: Math.max(0, Math.floor(row.dailyRewardsEarned ?? 0)),
-      dailyRewardsLimit: MAX_DAILY_AD_REWARDS,
-      totalAvailableToday: isAdmin ? 9999 : dailyFreeAvailable + available,
-      isAdFreeLifetime,
-      adsEnabled: !isAdFreeLifetime && !isAdmin,
-      // Strict new rule: ONLY ADMIN is unlimited; AD_FREE keeps 1 daily free attempt
-      isUnlimited: Boolean(isAdmin),
-      updatedAtUtc: row.updatedAtUtc,
+      dailyDateUtc: quota.dailyDateAlgiers,
+      dailyFreeLimit: quota.freeLimit,
+      dailyFreeUsed: quota.freeUsed,
+      dailyFreeAvailable: quota.freeRemaining,
+      dailyRewardsEarned: quota.adsUsedToday,
+      dailyRewardsLimit: quota.bonusCapFromAds,
+      totalAvailableToday: quota.totalRemaining,
+      isAdFreeLifetime: quota.isAdFreeLifetime,
+      adminAdsDisabled: quota.adminAdsDisabled,
+      adsEnabled: quota.adsEnabled,
+      isUnlimited: quota.isUnlimited,
+      updatedAtUtc: quota.updatedAtUtc,
     };
   }
 
@@ -2601,9 +3004,9 @@ export class SaasStore {
       };
     }
 
-    // Enforce zero-ads policy for AD_FREE lifetime accounts
+    // Enforce zero-ads policy for AD_FREE lifetime accounts AND admin-disabled ad accounts
     const sub = this.getSubscription(user.id, nowMs);
-    if (sub.isAdFreeLifetime) {
+    if (sub.isAdFreeLifetime || sub.adminAdsDisabled) {
       const blockedEvent: AdRewardEventDto = {
         id: txId,
         userId: user.id,
@@ -2623,12 +3026,13 @@ export class SaasStore {
         alreadyCredited: true,
         event: blockedEvent,
         credits: this.getSignalCredits(user.id, nowMs),
-        reason: 'AD_FREE_NO_ADS',
+        reason: sub.adminAdsDisabled ? 'ADMIN_ADS_DISABLED' : 'AD_FREE_NO_ADS',
       };
     }
 
+    const quotaRow = this.ensureDailyQuotaRow(user.id, nowMs);
     const current = this.ensureDailyCreditRow(user.id, nowMs);
-    const dailyRewardsEarned = Math.max(0, Math.floor(current.dailyRewardsEarned ?? 0));
+    const dailyRewardsEarned = Math.max(0, Math.floor(quotaRow.dailyRewardsEarned));
     if (dailyRewardsEarned >= MAX_DAILY_AD_REWARDS) {
       const capEvent: AdRewardEventDto = {
         id: txId,
@@ -2656,15 +3060,19 @@ export class SaasStore {
       };
     }
 
-    // Grant EXACTLY +1 attempt per verified rewarded ad completion
+    // Grant EXACTLY +1 bonus attempt in dailyQuotas (kept strictly separate from GOLD coins)
+    quotaRow.bonusAttempts = Math.max(0, Math.floor(quotaRow.bonusAttempts)) + 1;
+    quotaRow.dailyRewardsEarned = dailyRewardsEarned + 1;
+    quotaRow.updatedAtUtc = utc;
+
+    // Keep ad-watch counter & audit history synced without converting GOLD coins to attempts
     this.db.signalCredits[user.id] = {
-      available: Math.max(0, Math.floor(current.available)) + 1,
+      ...current,
       adsWatched: Math.max(0, Math.floor(current.adsWatched)) + 1,
       earned: Math.max(0, Math.floor(current.earned)) + 1,
-      used: Math.max(0, Math.floor(current.used)),
-      dailyDateUtc: utcDateKey(nowMs),
-      dailyFreeUsed: Math.max(0, Math.floor(current.dailyFreeUsed ?? 0)),
-      dailyRewardsEarned: dailyRewardsEarned + 1,
+      dailyDateUtc: quotaRow.dailyDateAlgiers,
+      dailyFreeUsed: quotaRow.dailyFreeUsed,
+      dailyRewardsEarned: quotaRow.dailyRewardsEarned,
       updatedAtUtc: utc,
     };
 
@@ -2684,11 +3092,28 @@ export class SaasStore {
       this.db.adRewardEvents = this.db.adRewardEvents.slice(0, 2000);
     }
 
+    const goldBalance = Math.max(0, Math.floor(current.available));
+    const profile = this.db.profiles.find((p) => p.userId === user.id);
+    this.appendGoldTransaction({
+      idempotencyKey: `ssv:${txId}`,
+      userId: user.id,
+      username: profile?.displayName || user.fullName || user.email.split('@')[0],
+      email: user.email,
+      type: 'REWARDED_AD',
+      amount: 1,
+      balanceBefore: goldBalance,
+      balanceAfter: goldBalance,
+      adminUserId: null,
+      adminEmail: null,
+      description: `Rewarded ad verified (+1 bonus attempt, ${dailyRewardsEarned + 1}/${MAX_DAILY_AD_REWARDS} today)`,
+      createdAtUtc: utc,
+    });
+
     this.pushNotification(
       user.id,
-      'SUBSCRIPTION_ACTIVATED',
-      '+1 tentative de signal XAUUSD',
-      `Publicité récompensée vérifiée (${dailyRewardsEarned + 1}/${MAX_DAILY_AD_REWARDS} aujourd’hui). 1 tentative ajoutée à votre solde.`,
+      'QUOTA_UPDATED',
+      '+1 bonus signal attempt',
+      `Verified rewarded ad (${dailyRewardsEarned + 1}/${MAX_DAILY_AD_REWARDS} today). Bonus attempts available: ${quotaRow.bonusAttempts}.`,
       nowMs,
       txId,
     );
@@ -2703,12 +3128,256 @@ export class SaasStore {
     };
   }
 
+  // ── Admin GOLD Coins Management (Server-Authoritative & Atomic) ───
+  private appendGoldTransaction(input: Omit<GoldTransactionDto, 'id'>): GoldTransactionDto {
+    const tx: GoldTransactionDto = {
+      id: `gold_${crypto.randomUUID()}`,
+      ...input,
+    };
+    this.db.goldTransactions.unshift(tx);
+    if (this.db.goldTransactions.length > 5000) {
+      this.db.goldTransactions = this.db.goldTransactions.slice(0, 5000);
+    }
+    return tx;
+  }
+
+  private toClientGoldDto(user: StoredUser, nowMs = Date.now()): AdminClientGoldDto {
+    const profile = this.db.profiles.find((p) => p.userId === user.id);
+    const credits = this.getSignalCredits(user.id, nowMs);
+    const row = this.db.signalCredits[user.id];
+    return {
+      userId: user.id,
+      username: profile?.displayName || user.fullName || user.email.split('@')[0],
+      email: user.email,
+      accountStatus: user.accountStatus,
+      isAdFreeLifetime: credits.isAdFreeLifetime,
+      adminAdsDisabled: Boolean(credits.adminAdsDisabled),
+      bonusBalance: credits.available,
+      dailyFreeAvailable: credits.dailyFreeAvailable,
+      dailyFreeLimit: credits.dailyFreeLimit,
+      totalAvailableToday: credits.totalAvailableToday,
+      dailyRewardsEarned: credits.dailyRewardsEarned,
+      dailyRewardsLimit: credits.dailyRewardsLimit,
+      lastModifiedUtc: row?.goldLastModifiedUtc ?? row?.updatedAtUtc ?? null,
+      modifiedByEmail: row?.goldModifiedByEmail ?? null,
+    };
+  }
+
+  listClientsForGoldManagement(search = '', nowMs = Date.now()): AdminClientGoldDto[] {
+    const q = search.trim().toLowerCase();
+    return this.db.users
+      .filter((u) => u.role === 'USER')
+      .map((u) => this.toClientGoldDto(u, nowMs))
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          c.email.toLowerCase().includes(q) ||
+          c.username.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.email.localeCompare(b.email));
+  }
+
+  getAdminGoldSummary(nowMs = Date.now()): AdminGoldSummaryDto {
+    const clients = this.db.users.filter((u) => u.role === 'USER');
+    let totalClientGoldBalance = 0;
+    for (const u of clients) {
+      const credits = this.getSignalCredits(u.id, nowMs);
+      totalClientGoldBalance += credits.available;
+    }
+    let totalAdminGranted = 0;
+    let totalAdminDeducted = 0;
+    let totalRewardedAds = 0;
+    for (const tx of this.db.goldTransactions) {
+      if (tx.type === 'ADMIN_BONUS' && tx.amount > 0) totalAdminGranted += tx.amount;
+      else if (tx.type === 'ADMIN_DEDUCTION' && tx.amount < 0) totalAdminDeducted += Math.abs(tx.amount);
+      else if (tx.type === 'REWARDED_AD' && tx.amount > 0) totalRewardedAds += tx.amount;
+    }
+    return {
+      adminUnlimited: true,
+      totalClients: clients.length,
+      totalClientGoldBalance,
+      totalAdminGranted,
+      totalAdminDeducted,
+      totalRewardedAds,
+    };
+  }
+
+  listGoldTransactions(options?: {
+    userId?: string;
+    search?: string;
+    type?: GoldTransactionType;
+    limit?: number;
+  }): GoldTransactionDto[] {
+    const limit = Math.max(1, Math.min(500, Math.floor(options?.limit ?? 100)));
+    const q = (options?.search ?? '').trim().toLowerCase();
+    const filterUserId = options?.userId?.trim();
+    const filterType = options?.type;
+    const result: GoldTransactionDto[] = [];
+    for (const tx of this.db.goldTransactions) {
+      if (filterUserId && tx.userId !== filterUserId) continue;
+      if (filterType && tx.type !== filterType) continue;
+      if (q) {
+        const hay = `${tx.username} ${tx.email} ${tx.description} ${tx.adminEmail ?? ''} ${tx.type}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      result.push({ ...tx });
+      if (result.length >= limit) break;
+    }
+    return result;
+  }
+
+  /**
+   * Atomically credits or deducts GOLD coins for a registered client account.
+   * - Admin-generated coins are unlimited (never restricted by daily limits, ads, or payment).
+   * - NEVER modifies `dailyRewardsEarned`, `adsWatched`, `dailyFreeUsed`, `isAdFreeLifetime`, or `adminAdsDisabled`.
+   * - Enforces idempotency via `idempotencyKey` to prevent duplicate credits/deductions.
+   * - Rejects deductions that would make balance negative (`INSUFFICIENT_BALANCE`).
+   */
+  adminAdjustClientGold(
+    admin: PublicUserDto,
+    input: {
+      userId: string;
+      mode: 'ADD' | 'DEDUCT';
+      amount: number;
+      description?: string;
+      idempotencyKey?: string | null;
+    },
+    nowMs = Date.now(),
+  ): {
+    ok: boolean;
+    error?: 'INVALID_AMOUNT' | 'CLIENT_NOT_FOUND' | 'INSUFFICIENT_BALANCE' | 'FORBIDDEN_TARGET';
+    duplicate?: boolean;
+    transaction?: GoldTransactionDto;
+    client?: AdminClientGoldDto;
+    credits?: SignalCreditsDto;
+  } {
+    const rawAmount = Number(input.amount);
+    if (!Number.isFinite(rawAmount) || !Number.isInteger(rawAmount) || rawAmount <= 0 || rawAmount > 1_000_000_000) {
+      return { ok: false, error: 'INVALID_AMOUNT' };
+    }
+
+    const cleanIdempotencyKey =
+      typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim().length > 0
+        ? input.idempotencyKey.trim().slice(0, 128)
+        : null;
+
+    if (cleanIdempotencyKey) {
+      const existingTx = this.db.goldTransactions.find((t) => t.idempotencyKey === cleanIdempotencyKey);
+      if (existingTx) {
+        const existingUser = this.db.users.find((u) => u.id === existingTx.userId);
+        return {
+          ok: true,
+          duplicate: true,
+          transaction: { ...existingTx },
+          ...(existingUser
+            ? {
+                client: this.toClientGoldDto(existingUser, nowMs),
+                credits: this.getSignalCredits(existingUser.id, nowMs),
+              }
+            : {}),
+        };
+      }
+    }
+
+    const target = this.db.users.find((u) => u.id === input.userId);
+    if (!target) return { ok: false, error: 'CLIENT_NOT_FOUND' };
+    if (target.role !== 'USER') return { ok: false, error: 'FORBIDDEN_TARGET' };
+
+    const utc = nowUtc(nowMs);
+    const current = this.ensureDailyCreditRow(target.id, nowMs);
+    const balanceBefore = Math.max(0, Math.floor(current.available));
+    const isAdd = input.mode === 'ADD';
+
+    if (!isAdd && balanceBefore < rawAmount) {
+      return {
+        ok: false,
+        error: 'INSUFFICIENT_BALANCE',
+        client: this.toClientGoldDto(target, nowMs),
+        credits: this.getSignalCredits(target.id, nowMs),
+      };
+    }
+
+    const balanceAfter = isAdd ? balanceBefore + rawAmount : balanceBefore - rawAmount;
+    const signedAmount = isAdd ? rawAmount : -rawAmount;
+    const txType: GoldTransactionType = isAdd ? 'ADMIN_BONUS' : 'ADMIN_DEDUCTION';
+    const profile = this.db.profiles.find((p) => p.userId === target.id);
+    const username = profile?.displayName || target.fullName || target.email.split('@')[0];
+    const cleanDesc = (input.description ?? '').trim().slice(0, 240);
+    const description =
+      cleanDesc ||
+      (isAdd
+        ? `Admin bonus granted by ${admin.email}`
+        : `Admin deduction applied by ${admin.email}`);
+
+    // Update bonus GOLD balance ONLY — never touch dailyRewardsEarned, adsWatched, dailyFreeUsed, or AD-FREE flags
+    this.db.signalCredits[target.id] = {
+      ...current,
+      available: balanceAfter,
+      earned: isAdd ? Math.max(0, Math.floor(current.earned)) + rawAmount : Math.max(0, Math.floor(current.earned)),
+      goldLastModifiedUtc: utc,
+      goldModifiedByEmail: admin.email,
+      updatedAtUtc: utc,
+    };
+
+    const tx = this.appendGoldTransaction({
+      idempotencyKey: cleanIdempotencyKey,
+      userId: target.id,
+      username,
+      email: target.email,
+      type: txType,
+      amount: signedAmount,
+      balanceBefore,
+      balanceAfter,
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      description,
+      createdAtUtc: utc,
+    });
+
+    this.logAdminAction(
+      admin,
+      isAdd ? 'ADMIN_GOLD_BONUS' : 'ADMIN_GOLD_DEDUCTION',
+      'signal_credits',
+      target.id,
+      JSON.stringify({ email: target.email, available: balanceBefore }),
+      JSON.stringify({
+        email: target.email,
+        available: balanceAfter,
+        delta: signedAmount,
+        txId: tx.id,
+        description,
+      }),
+    );
+
+    this.pushNotification(
+      target.id,
+      'GOLD_COINS_UPDATED',
+      isAdd ? `+${rawAmount} GOLD coins received!` : `-${rawAmount} GOLD coins deducted`,
+      isAdd
+        ? `Administrator added ${rawAmount} GOLD coin(s) to your account. New GOLD balance: ${balanceAfter}.${cleanDesc ? ` Note: ${cleanDesc}` : ''}`
+        : `Administrator deducted ${rawAmount} GOLD coin(s) from your account. New GOLD balance: ${balanceAfter}.${cleanDesc ? ` Note: ${cleanDesc}` : ''}`,
+      nowMs,
+      tx.id,
+    );
+
+    this.persist();
+    return {
+      ok: true,
+      duplicate: false,
+      transaction: { ...tx },
+      client: this.toClientGoldDto(target, nowMs),
+      credits: this.getSignalCredits(target.id, nowMs),
+    };
+  }
+
   /**
    * Atomically reserves & deducts EXACTLY 1 signal attempt when a generation is accepted.
-   * - ADMIN: unlimited, 0 deduction.
-   * - FREE & AD_FREE: consumes the 1 daily free attempt first; FREE may also consume SSV rewarded credits.
-   * - AD_FREE does NOT grant unlimited signals.
+   * - ADMIN or admin-granted unlimitedAccess: unlimited, 0 deduction.
+   * - Clients: consumes 10 daily free attempts (reset 00:00 Africa/Algiers) first, then bonusAttempts.
+   * - NEVER deducts GOLD coins (`signalCredits.available`).
    * - Concurrent double-click: blocked with GENERATION_IN_PROGRESS.
+   * - Failed generation: caller MUST pass `refund = true` to `releaseSignalGenerationLock`.
    */
   reserveSignalCreditForGeneration(userId: string, nowMs = Date.now()): SignalCreditConsumeResult {
     const user = this.db.users.find((u) => u.id === userId);
@@ -2719,80 +3388,100 @@ export class SaasStore {
         isUnlimited: false,
         remaining: 0,
         dailyFreeAvailable: 0,
+        bonusAttempts: 0,
+        totalRemaining: 0,
         reservationId: null,
         reason: 'AUTH_REQUIRED',
       };
     }
-    if (user.role === 'ADMIN') {
+
+    const quotaRow = this.ensureDailyQuotaRow(userId, nowMs);
+
+    if (user.role === 'ADMIN' || quotaRow.unlimitedAccess) {
       return {
         allowed: true,
         consumed: false,
-        source: 'ADMIN',
+        source: user.role === 'ADMIN' ? 'ADMIN' : 'UNLIMITED_GRANT',
         isUnlimited: true,
         remaining: null,
         dailyFreeAvailable: DAILY_FREE_SIGNAL_ATTEMPTS,
+        bonusAttempts: quotaRow.bonusAttempts,
+        totalRemaining: null,
         reservationId: null,
       };
     }
 
-    const row = this.ensureDailyCreditRow(userId, nowMs);
-    const dailyFreeUsed = Math.max(0, Math.floor(row.dailyFreeUsed ?? 0));
-    const dailyFreeAvailable = Math.max(0, DAILY_FREE_SIGNAL_ATTEMPTS - dailyFreeUsed);
-    const available = Math.max(0, Math.floor(row.available));
+    const freeUsed = Math.max(0, Math.floor(quotaRow.dailyFreeUsed));
+    const freeRemaining = Math.max(0, DAILY_FREE_SIGNAL_ATTEMPTS - freeUsed);
+    const bonusAttempts = Math.max(0, Math.floor(quotaRow.bonusAttempts));
 
     if (this.activeSignalGenerations.has(userId)) {
       return {
         allowed: false,
         consumed: false,
         isUnlimited: false,
-        remaining: available,
-        dailyFreeAvailable,
+        remaining: bonusAttempts,
+        dailyFreeAvailable: freeRemaining,
+        bonusAttempts,
+        totalRemaining: freeRemaining + bonusAttempts,
         reservationId: null,
         reason: 'GENERATION_IN_PROGRESS',
       };
     }
 
-    // 1. Always use the 1 free daily attempt first (both FREE & AD_FREE)
-    if (dailyFreeAvailable > 0) {
+    const utc = nowUtc(nowMs);
+    const creditRow = this.ensureDailyCreditRow(userId, nowMs);
+
+    // 1. Always consume daily free attempts (10/day Africa/Algiers) first
+    if (freeRemaining > 0) {
       const reservationId = crypto.randomUUID();
       this.activeSignalGenerations.set(userId, { reservationId, source: 'DAILY_FREE' });
+      quotaRow.dailyFreeUsed = freeUsed + 1;
+      quotaRow.updatedAtUtc = utc;
       this.db.signalCredits[userId] = {
-        ...row,
-        dailyDateUtc: utcDateKey(nowMs),
-        dailyFreeUsed: dailyFreeUsed + 1,
-        used: Math.max(0, Math.floor(row.used)) + 1,
-        updatedAtUtc: nowUtc(nowMs),
+        ...creditRow,
+        dailyDateUtc: quotaRow.dailyDateAlgiers,
+        dailyFreeUsed: quotaRow.dailyFreeUsed,
+        used: Math.max(0, Math.floor(creditRow.used)) + 1,
+        updatedAtUtc: utc,
       };
       this.persist();
+      const nextFree = freeRemaining - 1;
       return {
         allowed: true,
         consumed: true,
         source: 'DAILY_FREE',
         isUnlimited: false,
-        remaining: available,
-        dailyFreeAvailable: dailyFreeAvailable - 1,
+        remaining: bonusAttempts,
+        dailyFreeAvailable: nextFree,
+        bonusAttempts,
+        totalRemaining: nextFree + bonusAttempts,
         reservationId,
       };
     }
 
-    // 2. Fall back to SSV-verified rewarded credits (earned while FREE)
-    if (available > 0) {
+    // 2. Fall back to bonus attempts (from verified AdMob SSV or admin grant) — NEVER touches GOLD coins!
+    if (bonusAttempts > 0) {
       const reservationId = crypto.randomUUID();
-      this.activeSignalGenerations.set(userId, { reservationId, source: 'REWARDED_CREDIT' });
+      this.activeSignalGenerations.set(userId, { reservationId, source: 'BONUS_ATTEMPT' });
+      quotaRow.bonusAttempts = bonusAttempts - 1;
+      quotaRow.updatedAtUtc = utc;
       this.db.signalCredits[userId] = {
-        ...row,
-        available: available - 1,
-        used: Math.max(0, Math.floor(row.used)) + 1,
-        updatedAtUtc: nowUtc(nowMs),
+        ...creditRow,
+        used: Math.max(0, Math.floor(creditRow.used)) + 1,
+        updatedAtUtc: utc,
       };
       this.persist();
+      const nextBonus = bonusAttempts - 1;
       return {
         allowed: true,
         consumed: true,
-        source: 'REWARDED_CREDIT',
+        source: 'BONUS_ATTEMPT',
         isUnlimited: false,
-        remaining: available - 1,
+        remaining: nextBonus,
         dailyFreeAvailable: 0,
+        bonusAttempts: nextBonus,
+        totalRemaining: nextBonus,
         reservationId,
       };
     }
@@ -2803,6 +3492,8 @@ export class SaasStore {
       isUnlimited: false,
       remaining: 0,
       dailyFreeAvailable: 0,
+      bonusAttempts: 0,
+      totalRemaining: 0,
       reservationId: null,
       reason: 'NO_CREDITS',
     };
@@ -2810,7 +3501,7 @@ export class SaasStore {
 
   /**
    * Releases the double-click generation lock for a user.
-   * Only refunds if `refund === true` (e.g., validation failed BEFORE pipeline actually started).
+   * When `refund === true` (API error, server failure, or dropped connection), restores the exact reserved attempt.
    */
   releaseSignalGenerationLock(userId: string, reservationId: string | null, refund = false): void {
     if (!reservationId) return;
@@ -2818,25 +3509,27 @@ export class SaasStore {
     if (!lock || lock.reservationId !== reservationId) return;
     this.activeSignalGenerations.delete(userId);
     if (refund) {
-      const row = this.db.signalCredits[userId];
-      if (row) {
+      const utc = nowUtc();
+      const quotaRow = this.db.dailyQuotas[userId];
+      const creditRow = this.db.signalCredits[userId];
+      if (quotaRow) {
         if (lock.source === 'DAILY_FREE') {
-          this.db.signalCredits[userId] = {
-            ...row,
-            dailyFreeUsed: Math.max(0, Math.floor(row.dailyFreeUsed ?? 0) - 1),
-            used: Math.max(0, Math.floor(row.used) - 1),
-            updatedAtUtc: nowUtc(),
-          };
-        } else if (lock.source === 'REWARDED_CREDIT') {
-          this.db.signalCredits[userId] = {
-            ...row,
-            available: Math.max(0, Math.floor(row.available)) + 1,
-            used: Math.max(0, Math.floor(row.used) - 1),
-            updatedAtUtc: nowUtc(),
-          };
+          quotaRow.dailyFreeUsed = Math.max(0, Math.floor(quotaRow.dailyFreeUsed) - 1);
+          quotaRow.updatedAtUtc = utc;
+        } else if (lock.source === 'BONUS_ATTEMPT' || lock.source === 'REWARDED_CREDIT') {
+          quotaRow.bonusAttempts = Math.max(0, Math.floor(quotaRow.bonusAttempts) + 1);
+          quotaRow.updatedAtUtc = utc;
         }
-        this.persist();
       }
+      if (creditRow) {
+        this.db.signalCredits[userId] = {
+          ...creditRow,
+          ...(quotaRow ? { dailyFreeUsed: quotaRow.dailyFreeUsed } : {}),
+          used: Math.max(0, Math.floor(creditRow.used) - 1),
+          updatedAtUtc: utc,
+        };
+      }
+      this.persist();
     }
   }
 
@@ -2874,6 +3567,7 @@ export class SaasStore {
     this.db.adminUsers = this.db.adminUsers.filter((a) => a.userId !== userId);
     this.activeSignalGenerations.delete(userId);
     delete this.db.signalCredits[userId];
+    delete this.db.dailyQuotas[userId];
     this.db.adRewardEvents = this.db.adRewardEvents.filter((e) => e.userId !== userId);
 
     // 2. Redact PII on accounting / anti-double-spend records (keep TXID hash/amount integrity for fraud prevention)
@@ -2892,6 +3586,13 @@ export class SaasStore {
     for (const tx of this.db.paymentTransactions) {
       if (tx.userId === userId) {
         tx.userId = emailHashMarker;
+      }
+    }
+    for (const gtx of this.db.goldTransactions) {
+      if (gtx.userId === userId) {
+        gtx.userId = emailHashMarker;
+        gtx.username = 'Deleted account';
+        gtx.email = emailHashMarker;
       }
     }
 

@@ -37,6 +37,7 @@ export interface AdEligibilityInput {
   format: AdFormat;
   isPremiumActive: boolean;
   isAdFreeLifetime?: boolean;
+  adminAdsDisabled?: boolean;
   isAnalyzingXauusd: boolean;
   consent: AdConsentChoice;
   nowMs: number;
@@ -52,6 +53,7 @@ export interface AdEligibilityResult {
     | 'NOT_CONFIGURED'
     | 'DISABLED'
     | 'UNSUPPORTED_WEB_RUNTIME'
+    | 'ADMIN_ADS_DISABLED'
     | 'PREMIUM_AD_FREE'
     | 'ANALYSIS_IN_PROGRESS'
     | 'CONSENT_REQUIRED'
@@ -81,6 +83,9 @@ export function evaluateAdEligibility(input: AdEligibilityInput): AdEligibilityR
   }
   if (input.platform !== 'android_native') {
     return { allowed: false, reason: 'UNSUPPORTED_WEB_RUNTIME' };
+  }
+  if (input.adminAdsDisabled) {
+    return { allowed: false, reason: 'ADMIN_ADS_DISABLED' };
   }
   const isAdFree = Boolean(input.isAdFreeLifetime || input.isPremiumActive);
   if (isAdFree) {
@@ -150,6 +155,7 @@ function writeStoredConsent(choice: AdConsentChoice): void {
 class AdMobController {
   private config: PublicAdMobConfigDto | null = null;
   private isPremiumActive = false;
+  private adminAdsDisabled = false;
   private isAnalyzingXauusd = false;
   private initializedAppId: string | null = null;
   private bannerVisible = false;
@@ -215,12 +221,13 @@ class AdMobController {
 
   configure(
     config: PublicAdMobConfigDto | null | undefined,
-    userState: { isPremiumActive?: boolean; isAdFreeLifetime?: boolean },
+    userState: { isPremiumActive?: boolean; isAdFreeLifetime?: boolean; adminAdsDisabled?: boolean },
   ): void {
     this.config = config ?? null;
+    this.adminAdsDisabled = Boolean(userState.adminAdsDisabled);
     this.isPremiumActive = Boolean(userState.isAdFreeLifetime || userState.isPremiumActive);
-    if (this.isPremiumActive) {
-      // Strict lifetime AD-FREE policy: NEVER initialize AdMob SDK or preload any ad
+    if (this.adminAdsDisabled || this.isPremiumActive) {
+      // Strict ad-free policy: NEVER initialize AdMob SDK or preload any ad
       this.hideBannerInternal();
       this.emit();
       return;
@@ -231,7 +238,7 @@ class AdMobController {
   }
 
   private async ensureNativeInit(): Promise<void> {
-    if (this.isPremiumActive) return;
+    if (this.adminAdsDisabled || this.isPremiumActive) return;
     const bridge = typeof window !== 'undefined' ? window.NovexiaAdMobBridge : undefined;
     if (!bridge || !this.config || !this.config.enabled || !this.config.androidAppId) return;
     if (this.initializedAppId === this.config.androidAppId) return;
@@ -291,6 +298,7 @@ class AdMobController {
       platform: this.detectRuntime(),
       format: 'banner',
       isPremiumActive: this.isPremiumActive,
+      adminAdsDisabled: this.adminAdsDisabled,
       isAnalyzingXauusd: this.isAnalyzingXauusd,
       consent: this.consent,
       nowMs: Date.now(),
@@ -325,6 +333,7 @@ class AdMobController {
       platform: this.detectRuntime(),
       format: 'interstitial',
       isPremiumActive: this.isPremiumActive,
+      adminAdsDisabled: this.adminAdsDisabled,
       isAnalyzingXauusd: this.isAnalyzingXauusd,
       consent: this.consent,
       nowMs,
@@ -355,6 +364,7 @@ class AdMobController {
       platform: this.detectRuntime(),
       format: 'rewarded',
       isPremiumActive: this.isPremiumActive,
+      adminAdsDisabled: this.adminAdsDisabled,
       isAnalyzingXauusd: this.isAnalyzingXauusd,
       consent: this.consent,
       nowMs: Date.now(),
@@ -372,7 +382,7 @@ class AdMobController {
   }
 
   async preloadRewarded(): Promise<boolean> {
-    if (this.isPremiumActive) return false;
+    if (this.adminAdsDisabled || this.isPremiumActive) return false;
     if (!this.config?.rewardedEnabled || !this.config.rewardedUnitId) return false;
     if (this.detectRuntime() !== 'android_native') return false;
     if (this.config.requireConsent && this.consent !== 'GRANTED') return false;
@@ -393,6 +403,7 @@ class AdMobController {
       platform: this.detectRuntime(),
       format: 'rewarded',
       isPremiumActive: this.isPremiumActive,
+      adminAdsDisabled: this.adminAdsDisabled,
       isAnalyzingXauusd: this.isAnalyzingXauusd,
       consent: this.consent,
       nowMs: Date.now(),

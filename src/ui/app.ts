@@ -33,6 +33,13 @@ import {
 } from './signalGenerator.ts';
 import { TradingAssistantWidget } from './tradingAssistantWidget.ts';
 import { MarketsViewController } from './marketsView.ts';
+import { AssetSelectorWidget, type AssetSelectorMode } from './assetSelector.ts';
+import { CryptoSignalPanelController } from './cryptoSignalPanel.ts';
+import type {
+  BinanceCatalogResponseDto,
+  BinancePairDto,
+  BinanceTimeframe,
+} from '../binance/types.ts';
 import {
   applyLiveTickToCandles,
   evaluateWatchLevel,
@@ -126,6 +133,13 @@ export class NovexiaTerminalApp {
 
   private chartInstance: TradingViewXauusdChart | null = null;
   private marketsCtrl: MarketsViewController | null = null;
+  private selectedAssetMode: AssetSelectorMode = 'GOLD';
+  private selectedCryptoPair: BinancePairDto | null = null;
+  private selectedCryptoSymbol = 'BTCUSDT';
+  private selectedCryptoTf: BinanceTimeframe = 'M15';
+  private cryptoCatalog: BinanceCatalogResponseDto | null = null;
+  private assetSelectorWidget: AssetSelectorWidget | null = null;
+  private cryptoPanelCtrl: CryptoSignalPanelController | null = null;
   private assistantWidget: TradingAssistantWidget | null = null;
   private clockTimer: number | null = null;
   private pollTimer: number | null = null;
@@ -199,6 +213,10 @@ export class NovexiaTerminalApp {
     this.chartInstance?.dispose();
     this.marketsCtrl?.dispose();
     this.marketsCtrl = null;
+    this.assetSelectorWidget?.dispose();
+    this.assetSelectorWidget = null;
+    this.cryptoPanelCtrl?.dispose();
+    this.cryptoPanelCtrl = null;
     this.assistantWidget?.dispose();
     this.assistantWidget = null;
     adMobService.setAnalysisInProgress(false);
@@ -901,6 +919,7 @@ export class NovexiaTerminalApp {
           } else {
             this.pushNotification('CANCELLED', 'PATIENTER — Aucune entrée validée', result.wait_plan?.waitReason ?? result.contradictions[0] ?? 'Confluence insuffisante.');
           }
+          window.dispatchEvent(new CustomEvent('novexia:quota-changed'));
           if (this.activeTab === 'analysis') this.renderCurrentTab();
           else if (this.activeTab === 'terminal') {
             this.chartInstance?.setSignalOverlay({
@@ -916,6 +935,7 @@ export class NovexiaTerminalApp {
           this.startSignalCooldown(10);
           this.errorMessage = msg;
           this.pushNotification('DATA_ISSUE', 'Erreur du pipeline d’analyse', msg);
+          window.dispatchEvent(new CustomEvent('novexia:quota-changed'));
           this.renderCurrentTab();
         },
       },
@@ -964,6 +984,12 @@ export class NovexiaTerminalApp {
       this.marketsCtrl.dispose();
       this.marketsCtrl = null;
     }
+    if (this.activeTab !== 'analysis') {
+      this.assetSelectorWidget?.dispose();
+      this.assetSelectorWidget = null;
+      this.cryptoPanelCtrl?.dispose();
+      this.cryptoPanelCtrl = null;
+    }
     this.ohlcBarEl = null;
     this.livePriceKpiEl = null;
     this.liveTickMetaEl = null;
@@ -1006,45 +1032,107 @@ export class NovexiaTerminalApp {
         void ctrl.mount(this.contentHost);
         break;
       }
-      case 'analysis':
-        this.contentHost.appendChild(
-          renderSignalGeneratorView({
-            timeframe: this.timeframe,
-            feedStatus: this.getEffectiveFeedStatus(),
-            livePrice: this.priceData?.quote?.price ?? this.candlesData?.candles.at(-1)?.close ?? null,
-            lastTickSourceUtc: this.lastTickSourceUtc ?? this.statusData?.lastTickSourceUtc ?? null,
-            lastTickReceivedUtc: this.lastTickReceivedUtc ?? this.statusData?.lastTickReceivedUtc ?? null,
-            wsState: this.statusData?.wsState ?? 'inactive',
-            wsLastError: this.statusData?.wsDiagnostics?.lastError ?? null,
-            quotaCooldownSec: this.statusData?.quota?.retryAfterSec ?? 0,
-            quotaUsed: this.statusData?.quota?.creditsUsedInWindow,
-            quotaMax: this.statusData?.quota?.maxCreditsPerMinute,
-            candlesCount: this.candlesData?.candles.length ?? 0,
-            dataDiagnosticMessage:
-              this.errorMessage ??
-              (this.candlesData?.status === 'ERROR' ? this.candlesData.message : null) ??
-              (this.priceData?.status === 'ERROR' ? this.priceData.message : null),
-            cooldownSec: this.getSignalCooldownSec(),
-            analyzing: this.analyzingStream,
-            steps: this.analysisSteps,
-            analysis: this.analysisData,
-            watchEval: this.watchEval,
-            includeAi: this.includeAiOnRun,
-            signalExpired: this.isSignalExpired(this.analysisData),
-            onToggleAi: (checked) => {
-              this.includeAiOnRun = checked;
-            },
-            onGenerate: () => this.startDeepAnalysisStream(),
-            onRetry: () => {
-              void this.refreshMarketData(false);
-            },
-            onOpenChart: () => this.switchTab('terminal'),
-            onChangeTimeframe: (tf) => {
-              void this.changeTimeframe(tf);
-            },
-          }),
-        );
+      case 'analysis': {
+        this.assetSelectorWidget?.dispose();
+        this.cryptoPanelCtrl?.dispose();
+        this.cryptoPanelCtrl = null;
+
+        const genHost = el('div', 'w-full');
+        const renderGoldGenerator = () => {
+          this.cryptoPanelCtrl?.dispose();
+          this.cryptoPanelCtrl = null;
+          genHost.replaceChildren(
+            renderSignalGeneratorView({
+              timeframe: this.timeframe,
+              feedStatus: this.getEffectiveFeedStatus(),
+              livePrice: this.priceData?.quote?.price ?? this.candlesData?.candles.at(-1)?.close ?? null,
+              lastTickSourceUtc: this.lastTickSourceUtc ?? this.statusData?.lastTickSourceUtc ?? null,
+              lastTickReceivedUtc: this.lastTickReceivedUtc ?? this.statusData?.lastTickReceivedUtc ?? null,
+              wsState: this.statusData?.wsState ?? 'inactive',
+              wsLastError: this.statusData?.wsDiagnostics?.lastError ?? null,
+              quotaCooldownSec: this.statusData?.quota?.retryAfterSec ?? 0,
+              quotaUsed: this.statusData?.quota?.creditsUsedInWindow,
+              quotaMax: this.statusData?.quota?.maxCreditsPerMinute,
+              candlesCount: this.candlesData?.candles.length ?? 0,
+              dataDiagnosticMessage:
+                this.errorMessage ??
+                (this.candlesData?.status === 'ERROR' ? this.candlesData.message : null) ??
+                (this.priceData?.status === 'ERROR' ? this.priceData.message : null),
+              cooldownSec: this.getSignalCooldownSec(),
+              analyzing: this.analyzingStream,
+              steps: this.analysisSteps,
+              analysis: this.analysisData,
+              watchEval: this.watchEval,
+              includeAi: this.includeAiOnRun,
+              signalExpired: this.isSignalExpired(this.analysisData),
+              onToggleAi: (checked) => {
+                this.includeAiOnRun = checked;
+              },
+              onGenerate: () => this.startDeepAnalysisStream(),
+              onRetry: () => {
+                void this.refreshMarketData(false);
+              },
+              onOpenChart: () => this.switchTab('terminal'),
+              onChangeTimeframe: (tf) => {
+                void this.changeTimeframe(tf);
+              },
+            }),
+          );
+        };
+
+        const mountCryptoGenerator = (pair: BinancePairDto) => {
+          this.selectedCryptoPair = pair;
+          this.selectedCryptoSymbol = pair.symbol;
+          if (!this.cryptoPanelCtrl) {
+            const ctrl = new CryptoSignalPanelController();
+            this.cryptoPanelCtrl = ctrl;
+            void ctrl.mount(genHost, pair, this.selectedCryptoTf);
+          } else {
+            void this.cryptoPanelCtrl.setPair(pair);
+          }
+        };
+
+        const selector = new AssetSelectorWidget({
+          mode: this.selectedAssetMode,
+          selectedCryptoSymbol: this.selectedCryptoSymbol,
+          selectedCryptoTf: this.selectedCryptoTf,
+          selectedGoldTf: this.timeframe,
+          goldPrice: this.priceData?.quote?.price ?? this.candlesData?.candles.at(-1)?.close ?? null,
+          goldFeedLabel: this.getEffectiveFeedStatus(),
+          cachedCatalog: this.cryptoCatalog,
+          onCatalogLoaded: (cat) => {
+            this.cryptoCatalog = cat;
+          },
+          onSelectGold: () => {
+            this.selectedAssetMode = 'GOLD';
+            renderGoldGenerator();
+          },
+          onSelectCrypto: (pair) => {
+            this.selectedAssetMode = 'CRYPTO';
+            mountCryptoGenerator(pair);
+          },
+          onChangeCryptoTimeframe: (tf) => {
+            this.selectedCryptoTf = tf;
+            if (this.cryptoPanelCtrl) {
+              void this.cryptoPanelCtrl.setTimeframe(tf);
+            }
+          },
+          onChangeGoldTimeframe: (tf) => {
+            void this.changeTimeframe(tf);
+          },
+        });
+        this.assetSelectorWidget = selector;
+
+        this.contentHost.appendChild(selector.getElement());
+        this.contentHost.appendChild(genHost);
+
+        if (this.selectedAssetMode === 'CRYPTO' && this.selectedCryptoPair) {
+          mountCryptoGenerator(this.selectedCryptoPair);
+        } else {
+          renderGoldGenerator();
+        }
         break;
+      }
       case 'history':
         renderSignalHistoryView(this.contentHost, this.signalsHistoryData, (snapshotId, nextStatus: SignalTrackingStatus) => {
           void (async () => {

@@ -8,7 +8,7 @@ import {
 } from '../../src/markets/types.ts';
 import { twelveDataQuota } from '../market/twelveDataQuota.ts';
 
-const BINANCE_BASES = ['https://api.binance.com', 'https://data-api.binance.vision'] as const;
+const BINANCE_BASES = ['https://data-api.binance.vision'] as const;
 
 const BINANCE_INTERVAL_MAP: Record<MarketTimeframe, string> = {
   M1: '1m',

@@ -210,6 +210,22 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Immutable GOLD coin transaction ledger (ADMIN_BONUS, ADMIN_DEDUCTION, REWARDED_AD):
+    // Owner reads own transactions, admin reads all; ALL client writes strictly forbidden.
+    match /gold_transactions/{txId} {
+      allow get: if isValidId(txId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Daily signal generation quotas (10 free/day Africa/Algiers, bonus attempts, unlimited flag):
+    // Owner or admin may read; ALL client writes strictly forbidden (server/admin only).
+    match /daily_quotas/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
     // Account deletion requests (Google Play readiness): server-managed writes, admin-only reads
     match /deletion_requests/{requestId} {
       allow get, list: if isAdmin();

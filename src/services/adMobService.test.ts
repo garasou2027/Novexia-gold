@@ -78,6 +78,26 @@ describe('AdMob client eligibility guardrails', () => {
     }
   });
 
+  it('unconditionally blocks ALL ad formats when adminAdsDisabled is true (highest priority override)', () => {
+    for (const format of ['banner', 'interstitial', 'rewarded'] as const) {
+      const res = evaluateAdEligibility({
+        config: enabledTestConfig({ hideForPremium: false }),
+        platform: 'android_native',
+        format,
+        isPremiumActive: false,
+        isAdFreeLifetime: false,
+        adminAdsDisabled: true,
+        isAnalyzingXauusd: false,
+        consent: 'GRANTED',
+        nowMs: 1_000_000,
+        navTransitionsSinceLastInterstitial: 10,
+        lastInterstitialShownAtMs: null,
+        interstitialsShownThisSession: 0,
+      });
+      assert.deepEqual(res, { allowed: false, reason: 'ADMIN_ADS_DISABLED' });
+    }
+  });
+
   it('blocks all ad formats while an XAUUSD analysis is running', () => {
     for (const format of ['banner', 'interstitial', 'rewarded'] as const) {
       const res = evaluateAdEligibility({

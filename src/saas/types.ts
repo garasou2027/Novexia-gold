@@ -33,8 +33,9 @@ export const AD_FREE_PRICE_USD = 15;
 export const SUBSCRIPTION_PRICE_USD = AD_FREE_PRICE_USD; // Alias kept for compatibility with existing modules
 export const SUBSCRIPTION_DURATION_DAYS = 30; // Legacy only (never applied to AD_FREE lifetime)
 export const SUBSCRIPTION_DURATION_MS = SUBSCRIPTION_DURATION_DAYS * 24 * 60 * 60 * 1000;
-export const DAILY_FREE_SIGNAL_ATTEMPTS = 1;
+export const DAILY_FREE_SIGNAL_ATTEMPTS = 10;
 export const MAX_DAILY_AD_REWARDS = 10;
+export const QUOTA_TIMEZONE = 'Africa/Algiers';
 export const INVOICE_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const RESET_TOKEN_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -109,6 +110,10 @@ export interface SubscriptionDto {
   priceUsd: number;
   adsEnabled: boolean;
   isAdFreeLifetime: boolean;
+  adminAdsDisabled?: boolean;
+  adminAdsDisabledAtUtc?: string | null;
+  adminAdsDisabledBy?: string | null;
+  adminAdsDisabledById?: string | null;
   purchasedAtMs: number | null;
   purchasedAtUtc: string | null;
   paymentId: string | null;
@@ -151,6 +156,9 @@ export interface NotificationDto {
     | 'PAYMENT_RECEIVED'
     | 'PAYMENT_CONFIRMED'
     | 'AD_FREE_ACTIVATED'
+    | 'ADS_STATUS_UPDATED'
+    | 'GOLD_COINS_UPDATED'
+    | 'QUOTA_UPDATED'
     | 'SUBSCRIPTION_ACTIVATED'
     | 'SUBSCRIPTION_EXPIRING'
     | 'SUBSCRIPTION_EXPIRED'
@@ -326,6 +334,97 @@ export interface AdminAuditLogDto {
   createdAtUtc: string;
 }
 
+export type ClientAdStatus = 'ADS_ACTIVE' | 'ADS_DISABLED';
+
+export interface AdminClientAdsStatusDto {
+  userId: string;
+  username: string;
+  email: string;
+  accountStatus: AccountStatus;
+  adStatus: ClientAdStatus;
+  adminAdsDisabled: boolean;
+  isAdFreeLifetime: boolean;
+  adsEnabled: boolean;
+  lastModifiedUtc: string | null;
+  modifiedByEmail: string | null;
+  modifiedById: string | null;
+}
+
+export type GoldTransactionType = 'ADMIN_BONUS' | 'ADMIN_DEDUCTION' | 'REWARDED_AD';
+
+export interface GoldTransactionDto {
+  id: string;
+  idempotencyKey: string | null;
+  userId: string;
+  username: string;
+  email: string;
+  type: GoldTransactionType;
+  amount: number; // Signed integer: +N for ADMIN_BONUS / REWARDED_AD, -N for ADMIN_DEDUCTION
+  balanceBefore: number;
+  balanceAfter: number;
+  adminUserId: string | null;
+  adminEmail: string | null;
+  description: string;
+  createdAtUtc: string;
+}
+
+export interface AdminClientGoldDto {
+  userId: string;
+  username: string;
+  email: string;
+  accountStatus: AccountStatus;
+  isAdFreeLifetime: boolean;
+  adminAdsDisabled: boolean;
+  bonusBalance: number;
+  dailyFreeAvailable: number;
+  dailyFreeLimit: number;
+  totalAvailableToday: number;
+  dailyRewardsEarned: number;
+  dailyRewardsLimit: number;
+  lastModifiedUtc: string | null;
+  modifiedByEmail: string | null;
+}
+
+export interface AdminGoldSummaryDto {
+  adminUnlimited: true;
+  totalClients: number;
+  totalClientGoldBalance: number;
+  totalAdminGranted: number;
+  totalAdminDeducted: number;
+  totalRewardedAds: number;
+}
+
+export interface DailyQuotaDto {
+  userId: string;
+  timezone: 'Africa/Algiers';
+  dailyDateAlgiers: string; // YYYY-MM-DD in Africa/Algiers
+  freeLimit: number; // 10
+  freeUsed: number;
+  freeRemaining: number;
+  bonusAttempts: number; // Separate from GOLD coins!
+  bonusCapFromAds: number; // 10 max rewarded ads per day
+  adsUsedToday: number;
+  adsRemainingToday: number;
+  totalRemaining: number; // freeRemaining + bonusAttempts (9999 sentinel when isUnlimited)
+  isUnlimited: boolean; // ADMIN or admin-granted unlimitedAccess
+  unlimitedGrantedByAdmin: boolean;
+  unlimitedGrantedBy: string | null;
+  unlimitedGrantedAtUtc: string | null;
+  isAdFreeLifetime: boolean;
+  adminAdsDisabled: boolean;
+  adsEnabled: boolean;
+  lastResetAtUtc: string | null;
+  lastResetBy: string | null;
+  updatedAtUtc: string;
+}
+
+export interface AdminClientQuotaDto extends DailyQuotaDto {
+  username: string;
+  email: string;
+  accountStatus: AccountStatus;
+  goldCoinBalance: number;
+}
+
 export interface SavedSignalDto {
   id: string;
   userId: string;
@@ -461,6 +560,7 @@ export interface SignalCreditsDto {
   dailyRewardsLimit: number;
   totalAvailableToday: number;
   isAdFreeLifetime: boolean;
+  adminAdsDisabled?: boolean;
   adsEnabled: boolean;
   isUnlimited: boolean;
   updatedAtUtc: string;
@@ -483,10 +583,12 @@ export interface AdRewardEventDto {
 export interface SignalCreditConsumeResult {
   allowed: boolean;
   consumed: boolean;
-  source?: 'DAILY_FREE' | 'REWARDED_CREDIT' | 'ADMIN';
+  source?: 'DAILY_FREE' | 'BONUS_ATTEMPT' | 'REWARDED_CREDIT' | 'ADMIN' | 'UNLIMITED_GRANT';
   isUnlimited: boolean;
   remaining: number | null;
   dailyFreeAvailable: number;
+  bonusAttempts?: number;
+  totalRemaining?: number | null;
   reservationId: string | null;
   reason?: 'NO_CREDITS' | 'GENERATION_IN_PROGRESS' | 'AUTH_REQUIRED';
 }

@@ -4,7 +4,7 @@ import { loadServerConfig } from '../config.ts';
 import { logger } from '../logger.ts';
 import { ALLOWED_TRACKING_STATUSES, analysisJournal } from '../history/journal.ts';
 import { MarketDataRegistry } from '../market/providerRegistry.ts';
-import { validateXauusdSymbol } from '../market/validator.ts';
+import { validateSupportedSymbol } from '../market/validator.ts';
 import { EconomicNewsService } from '../news/newsService.ts';
 import { runFullXauusdAnalysis } from '../analysis/orchestrator.ts';
 import { generateAiExplanation } from '../analysis/aiEngine.ts';
@@ -15,8 +15,16 @@ import { buildSupportResistanceZones } from '../analysis/supportResistance.ts';
 import { selectConfirmedClosedCandles } from '../analysis/multiTimeframe.ts';
 import type { SignalTrackingStatus } from '../../src/xauusd/analysisTypes.ts';
 import {
+  DEFAULT_INSTRUMENT_SYMBOL,
+  SUPPORTED_SYMBOL_LIST,
+  getInstrumentSpec,
+  mapFeedStatusToDisplayState,
+  type SupportedSymbol,
+} from '../../src/xauusd/instruments.ts';
+import {
   ALLOWED_INSTRUMENT,
   TIMEFRAMES,
+  USER_TIMEFRAMES,
   type ApiStatusResponse,
   type XauusdQuote,
 } from '../../src/xauusd/types.ts';
@@ -35,6 +43,7 @@ export const SIGNAL_COOLDOWN_MS = 10_000;
 
 export function createXauusdRouter(): {
   router: Router;
+  registry: MarketDataRegistry;
   dispose: () => void;
 } {
   const config = loadServerConfig();
@@ -66,12 +75,12 @@ export function createXauusdRouter(): {
     next();
   });
 
-  // Enforce XAUUSD-only instrument policy on every query that includes `symbol`
-  const enforceXauusdParam = (req: Request, res: Response): boolean => {
+  // Validate requested symbol strictly against the 13 authorized Twelve Data instruments
+  const resolveSymbolParam = (req: Request, res: Response): SupportedSymbol | null => {
     const rawSymbol = req.query.symbol;
-    if (rawSymbol === undefined) return true;
+    if (rawSymbol === undefined) return DEFAULT_INSTRUMENT_SYMBOL;
     const symbolStr = Array.isArray(rawSymbol) ? String(rawSymbol[0]) : String(rawSymbol);
-    const check = validateXauusdSymbol(symbolStr);
+    const check = validateSupportedSymbol(symbolStr);
     if (!check.valid) {
       logger.warn('guard', check.reason);
       analysisJournal.record({
@@ -85,11 +94,11 @@ export function createXauusdRouter(): {
       });
       res.status(400).json({
         error: check.reason,
-        allowedInstrument: ALLOWED_INSTRUMENT,
+        allowedInstruments: SUPPORTED_SYMBOL_LIST,
       });
-      return false;
+      return null;
     }
-    return true;
+    return check.canonical;
   };
 
   const requireOptionalInternalToken = (req: Request, res: Response, next: NextFunction) => {
@@ -108,9 +117,34 @@ export function createXauusdRouter(): {
     next();
   };
 
+  // GET /api/xauusd/instruments — live snapshot of all 13 Twelve Data instruments
+  router.get('/instruments', (_req: Request, res: Response) => {
+    res.json({
+      provider: 'twelvedata',
+      dataMode: registry.getMarketDataMode(),
+      updatedAtUtc: formatDualTimestamp(Date.now()).utc,
+      timeframes: [...USER_TIMEFRAMES],
+      wsDiagnostics: registry.getWsDiagnostics(),
+      quota: registry.getQuotaSnapshot(),
+      instruments: registry.getInstrumentSnapshots(),
+    });
+  });
+
+  // GET /api/xauusd/api-usage — zero-credit check of active Twelve Data plan usage
+  router.get('/api-usage', async (_req: Request, res: Response) => {
+    const usage = await registry.getApiUsage();
+    res.json({
+      ...usage,
+      quota: registry.getQuotaSnapshot(),
+      wsMaxSymbols: config.wsMaxSymbols,
+    });
+  });
+
   // GET /api/xauusd/status
   router.get('/status', (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
+    const spec = getInstrumentSpec(symbol);
     const dual = formatDualTimestamp(Date.now());
     const providers = registry.describeAll();
     const newsProviders = newsService.describeProviders();
@@ -118,16 +152,17 @@ export function createXauusdRouter(): {
     const activeDesc = activeProvider?.describe();
     const candleProvider = registry.selectActiveCandleProvider();
 
-    const telemetry = registry.getLiveTelemetry();
+    const telemetry = registry.getLiveTelemetry(symbol);
 
     const payload: ApiStatusResponse = {
-      module: 'NOVEXIA XAUUSD PRO AI',
-      phase: '1/3 — Architecture & Market Data',
-      instrument: ALLOWED_INSTRUMENT,
-      instrumentLabel: 'XAUUSD — GOLD — OR',
-      excludedSymbolsNote:
-        'All non-XAUUSD instruments (EURUSD, GBPUSD, XAGUSD, BTCUSD, etc.) are strictly rejected by the server symbol validator.',
+      module: 'NOVEXIA GOLD IA',
+      phase: 'Twelve Data Exclusive — Multi-Actifs (13 instruments)',
+      dataMode: registry.getMarketDataMode(),
+      instrument: spec.symbol,
+      instrumentLabel: `${spec.shortLabel} (${spec.displayName})`,
+      excludedSymbolsNote: `Source unique Twelve Data. Actifs autorisés : ${SUPPORTED_SYMBOL_LIST.join(', ')}.`,
       status: telemetry.status,
+      displayState: telemetry.displayState,
       connectionState: telemetry.connectionState,
       activeProvider: activeDesc?.id ?? 'none',
       activeProviderName: activeDesc?.name ?? 'None configured',
@@ -147,7 +182,7 @@ export function createXauusdRouter(): {
       cacheTtlMs: config.cacheTtlMs,
       delayedAfterSec: config.delayedAfterSec,
       staleAfterSec: config.staleAfterSec,
-      supportedTimeframes: [...TIMEFRAMES],
+      supportedTimeframes: [...USER_TIMEFRAMES],
       providers,
       newsProviders,
       recentLogs: logger.getRecent(25),
@@ -163,12 +198,10 @@ export function createXauusdRouter(): {
     res.json(payload);
   });
 
-  // Signal generation SSE stream:
-  // - ADMIN: unlimited, 0 credits consumed.
-  // - FREE & AD_FREE: consumes 1 daily free attempt first; FREE may also consume SSV-verified rewarded credits (max 10/day).
-  // Does NOT alter any XAUUSD analysis algorithm.
+  // Signal generation SSE stream (15-step engine on any of the 13 Twelve Data instruments)
   router.get('/analyze-stream', requirePremiumOrSignalCredit, async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
     const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
     if (!isValidTimeframe(tfRaw)) {
       res.status(400).json({ error: `Invalid timeframe "${tfRaw}". Allowed values: ${TIMEFRAMES.join(', ')}.` });
@@ -250,10 +283,12 @@ export function createXauusdRouter(): {
     const minRiskReward = parseOptNum(req.query.minRiskReward, 1.0, 5.0);
     const blockOnHighImpactNewsMinutes = parseOptNum(req.query.newsBlackoutMin, 0, 120);
 
+    let generationSucceeded = false;
     try {
       const result = await runFullXauusdAnalysis({
         registry,
         newsService,
+        symbol,
         timeframe: tfRaw,
         includeAi,
         config: {
@@ -263,10 +298,12 @@ export function createXauusdRouter(): {
         },
         onProgress: (step) => sendEvent('step', step),
       });
+      const isDataFailure =
+        result.data_status === 'ERROR' || result.data_status === 'DATA FEED NOT CONFIGURED';
       try {
         saasStore.saveSignalSnapshot(authCtx.user.id, {
           snapshotId: result.snapshotId,
-          symbol: 'XAUUSD',
+          symbol,
           timeframe: result.timeframe,
           direction: result.direction,
           entryPrice: result.entry_price_indicative,
@@ -285,6 +322,9 @@ export function createXauusdRouter(): {
         );
       }
       sendEvent('result', result);
+      if (!isDataFailure && !clientClosed) {
+        generationSucceeded = true;
+      }
     } catch (err) {
       logger.error(
         'sse',
@@ -297,8 +337,14 @@ export function createXauusdRouter(): {
       clearInterval(keepAliveTimer);
       req.off('close', onClientClose);
       res.off('error', onClientClose);
-      userSignalCooldownUntil.set(authCtx.user.id, Date.now() + SIGNAL_COOLDOWN_MS);
-      saasStore.releaseSignalGenerationLock(authCtx.user.id, reservation.reservationId, false);
+      if (generationSucceeded) {
+        userSignalCooldownUntil.set(authCtx.user.id, Date.now() + SIGNAL_COOLDOWN_MS);
+      }
+      saasStore.releaseSignalGenerationLock(
+        authCtx.user.id,
+        reservation.reservationId,
+        !generationSucceeded,
+      );
       if (!res.writableEnded && !res.destroyed) {
         res.end();
       }
@@ -310,15 +356,33 @@ export function createXauusdRouter(): {
 
   // GET /api/xauusd/price
   router.get('/price', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-    const payload = await registry.getPrice(forceRefresh);
+    const payload = await registry.getPrice(forceRefresh, symbol);
     res.json(payload);
   });
 
-  // GET /api/xauusd/candles?timeframe=M15&limit=120
+  // POST /api/xauusd/ws-subscribe — prioritize active symbol on the single WS socket (within plan limit)
+  router.post('/ws-subscribe', (req: Request, res: Response) => {
+    const raw = typeof req.body?.symbol === 'string' ? req.body.symbol : '';
+    const check = validateSupportedSymbol(raw);
+    if (!check.valid) {
+      res.status(400).json({ error: check.reason, allowedInstruments: SUPPORTED_SYMBOL_LIST });
+      return;
+    }
+    const subscribed = registry.requestWsSymbol(check.canonical);
+    res.json({
+      symbol: check.canonical,
+      subscribed,
+      wsDiagnostics: registry.getWsDiagnostics(),
+    });
+  });
+
+  // GET /api/xauusd/candles?symbol=XAUUSD&timeframe=M15&limit=120
   router.get('/candles', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
     const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
     if (!isValidTimeframe(tfRaw)) {
       res.status(400).json({
@@ -329,13 +393,12 @@ export function createXauusdRouter(): {
     const rawLimit = Number.parseInt(String(req.query.limit ?? '120'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(rawLimit, 500)) : 120;
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-    const payload = await registry.getCandles(tfRaw, limit, forceRefresh);
+    const payload = await registry.getCandles(tfRaw, limit, forceRefresh, symbol);
     res.json(payload);
   });
 
   // GET /api/xauusd/history
   router.get('/history', (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
     const rawLimit = Number.parseInt(String(req.query.limit ?? '50'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 200)) : 50;
     res.json(analysisJournal.list(limit));
@@ -343,7 +406,6 @@ export function createXauusdRouter(): {
 
   // GET /api/xauusd/news
   router.get('/news', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const payload = await newsService.getNews(forceRefresh);
     res.json(payload);
@@ -397,9 +459,10 @@ export function createXauusdRouter(): {
     });
   });
 
-  // GET /api/xauusd/analysis?timeframe=M15&includeAi=0
+  // GET /api/xauusd/analysis?symbol=XAUUSD&timeframe=M15&includeAi=0
   router.get('/analysis', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
     const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
     if (!isValidTimeframe(tfRaw)) {
       res.status(400).json({
@@ -412,6 +475,7 @@ export function createXauusdRouter(): {
     const analysis = await runFullXauusdAnalysis({
       registry,
       newsService,
+      symbol,
       timeframe: tfRaw,
       includeAi,
       forceRefresh,
@@ -421,6 +485,12 @@ export function createXauusdRouter(): {
 
   // POST /api/xauusd/ai-explain
   router.post('/ai-explain', async (req: Request, res: Response) => {
+    const rawSym = typeof req.body?.symbol === 'string' ? req.body.symbol : DEFAULT_INSTRUMENT_SYMBOL;
+    const check = validateSupportedSymbol(rawSym);
+    if (!check.valid) {
+      res.status(400).json({ error: check.reason });
+      return;
+    }
     const tfRaw =
       typeof req.body?.timeframe === 'string' ? req.body.timeframe.toUpperCase() : 'M15';
     if (!isValidTimeframe(tfRaw)) {
@@ -432,6 +502,7 @@ export function createXauusdRouter(): {
     const analysis = await runFullXauusdAnalysis({
       registry,
       newsService,
+      symbol: check.canonical,
       timeframe: tfRaw,
       includeAi: false,
       forceRefresh: false,
@@ -445,9 +516,10 @@ export function createXauusdRouter(): {
     });
   });
 
-  // GET /api/xauusd/backtest?timeframe=M15&spread=0.35&slippage=0.1&commission=0.05&latencyBars=1
+  // GET /api/xauusd/backtest?symbol=XAUUSD&timeframe=M15&...
   router.get('/backtest', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
     const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
     if (!isValidTimeframe(tfRaw)) {
       res.status(400).json({
@@ -461,7 +533,7 @@ export function createXauusdRouter(): {
       return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
     };
 
-    const candlesResp = await registry.getCandles(tfRaw, 500, false);
+    const candlesResp = await registry.getCandles(tfRaw, 500, false, symbol);
     const report = runWalkForwardBacktest(candlesResp.candles, tfRaw, {
       spread: clampFloat(req.query.spread, DEFAULT_BACKTEST_CONFIG.spread, 0, 10),
       slippage: clampFloat(req.query.slippage, DEFAULT_BACKTEST_CONFIG.slippage, 0, 5),
@@ -475,7 +547,6 @@ export function createXauusdRouter(): {
 
   // GET /api/xauusd/snapshots — immutable published analysis archive
   router.get('/snapshots', (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
     const rawLimit = Number.parseInt(String(req.query.limit ?? '20'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 100)) : 20;
     const snapshots = analysisJournal.listSnapshots(limit);
@@ -486,9 +557,10 @@ export function createXauusdRouter(): {
     });
   });
 
-  // GET /api/xauusd/chart-overlays?timeframe=M15&limit=120
+  // GET /api/xauusd/chart-overlays?symbol=XAUUSD&timeframe=M15&limit=120
   router.get('/chart-overlays', async (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
     const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
     if (!isValidTimeframe(tfRaw)) {
       res.status(400).json({ error: `Invalid timeframe "${tfRaw}". Allowed values: ${TIMEFRAMES.join(', ')}.` });
@@ -496,7 +568,7 @@ export function createXauusdRouter(): {
     }
     const rawLimit = Number.parseInt(String(req.query.limit ?? '120'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(20, Math.min(rawLimit, 300)) : 120;
-    const candlesResp = await registry.getCandles(tfRaw, limit, false);
+    const candlesResp = await registry.getCandles(tfRaw, limit, false, symbol);
     const closedInfo = selectConfirmedClosedCandles(candlesResp.candles, tfRaw, Date.now());
     const closed = closedInfo.closed;
     const structure = closed.length >= 10 ? analyzeMarketStructure(closed, tfRaw) : null;
@@ -517,11 +589,8 @@ export function createXauusdRouter(): {
     );
   });
 
-  // (/analyze-stream is mounted above requireActivePremium with requirePremiumOrSignalCredit)
-
   // GET /api/xauusd/signals-history — immutable analyses + separate tracking statuses & observed stats
   router.get('/signals-history', (req: Request, res: Response) => {
-    if (!enforceXauusdParam(req, res)) return;
     const rawLimit = Number.parseInt(String(req.query.limit ?? '50'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 100)) : 50;
     res.json({
@@ -549,8 +618,10 @@ export function createXauusdRouter(): {
     res.json(updated);
   });
 
-  // GET /api/xauusd/stream — Server-Sent Events stream for real-time ticks & status heartbeats
+  // GET /api/xauusd/stream?symbol=XAUUSD — Server-Sent Events stream for real-time ticks & status heartbeats
   router.get('/stream', (req: Request, res: Response) => {
+    const streamSymbol = resolveSymbolParam(req, res);
+    if (!streamSymbol) return;
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -573,13 +644,16 @@ export function createXauusdRouter(): {
 
     writeRaw('retry: 4000\n\n');
     const active = registry.selectActiveQuoteProvider()?.describe();
-    const initTel = registry.getLiveTelemetry();
+    const initTel = registry.getLiveTelemetry(streamSymbol);
     const initDiag = registry.getWsDiagnostics();
     sendEvent('status', {
+      symbol: streamSymbol,
       status: initTel.status,
+      displayState: mapFeedStatusToDisplayState(initTel.status),
       provider: active?.name ?? 'None configured',
       wsState: registry.getWsState(),
-      wsSubscribed: initDiag.subscribed,
+      wsSubscribed: initDiag.subscribedSymbols.includes(streamSymbol),
+      wsSubscribedSymbols: initDiag.subscribedSymbols,
       wsTicksReceived: initDiag.ticksReceived,
       wsLastError: initDiag.lastError,
       lastTickPrice: initTel.lastTickPrice,
@@ -589,17 +663,22 @@ export function createXauusdRouter(): {
     });
 
     const onTick = (quote: XauusdQuote) => {
-      sendEvent('tick', quote);
+      if (quote.symbol === streamSymbol) {
+        sendEvent('tick', quote);
+      }
     };
     registry.on('tick', onTick);
 
     const heartbeat = setInterval(() => {
-      const tel = registry.getLiveTelemetry();
+      const tel = registry.getLiveTelemetry(streamSymbol);
       const diag = registry.getWsDiagnostics();
       sendEvent('heartbeat', {
+        symbol: streamSymbol,
         status: tel.status,
+        displayState: mapFeedStatusToDisplayState(tel.status),
         wsState: registry.getWsState(),
-        wsSubscribed: diag.subscribed,
+        wsSubscribed: diag.subscribedSymbols.includes(streamSymbol),
+        wsSubscribedSymbols: diag.subscribedSymbols,
         wsTicksReceived: diag.ticksReceived,
         wsLastError: diag.lastError,
         lastTickPrice: tel.lastTickPrice,
@@ -621,6 +700,7 @@ export function createXauusdRouter(): {
 
   return {
     router,
+    registry,
     dispose: () => {
       registry.dispose();
     },

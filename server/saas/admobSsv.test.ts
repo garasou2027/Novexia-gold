@@ -50,10 +50,11 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     assert.equal(parseAdMobSsvQuery(baseQuery).ok, false);
   });
 
-  it('enforces 1 daily free attempt, +1 SSV reward (max 10/UTC day), double-click lock, and AD_FREE non-unlimited policy', () => {
+  it('enforces 10 daily free attempts (Africa/Algiers), +1 SSV bonus attempt (max 10/day), double-click lock, GOLD separation, and AD_FREE non-unlimited policy', () => {
     const store = new SaasStore({ disableDisk: true });
-    const day1 = Date.UTC(2026, 6, 10, 12, 0, 0);
-    const day2 = Date.UTC(2026, 6, 11, 0, 5, 0);
+    // Africa/Algiers is UTC+1 year-round: 22:59:59Z is 23:59:59 same day; 23:00:00Z is 00:00:00 next day!
+    const day1 = Date.UTC(2026, 6, 10, 22, 50, 0);
+    const day2 = Date.UTC(2026, 6, 10, 23, 0, 5);
     const reg = store.registerUser({
       fullName: 'Free Trader',
       email: 'free@novexia.test',
@@ -63,29 +64,45 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     assert.ok('user' in reg);
     const uid = reg.user.id;
 
-    // Initial FREE state: 1 daily free attempt, 0 bonus rewarded credits
+    // Initial FREE state: 10 daily free attempts, 0 bonus attempts, 0 GOLD coins
     const init = store.getSignalCredits(uid, day1);
-    assert.equal(init.dailyFreeAvailable, 1);
+    const initQ = store.getDailyQuota(uid, day1);
+    assert.equal(init.dailyFreeAvailable, 10);
     assert.equal(init.available, 0);
     assert.equal(init.isUnlimited, false);
     assert.equal(init.isAdFreeLifetime, false);
+    assert.equal(initQ.freeRemaining, 10);
+    assert.equal(initQ.bonusAttempts, 0);
+    assert.equal(initQ.totalRemaining, 10);
+    assert.equal(initQ.timezone, 'Africa/Algiers');
 
-    // First signal consumes the 1 daily free attempt
-    const freeRun = store.reserveSignalCreditForGeneration(uid, day1);
-    assert.equal(freeRun.allowed, true);
-    assert.equal(freeRun.source, 'DAILY_FREE');
-    // Double-click while in flight blocked
+    // First signal consumes 1 daily free attempt; double-click while in flight blocked
+    const firstRun = store.reserveSignalCreditForGeneration(uid, day1);
+    assert.equal(firstRun.allowed, true);
+    assert.equal(firstRun.source, 'DAILY_FREE');
     const dupClick = store.reserveSignalCreditForGeneration(uid, day1);
     assert.equal(dupClick.allowed, false);
     assert.equal(dupClick.reason, 'GENERATION_IN_PROGRESS');
-    store.releaseSignalGenerationLock(uid, freeRun.reservationId, false, day1);
+    // Refund test: failed generation MUST NOT consume attempt
+    store.releaseSignalGenerationLock(uid, firstRun.reservationId, true);
+    assert.equal(store.getDailyQuota(uid, day1).freeRemaining, 10);
 
-    // Second signal on same UTC day blocked (0 daily free, 0 rewarded)
-    const blocked = store.reserveSignalCreditForGeneration(uid, day1);
+    // Consume all 10 daily free attempts successfully
+    for (let i = 1; i <= 10; i++) {
+      const r = store.reserveSignalCreditForGeneration(uid, day1 + i * 10);
+      assert.equal(r.allowed, true);
+      assert.equal(r.source, 'DAILY_FREE');
+      store.releaseSignalGenerationLock(uid, r.reservationId, false);
+    }
+    assert.equal(store.getDailyQuota(uid, day1).freeRemaining, 0);
+    assert.equal(store.getDailyQuota(uid, day1).totalRemaining, 0);
+
+    // 11th signal on same Algiers day blocked (0 daily free, 0 bonus)
+    const blocked = store.reserveSignalCreditForGeneration(uid, day1 + 500);
     assert.equal(blocked.allowed, false);
     assert.equal(blocked.reason, 'NO_CREDITS');
 
-    // Rewarded SSV credits 1..10 succeed on day1
+    // Rewarded SSV grants +1 BONUS ATTEMPT (1..10) on day1, keeping GOLD coin balance separate at 0!
     for (let i = 1; i <= 10; i++) {
       const res = store.creditRewardFromVerifiedSsv(
         {
@@ -115,9 +132,10 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     );
     assert.equal(dup.ok, true);
     assert.equal(dup.status, 'DUPLICATE');
-    assert.equal(store.getSignalCredits(uid, day1).available, 10);
+    assert.equal(store.getDailyQuota(uid, day1).bonusAttempts, 10);
+    assert.equal(store.getSignalCredits(uid, day1).available, 0); // GOLD remains strictly separate!
 
-    // 11th rewarded ad on same UTC day MUST be rejected with 0 reward (MAX 10/DAY)
+    // 11th rewarded ad on same Algiers day MUST be rejected with 0 reward (MAX 10/DAY)
     const eleventh = store.creditRewardFromVerifiedSsv(
       {
         transactionId: 'ssv_tx_day1_11',
@@ -130,15 +148,18 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     );
     assert.equal(eleventh.status, 'REJECTED_CAP');
     assert.equal(eleventh.event.rewardAmount, 0);
-    assert.equal(store.getSignalCredits(uid, day1).available, 10);
-    assert.equal(store.getSignalCredits(uid, day1).dailyRewardsEarned, 10);
+    assert.equal(store.getDailyQuota(uid, day1).bonusAttempts, 10);
+    assert.equal(store.getDailyQuota(uid, day1).adsUsedToday, 10);
+    assert.equal(store.getDailyQuota(uid, day1).adsRemainingToday, 0);
 
-    // Next UTC day resets daily free attempt to 1 AND daily rewards counter to 0
-    const nextDayCredits = store.getSignalCredits(uid, day2);
-    assert.equal(nextDayCredits.dailyFreeAvailable, 1);
-    assert.equal(nextDayCredits.dailyRewardsEarned, 0);
+    // Next Algiers day (23:00:05Z = 00:00:05 CET+1) resets daily free to 10 AND daily ads to 0
+    const nextDayQuota = store.getDailyQuota(uid, day2);
+    assert.equal(nextDayQuota.freeRemaining, 10);
+    assert.equal(nextDayQuota.adsUsedToday, 0);
+    assert.equal(nextDayQuota.adsRemainingToday, 10);
+    assert.equal(nextDayQuota.bonusAttempts, 10); // Earned bonus attempts retained
 
-    // Upgrade to lifetime AD_FREE: NO ads allowed, NOT unlimited, keeps 1 daily free attempt!
+    // Upgrade to lifetime AD_FREE: NO ads allowed, NOT unlimited, keeps 10 daily free attempts!
     const admin = store.claimFirstAdmin({
       email: 'admin@novexia.test',
       fullName: 'Admin',
@@ -151,7 +172,7 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     assert.equal(adFreeCreds.isAdFreeLifetime, true);
     assert.equal(adFreeCreds.adsEnabled, false);
     assert.equal(adFreeCreds.isUnlimited, false);
-    assert.equal(adFreeCreds.dailyFreeAvailable, 1);
+    assert.equal(adFreeCreds.dailyFreeAvailable, 10);
 
     // Rewarded ad SSV refused for lifetime AD_FREE user (0 reward)
     const noAdsSsv = store.creditRewardFromVerifiedSsv(
@@ -168,11 +189,11 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     assert.equal(noAdsSsv.reason, 'AD_FREE_NO_ADS');
     assert.equal(noAdsSsv.event.rewardAmount, 0);
 
-    // AD_FREE user consumes daily free attempt, then cannot run unlimited signals
+    // AD_FREE user consumes daily free attempt
     const af1 = store.reserveSignalCreditForGeneration(uid, day2);
     assert.equal(af1.allowed, true);
     assert.equal(af1.source, 'DAILY_FREE');
-    store.releaseSignalGenerationLock(uid, af1.reservationId, false, day2);
+    store.releaseSignalGenerationLock(uid, af1.reservationId, false);
 
     // Verify ADMIN stays unlimited
     const admRun = store.reserveSignalCreditForGeneration(admin.user.id, day2);

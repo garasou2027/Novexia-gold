@@ -8,6 +8,7 @@ import {
   createHealthHandler,
 } from './server/middleware/networkSafety.ts';
 import { loadServerConfig } from './server/config.ts';
+import { createBinanceRouter } from './server/routes/binance.ts';
 import { createMarketsRouter } from './server/routes/markets.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
@@ -22,12 +23,20 @@ function xauusdApiPlugin(): Plugin {
     apiApp.use(express.json({ limit: '64kb' }));
     apiApp.get('/api/health', createHealthHandler(startedAtMs));
     apiApp.use('/api/saas', createSaasRouter());
-    const { router, dispose } = createXauusdRouter();
+    const { router, registry, dispose } = createXauusdRouter();
     apiApp.use('/api/xauusd', router);
-    apiApp.use('/api/markets', createMarketsRouter(loadServerConfig()));
+    const { router: binanceRouter, dispose: disposeBinance } = createBinanceRouter();
+    apiApp.use('/api/binance', binanceRouter);
+    apiApp.use('/api/markets', createMarketsRouter(loadServerConfig(), registry));
     apiApp.use('/api', apiNotFoundHandler);
     apiApp.use(apiErrorHandler);
-    return { apiApp, dispose };
+    return {
+      apiApp,
+      dispose: () => {
+        dispose();
+        disposeBinance();
+      },
+    };
   };
 
   return {

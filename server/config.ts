@@ -2,6 +2,7 @@ import type { ProviderId } from '../src/xauusd/types.ts';
 
 export interface ServerConfig {
   port: number;
+  marketDataMode: 'twelvedata' | 'legacy';
   preferredProvider: 'auto' | Exclude<ProviderId, 'none'>;
   twelveDataApiKey: string;
   goldApiKey: string;
@@ -14,6 +15,7 @@ export interface ServerConfig {
   delayedAfterSec: number;
   staleAfterSec: number;
   enableWs: boolean;
+  wsMaxSymbols: number;
 }
 
 function readString(key: string): string {
@@ -27,14 +29,20 @@ function readPositiveInt(key: string, fallback: number): number {
 }
 
 export function loadServerConfig(): ServerConfig {
+  const modeRaw = readString('MARKET_DATA_MODE').toLowerCase();
+  const marketDataMode: ServerConfig['marketDataMode'] =
+    modeRaw === 'legacy' ? 'legacy' : 'twelvedata';
   const pref = readString('XAUUSD_PROVIDER').toLowerCase();
   const preferredProvider: ServerConfig['preferredProvider'] =
-    pref === 'twelvedata' || pref === 'goldapi' || pref === 'alphavantage'
-      ? pref
-      : 'auto';
+    marketDataMode === 'twelvedata'
+      ? 'twelvedata'
+      : pref === 'twelvedata' || pref === 'goldapi' || pref === 'alphavantage'
+        ? pref
+        : 'auto';
 
   return {
     port: readPositiveInt('PORT', 3000),
+    marketDataMode,
     preferredProvider,
     twelveDataApiKey: readString('TWELVEDATA_API_KEY'),
     goldApiKey: readString('GOLDAPI_API_KEY'),
@@ -47,5 +55,6 @@ export function loadServerConfig(): ServerConfig {
     delayedAfterSec: readPositiveInt('XAUUSD_DELAYED_AFTER_SEC', 120),
     staleAfterSec: readPositiveInt('XAUUSD_STALE_AFTER_SEC', 600),
     enableWs: readString('XAUUSD_ENABLE_WS').toLowerCase() === 'true',
+    wsMaxSymbols: Math.min(13, readPositiveInt('TWELVEDATA_WS_MAX_SYMBOLS', 1)),
   };
 }

@@ -36,9 +36,14 @@ import {
   t,
 } from '../i18n/index.ts';
 import {
+  DAILY_FREE_SIGNAL_ATTEMPTS,
+  MAX_DAILY_AD_REWARDS,
+  QUOTA_TIMEZONE,
   isAdminOnlyNotificationKind,
   type AdRewardEventDto,
   type AuthSessionPayload,
+  type DailyQuotaDto,
+  type GoldTransactionDto,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
   type ProfileDto,
@@ -78,7 +83,10 @@ export class NovexiaSaasShell {
   private networks: NetworkOption[] = [];
   private manualRequests: ManualPaymentRequestDto[] = [];
   private signalCredits: SignalCreditsDto | null = null;
+  private dailyQuota: DailyQuotaDto | null = null;
+  private quotaBarEl: HTMLElement | null = null;
   private rewardEvents: AdRewardEventDto[] = [];
+  private goldTransactions: GoldTransactionDto[] = [];
   private prevGoldBalance: number | null = null;
   private goldBalanceBumped = false;
   private goldBumpTimer: number | null = null;
@@ -92,6 +100,9 @@ export class NovexiaSaasShell {
   private notifPanelEl: HTMLElement | null = null;
   private pollTimer: number | null = null;
   private fbUnsubs: Array<() => void> = [];
+  private readonly handleQuotaChanged = () => {
+    void this.refreshQuotaLive();
+  };
   private activeInvoice: PaymentInvoiceDto | null = null;
   private banner: { kind: 'ok' | 'warn' | 'err'; text: string } | null = null;
   private terminalApp: NovexiaTerminalApp | null = null;
@@ -153,6 +164,7 @@ export class NovexiaSaasShell {
     this.browserOffline = isBrowserOffline();
     window.addEventListener('online', this.handleOnline);
     window.addEventListener('offline', this.handleOffline);
+    window.addEventListener('novexia:quota-changed', this.handleQuotaChanged);
 
     const params = new URLSearchParams(window.location.search);
     const verifyTok = params.get('verifyToken');
@@ -272,7 +284,11 @@ export class NovexiaSaasShell {
 
   private isAdFreeOrAdmin(): boolean {
     if (!this.session) return false;
-    return this.session.user.role === 'ADMIN' || Boolean(this.session.subscription.isAdFreeLifetime);
+    return (
+      this.session.user.role === 'ADMIN' ||
+      Boolean(this.session.subscription.isAdFreeLifetime) ||
+      Boolean(this.session.subscription.adminAdsDisabled)
+    );
   }
 
   private canAccessPremium(): boolean {
@@ -300,6 +316,7 @@ export class NovexiaSaasShell {
   dispose(): void {
     window.removeEventListener('online', this.handleOnline);
     window.removeEventListener('offline', this.handleOffline);
+    window.removeEventListener('novexia:quota-changed', this.handleQuotaChanged);
     this.clearReconnectTimer();
     if (this.goldBumpTimer !== null) {
       window.clearTimeout(this.goldBumpTimer);
@@ -351,16 +368,30 @@ export class NovexiaSaasShell {
           (newTop.kind === 'PAYMENT_APPROVED' ||
             newTop.kind === 'PAYMENT_REJECTED' ||
             newTop.kind === 'AD_FREE_ACTIVATED' ||
+            newTop.kind === 'ADS_STATUS_UPDATED' ||
+            newTop.kind === 'GOLD_COINS_UPDATED' ||
+            newTop.kind === 'QUOTA_UPDATED' ||
             newTop.kind === 'SUBSCRIPTION_ACTIVATED' ||
             newTop.kind === 'SUBSCRIPTION_EXPIRED')
         ) {
-          const fresh = await saasApi.getSession();
-          if (fresh.authenticated) {
-            this.session = fresh;
-            this.syncAdPolicy();
+          if (newTop.kind === 'GOLD_COINS_UPDATED' || newTop.kind === 'QUOTA_UPDATED') {
+            this.banner = { kind: 'ok', text: `${newTop.title} — ${newTop.message}` };
+            await this.refreshQuotaLive();
             if (this.route === 'payment') {
-              await this.loadPaymentState();
               this.render();
+            } else {
+              this.syncMainBannerInPlace();
+            }
+          } else {
+            const fresh = await saasApi.getSession();
+            if (fresh.authenticated) {
+              this.session = fresh;
+              this.syncAdPolicy();
+              await this.refreshQuotaLive();
+              if (this.route === 'payment') {
+                await this.loadPaymentState();
+                this.render();
+              }
             }
           }
         }
@@ -390,9 +421,11 @@ export class NovexiaSaasShell {
       if (!this.session) return;
       const isAdmin = this.session.user.role === 'ADMIN';
       const isAdFreeLifetime = Boolean(this.session.subscription.isAdFreeLifetime);
-      const dailyFreeUsed = c.dailyFreeUsed ?? 0;
-      const dailyFreeLimit = 1;
-      const dailyFreeAvailable = Math.max(0, dailyFreeLimit - dailyFreeUsed);
+      const adminAdsDisabled = Boolean(this.session.subscription.adminAdsDisabled);
+      const dailyFreeUsed = c.dailyFreeUsed ?? this.dailyQuota?.freeUsed ?? 0;
+      const dailyFreeLimit = this.dailyQuota?.freeLimit ?? DAILY_FREE_SIGNAL_ATTEMPTS;
+      const dailyFreeAvailable = this.dailyQuota?.freeRemaining ?? Math.max(0, dailyFreeLimit - dailyFreeUsed);
+      const bonusAttempts = this.dailyQuota?.bonusAttempts ?? 0;
       this.signalCredits = {
         userId: this.session.user.id,
         available: c.available,
@@ -403,14 +436,16 @@ export class NovexiaSaasShell {
         dailyFreeAvailable,
         dailyFreeUsed,
         dailyFreeLimit,
-        dailyRewardsEarned: c.dailyRewardsEarned ?? 0,
-        dailyRewardsLimit: 10,
-        totalAvailableToday: isAdFreeLifetime ? dailyFreeAvailable : dailyFreeAvailable + c.available,
-        isUnlimited: isAdmin,
+        dailyRewardsEarned: c.dailyRewardsEarned ?? this.dailyQuota?.adsUsedToday ?? 0,
+        dailyRewardsLimit: MAX_DAILY_AD_REWARDS,
+        totalAvailableToday: this.dailyQuota?.totalRemaining ?? (dailyFreeAvailable + bonusAttempts),
+        isUnlimited: isAdmin || Boolean(this.dailyQuota?.isUnlimited),
         isAdFreeLifetime,
-        adsEnabled: !isAdFreeLifetime && !isAdmin,
+        adminAdsDisabled,
+        adsEnabled: !isAdFreeLifetime && !adminAdsDisabled && !isAdmin,
         updatedAtUtc: new Date().toISOString(),
       };
+      this.syncMainQuotaBar();
       if (this.route === 'payment') {
         this.render();
       }
@@ -517,11 +552,21 @@ export class NovexiaSaasShell {
       this.networks = netRes.networks;
       this.manualRequests = mprRes.requests;
       if (credRes) {
-        this.applyCreditsUpdate(credRes.credits, credRes.recentEvents);
+        if (credRes.quota) {
+          this.dailyQuota = credRes.quota;
+        }
+        this.applyCreditsUpdate(credRes.credits, credRes.recentEvents, credRes.goldTransactions);
         if (this.overview) {
           this.overview = { ...this.overview, adMob: credRes.adMob };
         }
+      } else {
+        const qRes = await saasApi.getQuota().catch(() => null);
+        if (qRes) {
+          this.dailyQuota = qRes.quota;
+          this.applyCreditsUpdate(qRes.credits);
+        }
       }
+      this.syncMainQuotaBar();
       this.session = { ...this.session, invoices: invRes.invoices };
       if (!this.activeInvoice) {
         this.activeInvoice = invRes.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
@@ -531,42 +576,229 @@ export class NovexiaSaasShell {
     }
   }
 
+  private async refreshQuotaLive(): Promise<void> {
+    if (!this.session) return;
+    try {
+      const credRes = await saasApi.getRewardCredits();
+      if (credRes.quota) {
+        this.dailyQuota = credRes.quota;
+      } else {
+        const qRes = await saasApi.getQuota().catch(() => null);
+        if (qRes) this.dailyQuota = qRes.quota;
+      }
+      this.applyCreditsUpdate(credRes.credits, credRes.recentEvents, credRes.goldTransactions);
+      if (this.overview) {
+        this.overview = { ...this.overview, adMob: credRes.adMob };
+      }
+      this.syncMainQuotaBar();
+      if (this.route === 'payment') {
+        this.render();
+      }
+    } catch {
+      // Keep UI calm during brief network hiccups
+    }
+  }
+
   private syncAdPolicy(): void {
-    const adFree = this.isAdFreeOrAdmin();
+    const isAdmin = this.session?.user.role === 'ADMIN';
+    const isAdFreeLifetime = Boolean(this.session?.subscription.isAdFreeLifetime);
+    const adminAdsDisabled = Boolean(this.session?.subscription.adminAdsDisabled);
     adMobService.configure(this.overview?.adMob ?? null, {
-      isPremiumActive: adFree,
-      isAdFreeLifetime: adFree,
+      isPremiumActive: isAdmin || isAdFreeLifetime,
+      isAdFreeLifetime,
+      adminAdsDisabled,
     });
-    if (adFree) {
+    if (isAdmin || isAdFreeLifetime || adminAdsDisabled) {
       adMobService.hideBanner();
     }
   }
 
-  private getTotalGoldBalance(): number {
-    if (!this.signalCredits) return 0;
-    const isAdFree = Boolean(this.session?.subscription.isAdFreeLifetime);
-    if (isAdFree) return this.signalCredits.dailyFreeAvailable ?? 0;
-    return (
-      this.signalCredits.totalAvailableToday ??
-      ((this.signalCredits.dailyFreeAvailable ?? 0) + (this.signalCredits.available ?? 0))
-    );
+  private getSeparateGoldBalance(): number {
+    return this.signalCredits?.available ?? 0;
   }
 
-  private applyCreditsUpdate(next: SignalCreditsDto, recentEvents?: AdRewardEventDto[]): void {
-    const nextTotal = Boolean(this.session?.subscription.isAdFreeLifetime)
-      ? (next.dailyFreeAvailable ?? 0)
-      : (next.totalAvailableToday ?? ((next.dailyFreeAvailable ?? 0) + next.available));
-    if (this.prevGoldBalance !== null && nextTotal > this.prevGoldBalance) {
+  private getTotalRemainingAttempts(): number {
+    if (this.dailyQuota) return this.dailyQuota.totalRemaining;
+    if (this.signalCredits) return this.signalCredits.totalAvailableToday ?? this.signalCredits.dailyFreeAvailable ?? 0;
+    return DAILY_FREE_SIGNAL_ATTEMPTS;
+  }
+
+  private getTotalGoldBalance(): number {
+    return this.getSeparateGoldBalance();
+  }
+
+  private syncMainBannerInPlace(): void {
+    if (this.route !== 'premium') return;
+    const host = this.root.querySelector('[data-premium-banner-slot]') as HTMLElement | null;
+    if (!host) return;
+    host.replaceChildren();
+    const b = this.renderBanner();
+    if (b) host.appendChild(b);
+  }
+
+  private buildMainQuotaBar(): HTMLElement {
+    const bar = el(
+      'div',
+      'w-full border-b border-[#D4AF37]/25 bg-gradient-to-r from-[#0E0B06] via-[#0A0D13] to-[#0E0B06] px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]',
+    );
+    bar.setAttribute('data-main-quota-bar', '1');
+    this.populateMainQuotaBar(bar);
+    return bar;
+  }
+
+  private populateMainQuotaBar(bar: HTMLElement): void {
+    bar.replaceChildren();
+    if (!this.session) return;
+    const isAdmin = this.session.user.role === 'ADMIN';
+    const isAdFree = Boolean(this.session.subscription.isAdFreeLifetime);
+    const adminAdsDisabled = Boolean(this.session.subscription.adminAdsDisabled);
+    const q = this.dailyQuota;
+    const isUnlimited = isAdmin || Boolean(q?.isUnlimited || this.signalCredits?.isUnlimited);
+    const noAds = isAdmin || isAdFree || adminAdsDisabled || isUnlimited;
+
+    const counters = el('div', 'flex flex-wrap items-center gap-2 font-mono');
+    if (isUnlimited) {
+      counters.append(
+        el(
+          'span',
+          'px-2.5 py-0.5 rounded-full border border-[#10B981]/45 bg-[#10B981]/12 text-[#6EE7B7] font-extrabold text-[10px] tracking-wider',
+          '∞ UNLIMITED ATTEMPTS',
+        ),
+        el(
+          'span',
+          'text-[10px] text-[#94A3B8]',
+          isAdmin ? 'Admin access · No daily limits · No ads' : 'Unlimited access granted by administrator',
+        ),
+      );
+      bar.appendChild(counters);
+      return;
+    }
+
+    const freeLimit = q?.freeLimit ?? this.signalCredits?.dailyFreeLimit ?? DAILY_FREE_SIGNAL_ATTEMPTS;
+    const freeRemaining = q?.freeRemaining ?? this.signalCredits?.dailyFreeAvailable ?? freeLimit;
+    const bonusCap = q?.bonusCapFromAds ?? this.signalCredits?.dailyRewardsLimit ?? MAX_DAILY_AD_REWARDS;
+    const bonusAttempts = q?.bonusAttempts ?? 0;
+    const bonusLabel = bonusAttempts > bonusCap ? `${bonusAttempts}` : `${bonusAttempts}/${bonusCap}`;
+    const adsUsed = q?.adsUsedToday ?? this.signalCredits?.dailyRewardsEarned ?? 0;
+    const adsAvail = q?.adsRemainingToday ?? Math.max(0, bonusCap - adsUsed);
+    const totalRemaining = q?.totalRemaining ?? freeRemaining + bonusAttempts;
+
+    const chip = (label: string, value: string, cls: string, attr: string) => {
+      const span = el('span', `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border ${cls}`);
+      span.setAttribute(attr, value);
+      span.append(
+        el('span', 'text-[10px] opacity-80', label),
+        el('span', 'font-extrabold tabular-nums', value),
+      );
+      return span;
+    };
+
+    counters.append(
+      chip(
+        'FREE ATTEMPTS:',
+        `${freeRemaining}/${freeLimit}`,
+        freeRemaining > 0
+          ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#6EE7B7]'
+          : 'border-[#EF4444]/35 bg-[#EF4444]/10 text-[#FCA5A5]',
+        'data-bar-free-attempts',
+      ),
+      chip(
+        'BONUS ATTEMPTS:',
+        bonusLabel,
+        bonusAttempts > 0
+          ? 'border-[#D4AF37]/40 bg-[#D4AF37]/12 text-[#F0D98A]'
+          : 'border-white/[0.12] bg-white/[0.04] text-[#CBD5E1]',
+        'data-bar-bonus-attempts',
+      ),
+      chip(
+        'TOTAL REMAINING:',
+        String(totalRemaining),
+        totalRemaining > 0
+          ? 'border-[#F0D98A]/50 bg-[#D4AF37]/18 text-[#FFF3C4]'
+          : 'border-[#EF4444]/45 bg-[#EF4444]/15 text-[#FCA5A5]',
+        'data-bar-total-remaining',
+      ),
+    );
+
+    if (!noAds) {
+      counters.append(
+        chip(
+          'REWARDED ADS:',
+          `${adsUsed}/${bonusCap}`,
+          adsAvail > 0
+            ? 'border-white/[0.12] bg-white/[0.04] text-[#E2E8F0]'
+            : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]',
+          'data-bar-rewarded-ads',
+        ),
+      );
+    }
+
+    const right = el('div', 'flex flex-wrap items-center gap-2');
+    right.appendChild(
+      el('span', 'text-[10px] font-mono text-[#64748B]', `Resets 00:00 ${QUOTA_TIMEZONE}`),
+    );
+
+    if (!noAds && adsAvail > 0) {
+      const watchBtn = el(
+        'button',
+        'px-2.5 py-1 rounded-md bg-gradient-to-r from-[#C89D24] via-[#F0D98A] to-[#C89D24] text-[#06080D] text-[10px] font-black uppercase tracking-wide hover:brightness-110 transition cursor-pointer whitespace-nowrap',
+        totalRemaining === 0 ? `Watch Ad (+1 Attempt · ${adsAvail} left)` : `+1 Bonus Ad (${adsAvail} left)`,
+      );
+      watchBtn.type = 'button';
+      watchBtn.setAttribute('data-bar-watch-ad', '1');
+      watchBtn.addEventListener('click', () => {
+        if (!this.session) return;
+        openUnlockSignalModal({
+          userId: this.session.user.id,
+          currentCredits: this.signalCredits,
+          adMobConfig: this.overview?.adMob ?? null,
+          onCreditsUpdated: (next) => {
+            this.applyCreditsUpdate(next);
+            void this.refreshQuotaLive();
+          },
+          onRewardValidated: (next) => {
+            this.applyCreditsUpdate(next);
+            void this.refreshQuotaLive();
+          },
+        });
+      });
+      right.appendChild(watchBtn);
+    }
+
+    bar.append(counters, right);
+  }
+
+  private syncMainQuotaBar(): void {
+    if (this.quotaBarEl && this.quotaBarEl.isConnected) {
+      this.populateMainQuotaBar(this.quotaBarEl);
+    }
+    // Keep member bar GOLD badge updated without tearing down terminalApp
+    const goldValEl = this.root.querySelector('[data-gold-badge-value]') as HTMLElement | null;
+    if (goldValEl && this.session && this.session.user.role !== 'ADMIN') {
+      goldValEl.textContent = String(this.getSeparateGoldBalance());
+    }
+  }
+
+  private applyCreditsUpdate(
+    next: SignalCreditsDto,
+    recentEvents?: AdRewardEventDto[],
+    goldTransactions?: GoldTransactionDto[],
+  ): void {
+    const nextGold = next.available ?? 0;
+    if (this.prevGoldBalance !== null && nextGold > this.prevGoldBalance) {
       this.goldBalanceBumped = true;
       if (this.goldBumpTimer !== null) window.clearTimeout(this.goldBumpTimer);
       this.goldBumpTimer = window.setTimeout(() => {
         this.goldBalanceBumped = false;
       }, 900);
     }
-    this.prevGoldBalance = nextTotal;
+    this.prevGoldBalance = nextGold;
     this.signalCredits = next;
     if (Array.isArray(recentEvents)) {
       this.rewardEvents = recentEvents;
+    }
+    if (Array.isArray(goldTransactions)) {
+      this.goldTransactions = goldTransactions;
     }
   }
 
@@ -599,21 +831,24 @@ export class NovexiaSaasShell {
       this.render();
       return;
     }
-    const totalLeft = this.getTotalGoldBalance();
+    const isUnlimited =
+      this.session.user.role === 'ADMIN' || Boolean(this.dailyQuota?.isUnlimited || this.signalCredits?.isUnlimited);
+    const totalLeft = this.getTotalRemainingAttempts();
     const isAdFree = Boolean(this.session.subscription.isAdFreeLifetime);
-    if (!this.signalCredits || totalLeft <= 0) {
-      if (!isAdFree && this.session.user.role !== 'ADMIN') {
+    const adminAdsDisabled = Boolean(this.session.subscription.adminAdsDisabled);
+    if (!isUnlimited && totalLeft <= 0) {
+      if (!isAdFree && !adminAdsDisabled) {
         openUnlockSignalModal({
           userId: this.session.user.id,
           currentCredits: this.signalCredits,
           adMobConfig: this.overview?.adMob ?? null,
           onCreditsUpdated: (next) => {
             this.applyCreditsUpdate(next);
-            this.render();
+            void this.refreshQuotaLive();
           },
           onRewardValidated: (next) => {
             this.applyCreditsUpdate(next);
-            this.render();
+            void this.refreshQuotaLive();
           },
         });
         return;
@@ -623,7 +858,7 @@ export class NovexiaSaasShell {
       return;
     }
     this.freeSignalRunning = true;
-    this.freeSignalStatus = 'Analyse XAUUSD en cours (1 tentative consommée)…';
+    this.freeSignalStatus = 'Analyse XAUUSD en cours (1 tentative consommée uniquement en cas de succès)…';
     adMobService.setAnalysisInProgress(true);
     this.render();
 
@@ -648,20 +883,14 @@ export class NovexiaSaasShell {
           const entry = res.entry_price_indicative !== null ? ` · Entrée ${res.entry_price_indicative}` : '';
           this.freeSignalStatus = `Résultat ${res.timeframe} : ${res.direction}${entry} · Confluence ${res.confluence_score.total}/100`;
           this.startFreeSignalCooldown(10);
-          void saasApi.getRewardCredits().then((cr) => {
-            this.applyCreditsUpdate(cr.credits, cr.recentEvents);
-            this.render();
-          }).catch(() => this.render());
+          void this.refreshQuotaLive();
         },
         onError: (msg) => {
           this.freeSignalRunning = false;
           adMobService.setAnalysisInProgress(false);
-          this.freeSignalStatus = `Erreur : ${msg}`;
+          this.freeSignalStatus = `Erreur : ${msg} (aucune tentative consommée)`;
           this.startFreeSignalCooldown(10);
-          void saasApi.getRewardCredits().then((cr) => {
-            this.applyCreditsUpdate(cr.credits, cr.recentEvents);
-            this.render();
-          }).catch(() => this.render());
+          void this.refreshQuotaLive();
         },
       },
     );
@@ -702,6 +931,11 @@ export class NovexiaSaasShell {
       this.freeSignalCooldownTimer = null;
     }
     this.signalCredits = null;
+    this.dailyQuota = null;
+    this.quotaBarEl = null;
+    this.rewardEvents = [];
+    this.goldTransactions = [];
+    this.prevGoldBalance = null;
     this.manualRequests = [];
     this.pendingAdminCount = 0;
     this.networks = [];
@@ -711,6 +945,7 @@ export class NovexiaSaasShell {
     adMobService.configure(this.overview?.adMob ?? null, {
       isPremiumActive: false,
       isAdFreeLifetime: false,
+      adminAdsDisabled: false,
     });
     void this.refreshOverview();
     this.render();
@@ -1060,8 +1295,16 @@ export class NovexiaSaasShell {
         this.root.replaceChildren();
         const shell = el('div', 'min-h-screen flex flex-col bg-[#0B0E14]');
         shell.appendChild(this.renderMemberBar('premium'));
+
+        const quotaBar = this.buildMainQuotaBar();
+        this.quotaBarEl = quotaBar;
+        shell.appendChild(quotaBar);
+
+        const bannerSlot = el('div', '');
+        bannerSlot.setAttribute('data-premium-banner-slot', '1');
         const b = this.renderBanner();
-        if (b) shell.appendChild(b);
+        if (b) bannerSlot.appendChild(b);
+        shell.appendChild(bannerSlot);
 
         const appHost = el('div', 'flex-1 min-h-0');
         shell.appendChild(appHost);
@@ -1073,6 +1316,9 @@ export class NovexiaSaasShell {
         if (!this.isAdFreeOrAdmin()) {
           adMobService.syncBanner('dashboard_bottom');
         }
+      } else {
+        this.syncMainQuotaBar();
+        this.syncMainBannerInPlace();
       }
       return;
     }
@@ -1101,6 +1347,7 @@ export class NovexiaSaasShell {
     if (this.route === 'payment') {
       const isAdmin = this.session!.user.role === 'ADMIN';
       const isAdFree = Boolean(this.session!.subscription.isAdFreeLifetime);
+      const adminAdsDisabled = Boolean(this.session!.subscription.adminAdsDisabled);
 
       const creditsHost = el('div', 'max-w-5xl mx-auto mb-6 space-y-3');
       creditsHost.appendChild(
@@ -1108,16 +1355,16 @@ export class NovexiaSaasShell {
           userId: this.session!.user.id,
           isAdmin,
           isAdFreeLifetime: isAdFree,
+          adminAdsDisabled,
+          quota: this.dailyQuota,
           credits: this.signalCredits,
           recentEvents: this.rewardEvents,
+          goldTransactions: this.goldTransactions,
           adMobConfig: this.overview?.adMob ?? null,
           balanceBumped: this.goldBalanceBumped,
           onCreditsUpdated: (next) => {
             this.applyCreditsUpdate(next);
-            void saasApi.getRewardCredits().then((cr) => {
-              this.applyCreditsUpdate(cr.credits, cr.recentEvents);
-              this.render();
-            }).catch(() => this.render());
+            void this.refreshQuotaLive();
           },
           onGenerateSignalWithCredit: isAdmin ? undefined : () => this.launchFreeUserSignal(),
           onOpenAdFreeModal: !isAdmin && !isAdFree ? () => this.showAdFreeModal() : undefined,

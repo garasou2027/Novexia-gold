@@ -1,13 +1,20 @@
 import type {
   AccountDeletionRequestDto,
   AdminAuditLogDto,
+  AdminClientAdsStatusDto,
+  AdminClientGoldDto,
+  AdminClientQuotaDto,
+  AdminGoldSummaryDto,
   AdMobMode,
   AdMobSettingsDto,
   AdRewardEventDto,
   AppDistributionSettingsDto,
   AuthSessionPayload,
+  DailyQuotaDto,
   ExtraCryptoAsset,
   ExtraCryptoWalletDto,
+  GoldTransactionDto,
+  GoldTransactionType,
   ManualPaymentRequestDto,
   NotificationDto,
   PaymentInvoiceDto,
@@ -566,9 +573,149 @@ export const saasApi = {
     });
   },
 
+  getAdminClientAds(search = ''): Promise<{
+    clients: AdminClientAdsStatusDto[];
+    total: number;
+    disabledCount: number;
+  }> {
+    return saasFetch(`/api/saas/admin/client-ads?search=${encodeURIComponent(search)}`);
+  },
+
+  disableClientAds(userId: string): Promise<{ ok: boolean; client: AdminClientAdsStatusDto }> {
+    return saasFetch(`/api/saas/admin/client-ads/${encodeURIComponent(userId)}/disable`, {
+      method: 'POST',
+    });
+  },
+
+  restoreClientAds(userId: string): Promise<{ ok: boolean; client: AdminClientAdsStatusDto }> {
+    return saasFetch(`/api/saas/admin/client-ads/${encodeURIComponent(userId)}/restore`, {
+      method: 'POST',
+    });
+  },
+
+  getAdminClientGold(params?: {
+    search?: string;
+    txSearch?: string;
+    type?: GoldTransactionType | '';
+  }): Promise<{
+    adminUnlimited: boolean;
+    summary: AdminGoldSummaryDto;
+    clients: AdminClientGoldDto[];
+    transactions: GoldTransactionDto[];
+  }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.txSearch) q.set('txSearch', params.txSearch);
+    if (params?.type) q.set('type', params.type);
+    const qs = q.toString();
+    return saasFetch(`/api/saas/admin/client-gold${qs ? `?${qs}` : ''}`);
+  },
+
+  getAdminGoldTransactions(params?: {
+    search?: string;
+    userId?: string;
+    type?: GoldTransactionType | '';
+    limit?: number;
+  }): Promise<{ transactions: GoldTransactionDto[]; total: number }> {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.userId) q.set('userId', params.userId);
+    if (params?.type) q.set('type', params.type);
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return saasFetch(`/api/saas/admin/gold-transactions${qs ? `?${qs}` : ''}`);
+  },
+
+  sendClientGold(
+    userId: string,
+    payload: { amount: number; description?: string; idempotencyKey: string },
+  ): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    transaction: GoldTransactionDto;
+    client: AdminClientGoldDto;
+    credits: SignalCreditsDto;
+  }> {
+    return saasFetch(`/api/saas/admin/client-gold/${encodeURIComponent(userId)}/send`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deductClientGold(
+    userId: string,
+    payload: { amount: number; description?: string; idempotencyKey: string },
+  ): Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    transaction: GoldTransactionDto;
+    client: AdminClientGoldDto;
+    credits: SignalCreditsDto;
+  }> {
+    return saasFetch(`/api/saas/admin/client-gold/${encodeURIComponent(userId)}/deduct`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getQuota(): Promise<{
+    quota: DailyQuotaDto;
+    credits: SignalCreditsDto;
+    adMob: PublicAdMobConfigDto;
+  }> {
+    return saasFetch('/api/saas/quota');
+  },
+
+  getAdminClientQuotas(search = ''): Promise<{
+    timezone: 'Africa/Algiers';
+    clients: AdminClientQuotaDto[];
+    total: number;
+    unlimitedCount: number;
+  }> {
+    return saasFetch(`/api/saas/admin/client-quotas?search=${encodeURIComponent(search)}`);
+  },
+
+  addClientBonusAttempts(
+    userId: string,
+    payload: { amount: number; note?: string },
+  ): Promise<{ ok: boolean; client: AdminClientQuotaDto }> {
+    return saasFetch(`/api/saas/admin/client-quotas/${encodeURIComponent(userId)}/bonus/add`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  removeClientBonusAttempts(
+    userId: string,
+    payload: { amount: number; note?: string },
+  ): Promise<{ ok: boolean; client: AdminClientQuotaDto }> {
+    return saasFetch(`/api/saas/admin/client-quotas/${encodeURIComponent(userId)}/bonus/remove`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resetClientDailyQuota(userId: string): Promise<{ ok: boolean; client: AdminClientQuotaDto }> {
+    return saasFetch(`/api/saas/admin/client-quotas/${encodeURIComponent(userId)}/reset`, {
+      method: 'POST',
+    });
+  },
+
+  setClientUnlimitedAccess(
+    userId: string,
+    enabled: boolean,
+  ): Promise<{ ok: boolean; client: AdminClientQuotaDto }> {
+    return saasFetch(`/api/saas/admin/client-quotas/${encodeURIComponent(userId)}/unlimited`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
   getRewardCredits(): Promise<{
     credits: SignalCreditsDto;
+    quota?: DailyQuotaDto;
     recentEvents: AdRewardEventDto[];
+    goldTransactions?: GoldTransactionDto[];
     adMob: PublicAdMobConfigDto;
   }> {
     return saasFetch('/api/saas/rewards/credits');

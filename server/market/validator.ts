@@ -8,6 +8,12 @@ import {
   type XauusdQuote,
 } from '../../src/xauusd/types.ts';
 import { formatDualTimestamp, getTimeframeMs } from '../../src/xauusd/timeframes.ts';
+import {
+  DEFAULT_INSTRUMENT_SYMBOL,
+  getInstrumentSpec,
+  resolveInstrumentSpec,
+  type SupportedSymbol,
+} from '../../src/xauusd/instruments.ts';
 
 export const MIN_CANDLES_FOR_ANALYSIS = 30;
 const MAX_SINGLE_CANDLE_MOVE_RATIO = 0.06;
@@ -54,6 +60,60 @@ export function validateXauusdSymbol(rawSymbol: string | null | undefined): Symb
     canonical: ALLOWED_INSTRUMENT,
     received: rawSymbol.trim(),
     reason: `Instrument "${rawSymbol.trim()}" is excluded. Only ${ALLOWED_INSTRUMENT} (Gold / OR) is authorized.`,
+  };
+}
+
+export interface MultiSymbolValidationResult {
+  valid: boolean;
+  canonical: SupportedSymbol;
+  twelveDataSymbol: string;
+  received: string | null;
+  reason: string;
+}
+
+/**
+ * Validates that a symbol belongs to the 13 authorized Twelve Data instruments
+ * (Forex, Metals, Crypto). Rejects unknown or unauthorized symbols.
+ */
+export function validateSupportedSymbol(
+  rawSymbol: string | null | undefined,
+  expectedSymbol?: SupportedSymbol,
+): MultiSymbolValidationResult {
+  const fallbackSpec = getInstrumentSpec(expectedSymbol ?? DEFAULT_INSTRUMENT_SYMBOL);
+  if (rawSymbol === undefined || rawSymbol === null || rawSymbol.trim() === '') {
+    return {
+      valid: false,
+      canonical: fallbackSpec.symbol,
+      twelveDataSymbol: fallbackSpec.twelveDataSymbol,
+      received: rawSymbol ?? null,
+      reason: 'Missing instrument symbol from source.',
+    };
+  }
+  const spec = resolveInstrumentSpec(rawSymbol);
+  if (!spec) {
+    return {
+      valid: false,
+      canonical: fallbackSpec.symbol,
+      twelveDataSymbol: fallbackSpec.twelveDataSymbol,
+      received: rawSymbol.trim(),
+      reason: `Instrument "${rawSymbol.trim()}" n’est pas dans le catalogue Twelve Data autorisé.`,
+    };
+  }
+  if (expectedSymbol && spec.symbol !== expectedSymbol) {
+    return {
+      valid: false,
+      canonical: fallbackSpec.symbol,
+      twelveDataSymbol: fallbackSpec.twelveDataSymbol,
+      received: rawSymbol.trim(),
+      reason: `Symbole reçu "${rawSymbol.trim()}" (${spec.symbol}) différent de l’instrument attendu (${expectedSymbol}).`,
+    };
+  }
+  return {
+    valid: true,
+    canonical: spec.symbol,
+    twelveDataSymbol: spec.twelveDataSymbol,
+    received: rawSymbol.trim(),
+    reason: `Symbole vérifié "${rawSymbol.trim()}" → ${spec.symbol} (${spec.twelveDataSymbol}).`,
   };
 }
 
@@ -121,6 +181,7 @@ export interface ValidateMarketOptions {
   providerConfigured: boolean;
   providerError?: string | null;
   receivedSymbol?: string | null;
+  expectedSymbol?: SupportedSymbol;
   nowMs?: number;
   delayedAfterSec?: number;
   staleAfterSec?: number;
@@ -130,18 +191,20 @@ export function validateMarketData(options: ValidateMarketOptions): ValidationRe
   const nowMs = options.nowMs ?? Date.now();
   const delayedAfterSec = options.delayedAfterSec ?? 120;
   const staleAfterSec = options.staleAfterSec ?? 600;
+  const expectedSymbol = options.expectedSymbol ?? DEFAULT_INSTRUMENT_SYMBOL;
+  const spec = getInstrumentSpec(expectedSymbol);
   const dual = formatDualTimestamp(nowMs);
   const blockingReasons: string[] = [];
   const checks: QualityCheckResult[] = [];
 
   // 1. Provider state
   if (!options.providerConfigured) {
-    blockingReasons.push('No live XAUUSD market data provider is configured.');
+    blockingReasons.push(`No live ${spec.symbol} market data provider is configured.`);
     checks.push({
       id: 'provider_state',
       label: 'Provider State',
       severity: 'warn',
-      summary: 'DATA FEED NOT CONFIGURED — set a supported API key on the server.',
+      summary: 'DATA FEED NOT CONFIGURED — set TWELVEDATA_API_KEY on the server.',
     });
   } else if (options.providerError) {
     blockingReasons.push(`Provider error: ${options.providerError}`);
@@ -157,7 +220,7 @@ export function validateMarketData(options: ValidateMarketOptions): ValidationRe
       id: 'provider_state',
       label: 'Provider State',
       severity: 'pass',
-      summary: 'Authorized provider adapter is configured and responding.',
+      summary: 'Twelve Data provider adapter is configured and responding.',
     });
   }
 
@@ -167,10 +230,13 @@ export function validateMarketData(options: ValidateMarketOptions): ValidationRe
       id: 'symbol_validation',
       label: 'Symbol Validation',
       severity: 'warn',
-      summary: `Awaiting source symbol. Engine accepts ${ALLOWED_INSTRUMENT} only.`,
+      summary: `Awaiting source symbol for ${spec.symbol} (${spec.twelveDataSymbol}).`,
     });
   } else {
-    const sym = validateXauusdSymbol(options.receivedSymbol ?? options.quote?.provenance.receivedSymbol);
+    const sym = validateSupportedSymbol(
+      options.receivedSymbol ?? options.quote?.provenance.receivedSymbol,
+      expectedSymbol,
+    );
     if (!sym.valid) {
       blockingReasons.push(sym.reason);
     }
@@ -281,6 +347,7 @@ export function validateMarketData(options: ValidateMarketOptions): ValidationRe
     }
   }
 
+  const moveThreshold = spec.maxCandleMoveRatio ?? MAX_SINGLE_CANDLE_MOVE_RATIO;
   const medRange = median(ranges);
   for (const c of candles) {
     if (!Number.isFinite(c.open) || c.open <= 0 || !Number.isFinite(c.high) || !Number.isFinite(c.low)) {
@@ -288,7 +355,7 @@ export function validateMarketData(options: ValidateMarketOptions): ValidationRe
     }
     const moveRatio = Math.abs(c.close - c.open) / c.open;
     const range = c.high - c.low;
-    const isExtremeRatio = moveRatio > MAX_SINGLE_CANDLE_MOVE_RATIO;
+    const isExtremeRatio = moveRatio > moveThreshold;
     const isExtremeRange = medRange > 0 && range > medRange * OUTLIER_RANGE_MULTIPLIER;
     if (isExtremeRatio || isExtremeRange) {
       outlierCount++;
@@ -447,7 +514,7 @@ export function validateMarketData(options: ValidateMarketOptions): ValidationRe
   }
 
   return {
-    instrument: ALLOWED_INSTRUMENT,
+    instrument: spec.symbol,
     timeframe: options.timeframe,
     isValidForAnalysis:
       options.providerConfigured &&

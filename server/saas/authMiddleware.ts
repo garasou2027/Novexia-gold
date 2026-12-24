@@ -132,19 +132,24 @@ export function requirePremiumOrSignalCredit(req: Request, res: Response, next: 
     if (saasStore.isSignalGenerationInFlight(ctx.user.id)) {
       res.status(409).json({
         error: 'GENERATION_IN_PROGRESS',
-        message: 'Une génération de signal est déjà en cours pour votre compte.',
+        message: 'A signal generation is already in progress for your account.',
       });
       return;
     }
-    const credits = saasStore.getSignalCredits(ctx.user.id);
-    if (credits.dailyFreeAvailable <= 0 && credits.available <= 0) {
+    const quota = saasStore.getDailyQuota(ctx.user.id);
+    if (quota.isUnlimited) {
+      next();
+      return;
+    }
+    if (quota.freeRemaining <= 0 && quota.bonusAttempts <= 0) {
       res.status(402).json({
         error: 'NO_SIGNAL_CREDITS',
         subscriptionStatus: ctx.subscription.status,
-        credits,
-        message: ctx.subscription.isAdFreeLifetime
-          ? 'Votre tentative quotidienne gratuite a déjà été utilisée aujourd’hui. Revenez demain (00:00 UTC). L’accès AD-FREE supprime définitivement les publicités mais ne donne pas de signaux illimités.'
-          : 'Votre tentative quotidienne gratuite a déjà été utilisée. Regardez une publicité récompensée (APK Android, max 10/jour) pour obtenir +1 tentative ou revenez demain (00:00 UTC).',
+        quota,
+        credits: saasStore.getSignalCredits(ctx.user.id),
+        message: ctx.subscription.isAdFreeLifetime || quota.adminAdsDisabled
+          ? `All ${quota.freeLimit} daily free attempts have been used. Counter resets at 00:00 Algeria time (Africa/Algiers).`
+          : `All ${quota.freeLimit} daily free attempts have been used. Watch a rewarded ad (max ${quota.bonusCapFromAds}/day) to earn +1 bonus attempt, or wait until 00:00 Algeria time (Africa/Algiers).`,
       });
       return;
     }

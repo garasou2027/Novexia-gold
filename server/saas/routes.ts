@@ -10,6 +10,7 @@ import {
   type AccountStatus,
   type AdMobSettingsDto,
   type ExtraCryptoAsset,
+  type GoldTransactionType,
   type PaymentInvoiceDto,
   type UsdtNetwork,
 } from '../../src/saas/types.ts';
@@ -1279,12 +1280,242 @@ export function createSaasRouter(): Router {
     });
   });
 
+  // ── Admin: Manual Client Ad Removal (MANAGE CLIENT ADS) ─────────
+  router.get('/admin/client-ads', requireAdmin, (req: Request, res: Response) => {
+    const search = sanitizeText(req.query.search ?? req.query.q, 120);
+    const clients = saasStore.listClientsForAdsManagement(search);
+    res.json({
+      clients,
+      total: clients.length,
+      disabledCount: clients.filter((c) => c.adminAdsDisabled || c.isAdFreeLifetime).length,
+    });
+  });
+
+  router.post('/admin/client-ads/:userId/disable', requireAdmin, (req: Request, res: Response) => {
+    const userId = sanitizeText(req.params.userId, 128);
+    if (!userId || !/^[a-zA-Z0-9_-]+$/.test(userId)) {
+      res.status(400).json({ error: 'INVALID_USER_ID', message: 'Identifiant client invalide.' });
+      return;
+    }
+    const updated = saasStore.setClientAdsDisabled(getReqAuth(req)!.user, userId, true);
+    if (!updated) {
+      res.status(404).json({ error: 'CLIENT_NOT_FOUND', message: 'Client introuvable.' });
+      return;
+    }
+    res.json({ ok: true, client: updated });
+  });
+
+  router.post('/admin/client-ads/:userId/restore', requireAdmin, (req: Request, res: Response) => {
+    const userId = sanitizeText(req.params.userId, 128);
+    if (!userId || !/^[a-zA-Z0-9_-]+$/.test(userId)) {
+      res.status(400).json({ error: 'INVALID_USER_ID', message: 'Identifiant client invalide.' });
+      return;
+    }
+    const updated = saasStore.setClientAdsDisabled(getReqAuth(req)!.user, userId, false);
+    if (!updated) {
+      res.status(404).json({ error: 'CLIENT_NOT_FOUND', message: 'Client introuvable.' });
+      return;
+    }
+    res.json({ ok: true, client: updated });
+  });
+
+  // ── Admin: Client GOLD Coins Management (Server-Authoritative & Atomic) ──
+  const VALID_GOLD_TX_TYPES: ReadonlySet<GoldTransactionType> = new Set([
+    'ADMIN_BONUS',
+    'ADMIN_DEDUCTION',
+    'REWARDED_AD',
+  ]);
+
+  router.get('/admin/client-gold', requireAdmin, (req: Request, res: Response) => {
+    const search = sanitizeText(req.query.search ?? req.query.q, 120);
+    const typeRaw = sanitizeText(req.query.type, 32).toUpperCase() as GoldTransactionType;
+    const typeFilter = VALID_GOLD_TX_TYPES.has(typeRaw) ? typeRaw : undefined;
+    const txSearch = sanitizeText(req.query.txSearch, 120);
+    const clients = saasStore.listClientsForGoldManagement(search);
+    const summary = saasStore.getAdminGoldSummary();
+    const transactions = saasStore.listGoldTransactions({
+      search: txSearch,
+      type: typeFilter,
+      limit: 100,
+    });
+    res.json({
+      adminUnlimited: true,
+      summary,
+      clients,
+      transactions,
+    });
+  });
+
+  router.get('/admin/gold-transactions', requireAdmin, (req: Request, res: Response) => {
+    const search = sanitizeText(req.query.search ?? req.query.q, 120);
+    const userId = sanitizeText(req.query.userId, 128);
+    const typeRaw = sanitizeText(req.query.type, 32).toUpperCase() as GoldTransactionType;
+    const typeFilter = VALID_GOLD_TX_TYPES.has(typeRaw) ? typeRaw : undefined;
+    const limitNum = Number(req.query.limit ?? 100);
+    const limit = Number.isFinite(limitNum) ? Math.max(1, Math.min(500, Math.floor(limitNum))) : 100;
+    const transactions = saasStore.listGoldTransactions({
+      ...(userId ? { userId } : {}),
+      search,
+      type: typeFilter,
+      limit,
+    });
+    res.json({ transactions, total: transactions.length });
+  });
+
+  const handleAdminGoldMutation = (mode: 'ADD' | 'DEDUCT') => (req: Request, res: Response) => {
+    const userId = sanitizeText(req.params.userId, 128);
+    if (!userId || !/^[a-zA-Z0-9_-]+$/.test(userId)) {
+      res.status(400).json({ error: 'INVALID_USER_ID', message: 'Invalid client identifier.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const amount = Number(body.amount);
+    const description = sanitizeText(body.description, 240);
+    const idempotencyKey = sanitizeText(body.idempotencyKey ?? req.headers['x-idempotency-key'], 128) || null;
+
+    const result = saasStore.adminAdjustClientGold(getReqAuth(req)!.user, {
+      userId,
+      mode,
+      amount,
+      description,
+      idempotencyKey,
+    });
+
+    if (!result.ok) {
+      const status =
+        result.error === 'CLIENT_NOT_FOUND'
+          ? 404
+          : result.error === 'INSUFFICIENT_BALANCE'
+            ? 409
+            : result.error === 'FORBIDDEN_TARGET'
+              ? 403
+              : 400;
+      const message =
+        result.error === 'CLIENT_NOT_FOUND'
+          ? 'Client account not found.'
+          : result.error === 'INSUFFICIENT_BALANCE'
+            ? 'Insufficient GOLD coin balance to deduct that quantity.'
+            : result.error === 'FORBIDDEN_TARGET'
+              ? 'Administrator accounts have unlimited GOLD coins and cannot be modified here.'
+              : 'Please enter a valid positive whole number of GOLD coins.';
+      res.status(status).json({ error: result.error, message });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      duplicate: Boolean(result.duplicate),
+      transaction: result.transaction,
+      client: result.client,
+      credits: result.credits,
+    });
+  };
+
+  router.post('/admin/client-gold/:userId/send', requireAdmin, handleAdminGoldMutation('ADD'));
+  router.post('/admin/client-gold/:userId/deduct', requireAdmin, handleAdminGoldMutation('DEDUCT'));
+
+  // ── Admin: Daily Free Attempts & Rewarded Ad Quota Management ───
+  router.get('/admin/client-quotas', requireAdmin, (req: Request, res: Response) => {
+    const search = sanitizeText(req.query.search ?? req.query.q, 120);
+    const clients = saasStore.listClientsForQuotaManagement(search);
+    res.json({
+      timezone: 'Africa/Algiers',
+      clients,
+      total: clients.length,
+      unlimitedCount: clients.filter((c) => c.unlimitedGrantedByAdmin).length,
+    });
+  });
+
+  const handleAdminBonusAttempts = (mode: 'ADD' | 'REMOVE') => (req: Request, res: Response) => {
+    const userId = sanitizeText(req.params.userId, 128);
+    if (!userId || !/^[a-zA-Z0-9_-]+$/.test(userId)) {
+      res.status(400).json({ error: 'INVALID_USER_ID', message: 'Invalid client identifier.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const amount = Number(body.amount);
+    const note = sanitizeText(body.note, 200);
+    const result = saasStore.adminAdjustClientBonusAttempts(
+      getReqAuth(req)!.user,
+      userId,
+      mode,
+      amount,
+      note,
+    );
+    if (!result.ok) {
+      const status =
+        result.error === 'CLIENT_NOT_FOUND'
+          ? 404
+          : result.error === 'INSUFFICIENT_BONUS'
+            ? 409
+            : result.error === 'FORBIDDEN_TARGET'
+              ? 403
+              : 400;
+      const message =
+        result.error === 'CLIENT_NOT_FOUND'
+          ? 'Client account not found.'
+          : result.error === 'INSUFFICIENT_BONUS'
+            ? 'Insufficient bonus attempts to remove that amount.'
+            : result.error === 'FORBIDDEN_TARGET'
+              ? 'Administrator accounts already have unlimited access.'
+              : 'Please enter a valid positive whole number of attempts.';
+      res.status(status).json({ error: result.error, message });
+      return;
+    }
+    res.json({ ok: true, client: result.quota });
+  };
+
+  router.post('/admin/client-quotas/:userId/bonus/add', requireAdmin, handleAdminBonusAttempts('ADD'));
+  router.post('/admin/client-quotas/:userId/bonus/remove', requireAdmin, handleAdminBonusAttempts('REMOVE'));
+
+  router.post('/admin/client-quotas/:userId/reset', requireAdmin, (req: Request, res: Response) => {
+    const userId = sanitizeText(req.params.userId, 128);
+    if (!userId || !/^[a-zA-Z0-9_-]+$/.test(userId)) {
+      res.status(400).json({ error: 'INVALID_USER_ID', message: 'Invalid client identifier.' });
+      return;
+    }
+    const updated = saasStore.adminResetClientDailyQuota(getReqAuth(req)!.user, userId);
+    if (!updated) {
+      res.status(404).json({ error: 'CLIENT_NOT_FOUND', message: 'Client account not found.' });
+      return;
+    }
+    res.json({ ok: true, client: updated });
+  });
+
+  router.post('/admin/client-quotas/:userId/unlimited', requireAdmin, (req: Request, res: Response) => {
+    const userId = sanitizeText(req.params.userId, 128);
+    if (!userId || !/^[a-zA-Z0-9_-]+$/.test(userId)) {
+      res.status(400).json({ error: 'INVALID_USER_ID', message: 'Invalid client identifier.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const enabled = Boolean(body.enabled);
+    const updated = saasStore.adminSetClientUnlimitedAccess(getReqAuth(req)!.user, userId, enabled);
+    if (!updated) {
+      res.status(404).json({ error: 'CLIENT_NOT_FOUND', message: 'Client account not found.' });
+      return;
+    }
+    res.json({ ok: true, client: updated });
+  });
+
+  // ── Authenticated Client Daily Quota (Africa/Algiers reset) ─────
+  router.get('/quota', requireAuth, (req: Request, res: Response) => {
+    const auth = getReqAuth(req)!;
+    res.json({
+      quota: saasStore.getDailyQuota(auth.user.id),
+      credits: saasStore.getSignalCredits(auth.user.id),
+      adMob: saasStore.getPublicAdMobConfig(),
+    });
+  });
+
   // ── Rewarded Ad Credits (Official Google AdMob SSV ONLY — zero browser minting) ──
   router.get('/rewards/credits', requireAuth, (req: Request, res: Response) => {
     const auth = getReqAuth(req)!;
     res.json({
       credits: saasStore.getSignalCredits(auth.user.id),
+      quota: saasStore.getDailyQuota(auth.user.id),
       recentEvents: saasStore.listUserAdRewardEvents(auth.user.id, 15),
+      goldTransactions: saasStore.listGoldTransactions({ userId: auth.user.id, limit: 50 }),
       adMob: saasStore.getPublicAdMobConfig(),
     });
   });

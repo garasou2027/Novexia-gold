@@ -9,6 +9,7 @@ import {
   createCorsMiddleware,
   createHealthHandler,
 } from './server/middleware/networkSafety.ts';
+import { createBinanceRouter } from './server/routes/binance.ts';
 import { createMarketsRouter } from './server/routes/markets.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
@@ -26,9 +27,11 @@ app.use(express.json({ limit: '64kb' }));
 
 app.get('/api/health', createHealthHandler(startedAtMs));
 app.use('/api/saas', createSaasRouter());
-const { router: xauusdRouter, dispose } = createXauusdRouter();
+const { router: xauusdRouter, registry, dispose } = createXauusdRouter();
 app.use('/api/xauusd', xauusdRouter);
-app.use('/api/markets', createMarketsRouter(config));
+const { router: binanceRouter, dispose: disposeBinance } = createBinanceRouter();
+app.use('/api/binance', binanceRouter);
+app.use('/api/markets', createMarketsRouter(config, registry));
 app.use('/api', apiNotFoundHandler);
 app.use(apiErrorHandler);
 
@@ -48,6 +51,7 @@ const server = app.listen(config.port, '0.0.0.0', () => {
 
 const shutdown = () => {
   dispose();
+  disposeBinance();
   server.close(() => process.exit(0));
 };
 

@@ -7,6 +7,15 @@ export const ALLOWED_INSTRUMENT = 'XAUUSD' as const;
 
 export type Timeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1';
 
+export const USER_TIMEFRAMES: readonly Timeframe[] = [
+  'M1',
+  'M5',
+  'M15',
+  'M30',
+  'H1',
+  'H4',
+] as const;
+
 export const TIMEFRAMES: readonly Timeframe[] = [
   'M1',
   'M5',
@@ -53,7 +62,7 @@ export interface DataProvenance {
   providerName: string;
   endpointType: 'rest' | 'websocket' | 'cache' | 'none';
   receivedSymbol: string | null;
-  canonicalSymbol: typeof ALLOWED_INSTRUMENT;
+  canonicalSymbol: string;
   fetchedAtUtc: string;
   fetchedAtAlgiers: string;
   sourceTimestampUtc: string | null;
@@ -63,7 +72,7 @@ export interface DataProvenance {
 }
 
 export interface XauusdQuote {
-  symbol: typeof ALLOWED_INSTRUMENT;
+  symbol: string;
   price: number;
   bid: number | null;
   ask: number | null;
@@ -93,7 +102,7 @@ export interface OhlcCandle {
 }
 
 export interface ValidationReport {
-  instrument: typeof ALLOWED_INSTRUMENT;
+  instrument: string;
   timeframe: Timeframe | null;
   isValidForAnalysis: boolean;
   status: FeedStatus;
@@ -142,12 +151,14 @@ export interface NewsProviderDescriptor {
 }
 
 export interface ApiStatusResponse {
-  module: 'NOVEXIA XAUUSD PRO AI';
-  phase: '1/3 — Architecture & Market Data';
-  instrument: typeof ALLOWED_INSTRUMENT;
-  instrumentLabel: 'XAUUSD — GOLD — OR';
+  module: string;
+  phase: string;
+  dataMode?: 'twelvedata' | 'legacy';
+  instrument: string;
+  instrumentLabel: string;
   excludedSymbolsNote: string;
   status: FeedStatus;
+  displayState?: 'LIVE' | 'DELAYED' | 'OFFLINE';
   connectionState: 'connected' | 'delayed' | 'disconnected' | 'unconfigured';
   activeProvider: ProviderId;
   activeProviderName: string;
@@ -171,7 +182,10 @@ export interface ApiStatusResponse {
   wsDiagnostics?: {
     enabled: boolean;
     state: 'inactive' | 'connecting' | 'connected' | 'error';
+    transportOpen?: boolean;
     subscribed: boolean;
+    subscribedSymbols?: string[];
+    maxSymbols?: number;
     reconnectAttempts: number;
     ticksReceived: number;
     lastFrameAtUtc: string | null;
@@ -199,17 +213,19 @@ export interface ApiStatusResponse {
 }
 
 export interface ApiPriceResponse {
-  instrument: typeof ALLOWED_INSTRUMENT;
+  instrument: string;
   status: FeedStatus;
+  displayState?: 'LIVE' | 'DELAYED' | 'OFFLINE';
   message: string;
   quote: XauusdQuote | null;
   validation: ValidationReport;
 }
 
 export interface ApiCandlesResponse {
-  instrument: typeof ALLOWED_INSTRUMENT;
+  instrument: string;
   timeframe: Timeframe;
   status: FeedStatus;
+  displayState?: 'LIVE' | 'DELAYED' | 'OFFLINE';
   message: string;
   candles: OhlcCandle[];
   validation: ValidationReport;

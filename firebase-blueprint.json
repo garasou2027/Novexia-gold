@@ -39,6 +39,10 @@
         "entitlementType": { "type": "string", "enum": ["free", "lifetime", "legacy_subscription"] },
         "priceUsd": { "type": "number" },
         "adsEnabled": { "type": "boolean" },
+        "adminAdsDisabled": { "type": "boolean" },
+        "adminAdsDisabledAtUtc": { "type": ["string", "null"], "format": "date-time" },
+        "adminAdsDisabledBy": { "type": ["string", "null"], "maxLength": 254 },
+        "adminAdsDisabledById": { "type": ["string", "null"], "maxLength": 128 },
         "purchasedAt": { "type": "string", "format": "date-time" },
         "paymentId": { "type": "string", "maxLength": 128 },
         "network": { "type": "string", "enum": ["TRC20", "BEP20", "ERC20"] },
@@ -138,6 +142,9 @@
             "PAYMENT_RECEIVED",
             "PAYMENT_CONFIRMED",
             "AD_FREE_ACTIVATED",
+            "ADS_STATUS_UPDATED",
+            "GOLD_COINS_UPDATED",
+            "QUOTA_UPDATED",
             "SUBSCRIPTION_ACTIVATED",
             "SUBSCRIPTION_EXPIRING",
             "SUBSCRIPTION_EXPIRED",
@@ -229,6 +236,46 @@
       },
       "required": ["id", "userId", "source", "status", "rewardAmount", "createdAt"]
     },
+    "GoldTransaction": {
+      "title": "GoldTransaction",
+      "description": "Immutable GOLD coin transaction ledger entry (ADMIN_BONUS, ADMIN_DEDUCTION, or REWARDED_AD). Strictly server-controlled.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "idempotencyKey": { "type": ["string", "null"], "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "type": { "type": "string", "enum": ["ADMIN_BONUS", "ADMIN_DEDUCTION", "REWARDED_AD"] },
+        "amount": { "type": "number" },
+        "balanceBefore": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "adminUserId": { "type": ["string", "null"], "maxLength": 128 },
+        "adminEmail": { "type": ["string", "null"], "maxLength": 254 },
+        "description": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "username", "email", "type", "amount", "balanceBefore", "balanceAfter", "description", "createdAt"]
+    },
+    "DailyQuota": {
+      "title": "DailyQuota",
+      "description": "Server-controlled daily free signal attempts (10/day Africa/Algiers), SSV bonus attempts (max 10 ads/day), and optional admin-granted unlimited access. Strictly separate from GOLD coins.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dailyDateAlgiers": { "type": "string", "maxLength": 16 },
+        "dailyFreeUsed": { "type": "number" },
+        "bonusAttempts": { "type": "number" },
+        "dailyRewardsEarned": { "type": "number" },
+        "unlimitedAccess": { "type": "boolean" },
+        "unlimitedGrantedBy": { "type": ["string", "null"], "maxLength": 254 },
+        "unlimitedGrantedAtUtc": { "type": ["string", "null"], "format": "date-time" },
+        "lastResetAtUtc": { "type": ["string", "null"], "format": "date-time" },
+        "lastResetBy": { "type": ["string", "null"], "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dailyDateAlgiers", "dailyFreeUsed", "bonusAttempts", "dailyRewardsEarned", "unlimitedAccess", "updatedAt"]
+    },
     "DeletionRequest": {
       "title": "DeletionRequest",
       "description": "Web or in-app account and personal data deletion request (server-managed, admin read-only).",
@@ -259,6 +306,8 @@
     "/admob_settings/{configId}": { "schema": { "$ref": "#/entities/AdMobSettings" }, "description": "Admin-managed Google AdMob settings for native Android APK. Client read-only on global doc; mutations strictly server/admin only." },
     "/signal_credits/{userId}": { "schema": { "$ref": "#/entities/SignalCredits" }, "description": "Read-only for owner/admin; mutations strictly server-side via Cloud Functions SSV and signal consumption." },
     "/ad_reward_events/{eventId}": { "schema": { "$ref": "#/entities/AdRewardEvent" }, "description": "Immutable SSV reward ledger keyed by AdMob transaction_id; writes strictly server-side only." },
+    "/gold_transactions/{txId}": { "schema": { "$ref": "#/entities/GoldTransaction" }, "description": "Immutable GOLD coin ledger for ADMIN_BONUS, ADMIN_DEDUCTION, and REWARDED_AD; read-only for owner/admin, writes strictly server-side only." },
+    "/daily_quotas/{userId}": { "schema": { "$ref": "#/entities/DailyQuota" }, "description": "Server-controlled daily free attempts (10/day Africa/Algiers), bonus attempts, and unlimited access flags; read-only for owner/admin, writes strictly server-side only." },
     "/deletion_requests/{requestId}": { "schema": { "$ref": "#/entities/DeletionRequest" }, "description": "Admin-only read queue for account deletion requests; writes strictly server-side only." }
   }
 }

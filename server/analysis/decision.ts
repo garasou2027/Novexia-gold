@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import {
-  ALLOWED_INSTRUMENT,
+  DEFAULT_INSTRUMENT_SYMBOL,
+  getInstrumentSpec,
+  type SupportedSymbol,
+} from '../../src/xauusd/instruments.ts';
+import {
   type FeedStatus,
   type Timeframe,
   type ValidationReport,
@@ -40,6 +44,7 @@ function round(v: number, d = 2): number {
 }
 
 export interface DecisionInput {
+  symbol?: SupportedSymbol;
   timeframe: Timeframe;
   dataStatus: FeedStatus;
   marketPrice: number | null;
@@ -185,6 +190,10 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     sessions: input.sessions,
   };
 
+  const spec = getInstrumentSpec(input.symbol ?? DEFAULT_INSTRUMENT_SYMBOL);
+  const priceDec = spec.decimals;
+  const minRiskUnit = 10 ** (-priceDec);
+
   const buildNoTrade = (
     setupType: string,
     evidence: string[],
@@ -195,7 +204,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
       snapshotId,
       immutable: true,
       data_status: input.dataStatus,
-      market_symbol: ALLOWED_INSTRUMENT,
+      market_symbol: spec.symbol,
       market_price: input.marketPrice,
       market_timestamp: input.marketTimestampUtc,
       market_timestamp_algiers: input.marketTimestampAlgiers,
@@ -278,7 +287,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     const reasons: string[] = [];
     if (blockedStatus) {
       reasons.push(
-        `Données XAUUSD indisponibles ou obsolètes (${input.dataStatus}) — signaux BUY et SELL strictement interdits (PATIENTER).`,
+        `Données ${spec.symbol} indisponibles ou obsolètes (${input.dataStatus}) — signaux BUY et SELL strictement interdits (PATIENTER).`,
       );
     }
     if (incompleteHistory) {
@@ -291,7 +300,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     }
     if (reasons.length === 0) {
       reasons.push(
-        'Prix et série de bougies XAUUSD validés requis avant toute évaluation de scénario BUY/SELL.',
+        `Prix et série de bougies ${spec.symbol} validés requis avant toute évaluation de scénario BUY/SELL.`,
       );
     }
     return buildNoTrade('DATA_GATE_BLOCKED', [], reasons);
@@ -557,10 +566,10 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
   }
 
   // Structural + ATR Stop Loss & Take Profits (never arbitrary fixed pips)
-  const zoneHalfWidth = round(atr * 0.25, 2);
-  const entryLow = round(price - zoneHalfWidth, 2);
-  const entryHigh = round(price + zoneHalfWidth, 2);
-  const indicativeEntry = round(price, 2);
+  const zoneHalfWidth = round(atr * 0.25, priceDec);
+  const entryLow = round(price - zoneHalfWidth, priceDec);
+  const entryHigh = round(price + zoneHalfWidth, priceDec);
+  const indicativeEntry = round(price, priceDec);
 
   let stopLoss: number;
   let tp1: number;
@@ -569,45 +578,45 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
 
   if (candidate === 'BUY') {
     const structLow = input.supports[0]?.priceLow ?? price - atr * cfg.atrSlMultiplier;
-    stopLoss = round(Math.min(structLow - atr * 0.35, price - atr * cfg.atrSlMultiplier), 2);
-    const risk = Math.max(0.01, indicativeEntry - stopLoss);
+    stopLoss = round(Math.min(structLow - atr * 0.35, price - atr * cfg.atrSlMultiplier), priceDec);
+    const risk = Math.max(minRiskUnit, indicativeEntry - stopLoss);
     const nearestRes = input.resistances[0]?.midpoint;
     tp1 = round(
       nearestRes && nearestRes > indicativeEntry + risk * 1.1 && nearestRes < indicativeEntry + risk * 1.8
         ? nearestRes
         : indicativeEntry + risk * 1.5,
-      2,
+      priceDec,
     );
-    tp2 = round(indicativeEntry + risk * 2.2, 2);
-    tp3 = round(indicativeEntry + risk * 3.2, 2);
+    tp2 = round(indicativeEntry + risk * 2.2, priceDec);
+    tp3 = round(indicativeEntry + risk * 3.2, priceDec);
     if (stopLoss >= indicativeEntry || checkEntryOvershoot('BUY', price, { low: entryLow, high: entryHigh }, atr)) {
       return buildNoTrade('SL_OR_ENTRY_INVALID', evidence, [...contradictions, 'Stop Loss geometry or entry overshoot invalidates BUY setup.'], confluence);
     }
   } else {
     const structHigh = input.resistances[0]?.priceHigh ?? price + atr * cfg.atrSlMultiplier;
-    stopLoss = round(Math.max(structHigh + atr * 0.35, price + atr * cfg.atrSlMultiplier), 2);
-    const risk = Math.max(0.01, stopLoss - indicativeEntry);
+    stopLoss = round(Math.max(structHigh + atr * 0.35, price + atr * cfg.atrSlMultiplier), priceDec);
+    const risk = Math.max(minRiskUnit, stopLoss - indicativeEntry);
     const nearestSup = input.supports[0]?.midpoint;
     tp1 = round(
       nearestSup && nearestSup < indicativeEntry - risk * 1.1 && nearestSup > indicativeEntry - risk * 1.8
         ? nearestSup
         : indicativeEntry - risk * 1.5,
-      2,
+      priceDec,
     );
-    tp2 = round(indicativeEntry - risk * 2.2, 2);
-    tp3 = round(indicativeEntry - risk * 3.2, 2);
+    tp2 = round(indicativeEntry - risk * 2.2, priceDec);
+    tp3 = round(indicativeEntry - risk * 3.2, priceDec);
     if (stopLoss <= indicativeEntry || checkEntryOvershoot('SELL', price, { low: entryLow, high: entryHigh }, atr)) {
       return buildNoTrade('SL_OR_ENTRY_INVALID', evidence, [...contradictions, 'Stop Loss geometry or entry overshoot invalidates SELL setup.'], confluence);
     }
   }
 
-  const distSl = round(Math.abs(indicativeEntry - stopLoss), 2);
-  const distTp1 = round(Math.abs(tp1 - indicativeEntry), 2);
-  const distTp2 = round(Math.abs(tp2 - indicativeEntry), 2);
-  const distTp3 = round(Math.abs(tp3 - indicativeEntry), 2);
-  const rr1 = round(distTp1 / distSl, 2);
-  const rr2 = round(distTp2 / distSl, 2);
-  const rr3 = round(distTp3 / distSl, 2);
+  const distSl = round(Math.abs(indicativeEntry - stopLoss), priceDec);
+  const distTp1 = round(Math.abs(tp1 - indicativeEntry), priceDec);
+  const distTp2 = round(Math.abs(tp2 - indicativeEntry), priceDec);
+  const distTp3 = round(Math.abs(tp3 - indicativeEntry), priceDec);
+  const rr1 = distSl > 0 ? round(distTp1 / distSl, 2) : 0;
+  const rr2 = distSl > 0 ? round(distTp2 / distSl, 2) : 0;
+  const rr3 = distSl > 0 ? round(distTp3 / distSl, 2) : 0;
 
   if (rr2 < cfg.minRiskReward) {
     return buildNoTrade(
@@ -619,11 +628,12 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
   }
 
   const expiryDual = formatDualTimestamp(nowMs + cfg.signalValidityMinutes * 60_000);
+  const atrDec = Math.max(3, priceDec + 1);
   const partial: Omit<XauusdAnalysisResult, 'coherence_check'> = {
     snapshotId,
     immutable: true,
     data_status: input.dataStatus,
-    market_symbol: ALLOWED_INSTRUMENT,
+    market_symbol: spec.symbol,
     market_price: indicativeEntry,
     market_timestamp: input.marketTimestampUtc ?? dualNow.utc,
     market_timestamp_algiers: input.marketTimestampAlgiers ?? dualNow.algiers,
@@ -652,7 +662,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
       entryToTp2: distTp2,
       entryToTp3: distTp3,
     },
-    atr: round(atr, 3),
+    atr: round(atr, atrDec),
     spread: input.spread,
     confluence_score: confluence,
     evidence,
@@ -660,15 +670,15 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     news_risk: input.newsRisk,
     invalidation:
       candidate === 'BUY'
-        ? `Invalidated if closed candle settles below ${stopLoss} or price rallies beyond ${round(entryHigh + atr * 0.5, 2)} before trigger.`
-        : `Invalidated if closed candle settles above ${stopLoss} or price drops below ${round(entryLow - atr * 0.5, 2)} before trigger.`,
+        ? `Invalidated if closed candle settles below ${stopLoss} or price rallies beyond ${round(entryHigh + atr * 0.5, priceDec)} before trigger.`
+        : `Invalidated if closed candle settles above ${stopLoss} or price drops below ${round(entryLow - atr * 0.5, priceDec)} before trigger.`,
     expiry: `${expiryDual.utc} / ${expiryDual.algiers}`,
     ai_explanation:
       input.aiExplanation ??
       defaultBlockedAi('Run server-side AI explanation to synthesize this validated setup.', nowMs),
     alternative_scenarios: buildAlternativeScenarios({
       marketPrice: indicativeEntry,
-      atr: round(atr, 3),
+      atr: round(atr, atrDec),
       direction: candidate,
       dominantTrend: input.dominantTrend,
       supports: input.supports,

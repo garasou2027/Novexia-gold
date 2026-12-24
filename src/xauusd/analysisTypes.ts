@@ -348,7 +348,7 @@ export interface XauusdAnalysisResult {
   snapshotId: string;
   immutable: true;
   data_status: FeedStatus;
-  market_symbol: typeof ALLOWED_INSTRUMENT;
+  market_symbol: string;
   market_price: number | null;
   market_timestamp: string | null;
   market_timestamp_algiers: string | null;

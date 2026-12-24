@@ -11,12 +11,18 @@ import {
   GOOGLE_ADMOB_TEST_IDS,
   type AccountDeletionRequestDto,
   type AdminAuditLogDto,
+  type AdminClientAdsStatusDto,
+  type AdminClientGoldDto,
+  type AdminClientQuotaDto,
+  type AdminGoldSummaryDto,
   type AdMobMode,
   type AdMobSettingsDto,
   type AppDistributionSettingsDto,
   type AuthSessionPayload,
   type ExtraCryptoAsset,
   type ExtraCryptoWalletDto,
+  type GoldTransactionDto,
+  type GoldTransactionType,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
   type PaymentTransactionDto,
@@ -26,7 +32,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'payments' | 'wallets' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -110,6 +116,22 @@ export class AdminPanelController {
   private extraWallets: ExtraCryptoWalletDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
   private adMobSettings: AdMobSettingsDto | null = null;
+  private clientAds: AdminClientAdsStatusDto[] = [];
+  private clientAdsSearch = '';
+  private selectedClientAdsUserId: string | null = null;
+  private clientAdsBusy = false;
+  private clientGold: AdminClientGoldDto[] = [];
+  private goldSummary: AdminGoldSummaryDto | null = null;
+  private goldTransactions: GoldTransactionDto[] = [];
+  private clientGoldSearch = '';
+  private goldTxTypeFilter: GoldTransactionType | '' = '';
+  private goldTxSearch = '';
+  private selectedClientGoldUserId: string | null = null;
+  private clientGoldBusy = false;
+  private clientQuotas: AdminClientQuotaDto[] = [];
+  private clientQuotasSearch = '';
+  private selectedClientQuotaUserId: string | null = null;
+  private clientQuotaBusy = false;
   private deletionRequests: AccountDeletionRequestDto[] = [];
   private pendingDeletionCount = 0;
   private logs: AdminAuditLogDto[] = [];
@@ -134,9 +156,16 @@ export class AdminPanelController {
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, payRes, mprRes, walRes, extraWalRes, appRes, adMobRes, delRes, logRes] = await Promise.all([
+      const [stats, usersRes, clientAdsRes, clientGoldRes, clientQuotasRes, payRes, mprRes, walRes, extraWalRes, appRes, adMobRes, delRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
+        saasApi.getAdminClientAds(this.clientAdsSearch),
+        saasApi.getAdminClientGold({
+          search: this.clientGoldSearch,
+          txSearch: this.goldTxSearch,
+          type: this.goldTxTypeFilter,
+        }),
+        saasApi.getAdminClientQuotas(this.clientQuotasSearch),
         saasApi.getAdminPayments(),
         saasApi.getAdminManualRequests(),
         saasApi.getAdminWallets(),
@@ -148,6 +177,26 @@ export class AdminPanelController {
       ]);
       this.stats = stats;
       this.users = usersRes.users;
+      this.clientAds = clientAdsRes.clients;
+      if (this.selectedClientAdsUserId && !this.clientAds.some((c) => c.userId === this.selectedClientAdsUserId)) {
+        this.selectedClientAdsUserId = this.clientAds[0]?.userId ?? null;
+      } else if (!this.selectedClientAdsUserId && this.clientAds.length > 0) {
+        this.selectedClientAdsUserId = this.clientAds[0].userId;
+      }
+      this.clientGold = clientGoldRes.clients;
+      this.goldSummary = clientGoldRes.summary;
+      this.goldTransactions = clientGoldRes.transactions;
+      if (this.selectedClientGoldUserId && !this.clientGold.some((c) => c.userId === this.selectedClientGoldUserId)) {
+        this.selectedClientGoldUserId = this.clientGold[0]?.userId ?? null;
+      } else if (!this.selectedClientGoldUserId && this.clientGold.length > 0) {
+        this.selectedClientGoldUserId = this.clientGold[0].userId;
+      }
+      this.clientQuotas = clientQuotasRes.clients;
+      if (this.selectedClientQuotaUserId && !this.clientQuotas.some((c) => c.userId === this.selectedClientQuotaUserId)) {
+        this.selectedClientQuotaUserId = this.clientQuotas[0]?.userId ?? null;
+      } else if (!this.selectedClientQuotaUserId && this.clientQuotas.length > 0) {
+        this.selectedClientQuotaUserId = this.clientQuotas[0].userId;
+      }
       this.payments = payRes;
       this.manualRequests = mprRes.requests;
       this.pendingManualCount = mprRes.pendingCount;
@@ -256,6 +305,9 @@ export class AdminPanelController {
     const tabs: Array<{ id: AdminSubTab; label: string; badge?: number }> = [
       { id: 'stats', label: t('adm.tabStats') },
       { id: 'users', label: t('adm.tabUsers') },
+      { id: 'clientAds', label: 'MANAGE CLIENT ADS' },
+      { id: 'clientGold', label: 'CLIENT GOLD MANAGEMENT' },
+      { id: 'clientQuotas', label: 'DAILY ATTEMPTS & QUOTAS' },
       { id: 'payments', label: t('adm.tabPayments'), badge: this.pendingManualCount },
       { id: 'wallets', label: t('adm.tabWallets') },
       { id: 'app', label: t('adm.tabApp') },
@@ -439,6 +491,838 @@ export class AdminPanelController {
         list.appendChild(card);
       }
       wrap.appendChild(list);
+    } else if (this.subTab === 'clientAds') {
+      const section = el('section', 'rounded-2xl border border-[#D4AF37]/35 bg-[#0D1119] p-5 sm:p-6 space-y-5');
+      section.setAttribute('data-manage-client-ads', '1');
+
+      const header = el('div', 'flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4');
+      const hLeft = el('div', 'space-y-1');
+      hLeft.append(
+        el('p', 'text-[10px] font-mono uppercase tracking-[0.18em] text-[#F0D98A]', 'Admin Override Control'),
+        el('h2', 'font-[Manrope] text-lg font-extrabold text-white', 'MANAGE CLIENT ADS'),
+        el(
+          'p',
+          'text-xs text-[#94A3B8] leading-relaxed max-w-2xl',
+          'Manually disable or restore all AdMob formats (banner, interstitial, rewarded) for any registered client without requiring payment. Does not alter $15 lifetime AD-FREE purchases or the 10/day rewarded-ad cap.',
+        ),
+      );
+      const disabledCount = this.clientAds.filter((c) => c.adStatus === 'ADS_DISABLED').length;
+      header.append(
+        hLeft,
+        el(
+          'span',
+          'px-3 py-1 rounded-full text-[11px] font-mono font-bold border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] whitespace-nowrap',
+          `${disabledCount} / ${this.clientAds.length} ADS DISABLED`,
+        ),
+      );
+      section.appendChild(header);
+
+      // Search bar
+      const searchForm = document.createElement('form');
+      searchForm.className = 'flex flex-wrap gap-2';
+      const sInput = document.createElement('input');
+      sInput.type = 'search';
+      sInput.value = this.clientAdsSearch;
+      sInput.placeholder = 'Search client by username or email…';
+      sInput.className = 'flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs text-white focus:border-[#D4AF37]/60 focus:outline-none';
+      const sBtn = el('button', 'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer whitespace-nowrap', 'SEARCH');
+      sBtn.type = 'submit';
+      searchForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        this.clientAdsSearch = sInput.value.trim();
+        await this.refreshData();
+        this.render();
+      });
+      searchForm.append(sInput, sBtn);
+      section.appendChild(searchForm);
+
+      // Selected client action bar
+      const selected = this.clientAds.find((c) => c.userId === this.selectedClientAdsUserId) ?? null;
+      const actionPanel = el('div', 'rounded-xl border border-[#D4AF37]/30 bg-[#06080D] p-4 flex flex-wrap items-center justify-between gap-4');
+      const selInfo = el('div', 'space-y-1 min-w-[220px]');
+      if (selected) {
+        selInfo.append(
+          el('div', 'text-[10px] font-mono uppercase tracking-[0.16em] text-[#94A3B8]', 'Selected Client Account'),
+          el('div', 'text-sm font-extrabold text-white', `${selected.username} · ${selected.email}`),
+          el(
+            'div',
+            'text-[11px] font-mono text-[#CBD5E1]',
+            `Status: ${selected.adStatus === 'ADS_DISABLED' ? 'ADS DISABLED' : 'ADS ACTIVE'}${selected.adminAdsDisabled ? ' (Admin override)' : ''}${selected.isAdFreeLifetime ? ' · Paid AD-FREE lifetime' : ''}`,
+          ),
+        );
+      } else {
+        selInfo.append(
+          el('div', 'text-xs text-[#94A3B8]', 'Select a client account below to manage advertising access.'),
+        );
+      }
+
+      const btnGroup = el('div', 'flex flex-wrap gap-2.5');
+      const disableBtn = el(
+        'button',
+        'px-4 py-2.5 rounded-lg border border-[#EF4444]/55 bg-[#EF4444]/15 text-[#FCA5A5] text-xs font-extrabold tracking-wide hover:bg-[#EF4444]/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap',
+        'DISABLE ADS',
+      );
+      disableBtn.type = 'button';
+      disableBtn.setAttribute('data-btn-disable-ads', '1');
+      disableBtn.disabled = !selected || this.clientAdsBusy || selected.adminAdsDisabled;
+      disableBtn.addEventListener('click', async () => {
+        if (!selected || this.clientAdsBusy) return;
+        this.clientAdsBusy = true;
+        this.render();
+        try {
+          await saasApi.disableClientAds(selected.userId);
+          this.message = { kind: 'ok', text: `ADS DISABLED for ${selected.username} (${selected.email}).` };
+          await this.refreshData();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Failed to disable ads.' };
+        } finally {
+          this.clientAdsBusy = false;
+          this.render();
+        }
+      });
+
+      const restoreBtn = el(
+        'button',
+        'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold tracking-wide hover:bg-[#E5C65C] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap',
+        'RESTORE ADS',
+      );
+      restoreBtn.type = 'button';
+      restoreBtn.setAttribute('data-btn-restore-ads', '1');
+      restoreBtn.disabled = !selected || this.clientAdsBusy || !selected.adminAdsDisabled;
+      restoreBtn.addEventListener('click', async () => {
+        if (!selected || this.clientAdsBusy) return;
+        this.clientAdsBusy = true;
+        this.render();
+        try {
+          await saasApi.restoreClientAds(selected.userId);
+          this.message = {
+            kind: 'ok',
+            text: selected.isAdFreeLifetime
+              ? `Manual override cleared for ${selected.email}. Note: client retains paid $15 lifetime AD-FREE status.`
+              : `ADS RESTORED for ${selected.username} (${selected.email}).`,
+          };
+          await this.refreshData();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Failed to restore ads.' };
+        } finally {
+          this.clientAdsBusy = false;
+          this.render();
+        }
+      });
+
+      btnGroup.append(disableBtn, restoreBtn);
+      actionPanel.append(selInfo, btnGroup);
+      section.appendChild(actionPanel);
+
+      // Clients table/list
+      if (this.clientAds.length === 0) {
+        section.appendChild(
+          el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D]/70 p-6 text-center text-xs text-[#94A3B8]', 'No registered clients match this search.'),
+        );
+      } else {
+        const tableWrap = el('div', 'overflow-x-auto rounded-xl border border-white/[0.08] bg-[#06080D]');
+        const table = document.createElement('table');
+        table.className = 'w-full text-left border-collapse text-xs';
+        const thead = document.createElement('thead');
+        const headRow = el('tr', 'border-b border-white/[0.08] text-[10px] font-mono uppercase tracking-[0.14em] text-[#94A3B8] bg-[#0D1119]');
+        for (const col of ['Username', 'Email', 'Ad Status', 'Last Modified', 'Modified By']) {
+          headRow.appendChild(el('th', 'px-4 py-3 whitespace-nowrap', col));
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        for (const c of this.clientAds) {
+          const isSelected = c.userId === this.selectedClientAdsUserId;
+          const tr = el(
+            'tr',
+            `border-b border-white/[0.06] cursor-pointer transition ${
+              isSelected ? 'bg-[#D4AF37]/12' : 'hover:bg-white/[0.03]'
+            }`,
+          );
+          tr.setAttribute('data-client-ads-row', c.userId);
+          tr.addEventListener('click', () => {
+            this.selectedClientAdsUserId = c.userId;
+            this.render();
+          });
+
+          const userCell = el('td', 'px-4 py-3 font-bold text-white whitespace-nowrap', c.username);
+          const emailCell = el('td', 'px-4 py-3 font-mono text-[#CBD5E1] whitespace-nowrap', c.email);
+          const statusCell = el('td', 'px-4 py-3 whitespace-nowrap');
+          const statusLabel = c.adStatus === 'ADS_DISABLED' ? 'ADS DISABLED' : 'ADS ACTIVE';
+          const statusCls =
+            c.adStatus === 'ADS_DISABLED'
+              ? 'border-[#10B981]/45 bg-[#10B981]/12 text-[#6EE7B7]'
+              : 'border-[#F59E0B]/45 bg-[#F59E0B]/12 text-[#FCD34D]';
+          statusCell.appendChild(
+            el('span', `inline-block px-2.5 py-0.5 rounded-full border font-mono text-[10px] font-bold ${statusCls}`, statusLabel),
+          );
+          if (c.adminAdsDisabled) {
+            statusCell.appendChild(el('span', 'ms-2 text-[10px] font-mono text-[#F0D98A]', 'Manual'));
+          } else if (c.isAdFreeLifetime) {
+            statusCell.appendChild(el('span', 'ms-2 text-[10px] font-mono text-[#94A3B8]', 'Lifetime $15'));
+          }
+
+          const dateText = c.lastModifiedUtc ? c.lastModifiedUtc.replace('T', ' ').slice(0, 19) + ' UTC' : '—';
+          const dateCell = el('td', 'px-4 py-3 font-mono text-[#94A3B8] whitespace-nowrap', dateText);
+          const modByCell = el('td', 'px-4 py-3 font-mono text-[#94A3B8] whitespace-nowrap', c.modifiedByEmail ?? '—');
+
+          tr.append(userCell, emailCell, statusCell, dateCell, modByCell);
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        section.appendChild(tableWrap);
+      }
+
+      wrap.appendChild(section);
+    } else if (this.subTab === 'clientGold') {
+      const section = el('section', 'space-y-5');
+
+      // 1. Header + Unlimited Admin Balance Banner
+      const hero = el(
+        'div',
+        'rounded-2xl border border-[#D4AF37]/40 bg-gradient-to-br from-[#1A1408] via-[#0D1119] to-[#06080D] p-5 flex flex-wrap items-center justify-between gap-4',
+      );
+      const heroLeft = el('div', 'space-y-1');
+      heroLeft.append(
+        el('p', 'text-[10px] font-mono uppercase tracking-[0.2em] text-[#F0D98A]', 'ADMIN GOLD WALLET'),
+        el('h2', 'font-[Manrope] text-lg font-extrabold text-white', 'CLIENT GOLD MANAGEMENT'),
+        el(
+          'p',
+          'text-xs text-[#94A3B8] max-w-2xl leading-relaxed',
+          'Generate and send unlimited GOLD coins to any registered client, or deduct coins manually. Admin-granted coins never count toward the 10/day rewarded-ad cap and never require ads or payments.',
+        ),
+      );
+      const heroBadge = el(
+        'div',
+        'rounded-xl border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-2.5 text-right shrink-0',
+      );
+      heroBadge.append(
+        el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#6EE7B7]', 'ADMIN BALANCE'),
+        el('div', 'font-[Manrope] text-xl font-black text-white', '∞ UNLIMITED GOLD'),
+      );
+      hero.append(heroLeft, heroBadge);
+      section.appendChild(hero);
+
+      // Summary KPI row
+      if (this.goldSummary) {
+        const kRow = el('div', 'grid grid-cols-2 lg:grid-cols-4 gap-3');
+        const mkGoldKpi = (lbl: string, val: string, cls: string) => {
+          const card = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-3.5');
+          card.append(
+            el('div', 'text-[11px] text-[#94A3B8]', lbl),
+            el('div', `font-[Manrope] text-xl font-extrabold tabular-nums mt-1 ${cls}`, val),
+          );
+          return card;
+        };
+        kRow.append(
+          mkGoldKpi('Client GOLD Balances', String(this.goldSummary.totalClientGoldBalance), 'text-[#F0D98A]'),
+          mkGoldKpi('Total Admin Granted', `+${this.goldSummary.totalAdminGranted}`, 'text-[#6EE7B7]'),
+          mkGoldKpi('Total Admin Deducted', `-${this.goldSummary.totalAdminDeducted}`, 'text-[#FCA5A5]'),
+          mkGoldKpi('Rewarded Ads Credited', String(this.goldSummary.totalRewardedAds), 'text-white'),
+        );
+        section.appendChild(kRow);
+      }
+
+      // 2. Client search & selection + Send/Deduct controls
+      const mgmtCard = el('div', 'rounded-xl border border-[#D4AF37]/25 bg-[#0D1119] p-5 space-y-4');
+      const searchForm = document.createElement('form');
+      searchForm.className = 'flex flex-wrap gap-2';
+      const sInput = document.createElement('input');
+      sInput.type = 'search';
+      sInput.value = this.clientGoldSearch;
+      sInput.placeholder = 'Search client by username or email...';
+      sInput.className =
+        'flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.12] text-sm text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#D4AF37]/60';
+      const sBtn = el(
+        'button',
+        'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer hover:bg-[#F0D98A] transition',
+        'SEARCH',
+      );
+      sBtn.type = 'submit';
+      searchForm.append(sInput, sBtn);
+      searchForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        this.clientGoldSearch = sInput.value.trim();
+        await this.refreshData();
+        this.render();
+      });
+      mgmtCard.appendChild(searchForm);
+
+      const selected = this.clientGold.find((c) => c.userId === this.selectedClientGoldUserId) ?? null;
+      const actionPanel = el(
+        'div',
+        'rounded-xl border border-white/[0.08] bg-[#06080D] p-4 space-y-4',
+      );
+
+      if (!selected) {
+        actionPanel.appendChild(
+          el('p', 'text-xs text-[#94A3B8]', 'Select a registered client account below to send or deduct GOLD coins.'),
+        );
+      } else {
+        const selHeader = el('div', 'flex flex-wrap items-center justify-between gap-3');
+        const selMeta = el('div', 'space-y-0.5 min-w-0');
+        selMeta.append(
+          el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#94A3B8]', 'Selected Client'),
+          el('div', 'text-sm font-bold text-white truncate', `${selected.username} · ${selected.email}`),
+          el(
+            'div',
+            'text-[11px] text-[#94A3B8]',
+            `Daily Free: ${selected.dailyFreeAvailable}/${selected.dailyFreeLimit} · Rewarded Ads Today: ${selected.dailyRewardsEarned}/${selected.dailyRewardsLimit}${selected.isAdFreeLifetime ? ' · AD-FREE ($15)' : ''}`,
+          ),
+        );
+        const balBadge = el(
+          'div',
+          'rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-2 text-right shrink-0',
+        );
+        balBadge.append(
+          el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#F0D98A]', 'CURRENT GOLD BALANCE'),
+          el('div', 'font-[Manrope] text-2xl font-black tabular-nums text-white', `${selected.bonusBalance} GOLD`),
+        );
+        selHeader.append(selMeta, balBadge);
+        actionPanel.appendChild(selHeader);
+
+        const inputsRow = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-3');
+        const qtyWrap = el('div', 'space-y-1');
+        qtyWrap.appendChild(el('label', 'text-[11px] font-semibold text-[#CBD5E1]', 'Quantity (GOLD coins)'));
+        const qtyInput = document.createElement('input');
+        qtyInput.type = 'number';
+        qtyInput.min = '1';
+        qtyInput.step = '1';
+        qtyInput.value = '10';
+        qtyInput.placeholder = 'e.g. 50';
+        qtyInput.className =
+          'w-full px-3.5 py-2.5 rounded-lg bg-[#0D1119] border border-white/[0.12] text-sm font-bold tabular-nums text-white focus:outline-none focus:border-[#D4AF37]/60';
+        qtyWrap.appendChild(qtyInput);
+
+        const descWrap = el('div', 'space-y-1 md:col-span-2');
+        descWrap.appendChild(el('label', 'text-[11px] font-semibold text-[#CBD5E1]', 'Transaction description (optional)'));
+        const descInput = document.createElement('input');
+        descInput.type = 'text';
+        descInput.maxLength = 240;
+        descInput.placeholder = 'e.g. VIP welcome bonus / Manual correction';
+        descInput.className =
+          'w-full px-3.5 py-2.5 rounded-lg bg-[#0D1119] border border-white/[0.12] text-sm text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#D4AF37]/60';
+        descWrap.appendChild(descInput);
+        inputsRow.append(qtyWrap, descWrap);
+        actionPanel.appendChild(inputsRow);
+
+        const btnRow = el('div', 'flex flex-wrap gap-2.5');
+        const makeIdempotencyKey = () =>
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `gold-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+        const runMutation = async (mode: 'ADD' | 'DEDUCT') => {
+          if (this.clientGoldBusy) return;
+          const amount = Number(qtyInput.value);
+          if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+            this.message = { kind: 'err', text: 'Please enter a valid positive whole number of GOLD coins.' };
+            this.render();
+            return;
+          }
+          if (mode === 'DEDUCT' && amount > selected.bonusBalance) {
+            this.message = {
+              kind: 'err',
+              text: `Cannot deduct ${amount} GOLD coins. Client only has ${selected.bonusBalance} bonus GOLD coin(s).`,
+            };
+            this.render();
+            return;
+          }
+          this.clientGoldBusy = true;
+          sendBtn.disabled = true;
+          deductBtn.disabled = true;
+          try {
+            const payload = {
+              amount,
+              description: descInput.value.trim(),
+              idempotencyKey: makeIdempotencyKey(),
+            };
+            const res =
+              mode === 'ADD'
+                ? await saasApi.sendClientGold(selected.userId, payload)
+                : await saasApi.deductClientGold(selected.userId, payload);
+            this.message = {
+              kind: 'ok',
+              text: res.duplicate
+                ? `Duplicate request ignored safely. Current balance: ${res.client.bonusBalance} GOLD.`
+                : mode === 'ADD'
+                  ? `Sent +${amount} GOLD coins to ${selected.email}. New balance: ${res.client.bonusBalance} GOLD.`
+                  : `Deducted -${amount} GOLD coins from ${selected.email}. New balance: ${res.client.bonusBalance} GOLD.`,
+            };
+            await this.refreshData();
+          } catch (err) {
+            this.message = {
+              kind: 'err',
+              text: err instanceof Error ? err.message : 'Unable to update client GOLD balance.',
+            };
+          } finally {
+            this.clientGoldBusy = false;
+            this.render();
+          }
+        };
+
+        const sendBtn = el(
+          'button',
+          'px-5 py-2.5 rounded-lg bg-gradient-to-r from-[#C89D24] via-[#F0D98A] to-[#C89D24] text-[#06080D] text-xs font-black tracking-wide hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer',
+          'SEND GOLD COINS',
+        );
+        sendBtn.type = 'button';
+        sendBtn.disabled = this.clientGoldBusy;
+        sendBtn.addEventListener('click', () => void runMutation('ADD'));
+
+        const deductBtn = el(
+          'button',
+          'px-5 py-2.5 rounded-lg border border-[#EF4444]/50 bg-[#EF4444]/10 text-[#FCA5A5] text-xs font-extrabold tracking-wide hover:bg-[#EF4444]/20 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer',
+          'DEDUCT GOLD COINS',
+        );
+        deductBtn.type = 'button';
+        deductBtn.disabled = this.clientGoldBusy || selected.bonusBalance <= 0;
+        deductBtn.addEventListener('click', () => void runMutation('DEDUCT'));
+
+        btnRow.append(sendBtn, deductBtn);
+        actionPanel.appendChild(btnRow);
+      }
+      mgmtCard.appendChild(actionPanel);
+
+      // Registered clients table
+      if (this.clientGold.length === 0) {
+        mgmtCard.appendChild(
+          el('p', 'text-xs text-[#94A3B8] py-4 text-center', 'No registered client accounts match this search.'),
+        );
+      } else {
+        const tableWrap = el('div', 'overflow-x-auto rounded-xl border border-white/[0.08]');
+        const table = el('table', 'w-full text-left border-collapse text-xs');
+        const thead = el('thead', 'bg-[#06080D] text-[#94A3B8] uppercase text-[10px] tracking-wider');
+        const hr = el('tr');
+        for (const h of ['Username', 'Email', 'GOLD Balance', 'Daily Free', 'Ads Today', 'Last Modified', 'Modified By']) {
+          hr.appendChild(el('th', 'px-4 py-3 font-semibold whitespace-nowrap', h));
+        }
+        thead.appendChild(hr);
+        table.appendChild(thead);
+
+        const tbody = el('tbody', 'divide-y divide-white/[0.06] bg-[#0D1119]');
+        for (const c of this.clientGold) {
+          const isSel = c.userId === this.selectedClientGoldUserId;
+          const tr = el(
+            'tr',
+            `cursor-pointer transition ${isSel ? 'bg-[#D4AF37]/12' : 'hover:bg-white/[0.03]'}`,
+          );
+          tr.addEventListener('click', () => {
+            this.selectedClientGoldUserId = c.userId;
+            this.render();
+          });
+
+          const dateText = c.lastModifiedUtc ? c.lastModifiedUtc.replace('T', ' ').slice(0, 19) + ' UTC' : '—';
+          tr.append(
+            el('td', 'px-4 py-3 font-semibold text-white whitespace-nowrap', c.username),
+            el('td', 'px-4 py-3 font-mono text-[#CBD5E1] whitespace-nowrap', c.email),
+            el('td', 'px-4 py-3 font-mono font-extrabold text-[#F0D98A] tabular-nums whitespace-nowrap', `${c.bonusBalance} GOLD`),
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] tabular-nums whitespace-nowrap', `${c.dailyFreeAvailable}/${c.dailyFreeLimit}`),
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] tabular-nums whitespace-nowrap', `${c.dailyRewardsEarned}/${c.dailyRewardsLimit}`),
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] whitespace-nowrap', dateText),
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] whitespace-nowrap', c.modifiedByEmail ?? '—'),
+          );
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        mgmtCard.appendChild(tableWrap);
+      }
+      section.appendChild(mgmtCard);
+
+      // 3. GOLD Coin Transaction History Ledger
+      const histCard = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-4');
+      const histHead = el('div', 'flex flex-wrap items-center justify-between gap-3');
+      histHead.append(
+        el('h3', 'font-[Manrope] text-sm font-extrabold text-white', 'GOLD COIN TRANSACTION HISTORY'),
+      );
+      const filterRow = el('form', 'flex flex-wrap items-center gap-2');
+      const typeSelect = document.createElement('select');
+      typeSelect.className =
+        'px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.12] text-xs text-white focus:outline-none focus:border-[#D4AF37]/60';
+      for (const opt of [
+        { value: '', label: 'ALL TYPES' },
+        { value: 'ADMIN_BONUS', label: 'ADMIN BONUS' },
+        { value: 'ADMIN_DEDUCTION', label: 'ADMIN DEDUCTION' },
+        { value: 'REWARDED_AD', label: 'REWARDED AD' },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (this.goldTxTypeFilter === opt.value) o.selected = true;
+        typeSelect.appendChild(o);
+      }
+      typeSelect.addEventListener('change', async () => {
+        this.goldTxTypeFilter = typeSelect.value as GoldTransactionType | '';
+        await this.refreshData();
+        this.render();
+      });
+
+      const txSearchIn = document.createElement('input');
+      txSearchIn.type = 'search';
+      txSearchIn.value = this.goldTxSearch;
+      txSearchIn.placeholder = 'Filter by client, admin, or note...';
+      txSearchIn.className =
+        'px-3 py-2 rounded-lg bg-[#06080D] border border-white/[0.12] text-xs text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#D4AF37]/60';
+      const txFilterBtn = el(
+        'button',
+        'px-3 py-2 rounded-lg border border-[#D4AF37]/40 text-[#F0D98A] text-xs font-bold cursor-pointer hover:bg-[#D4AF37]/10',
+        'FILTER',
+      );
+      txFilterBtn.type = 'submit';
+      filterRow.append(typeSelect, txSearchIn, txFilterBtn);
+      filterRow.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        this.goldTxSearch = txSearchIn.value.trim();
+        await this.refreshData();
+        this.render();
+      });
+      histHead.appendChild(filterRow);
+      histCard.appendChild(histHead);
+
+      if (this.goldTransactions.length === 0) {
+        histCard.appendChild(
+          el('p', 'text-xs text-[#94A3B8] py-4 text-center', 'No GOLD coin transactions recorded yet.'),
+        );
+      } else {
+        const tWrap = el('div', 'overflow-x-auto rounded-xl border border-white/[0.08]');
+        const t = el('table', 'w-full text-left border-collapse text-xs');
+        const th = el('thead', 'bg-[#06080D] text-[#94A3B8] uppercase text-[10px] tracking-wider');
+        const trH = el('tr');
+        for (const h of ['Date / Time (UTC)', 'Client', 'Type', 'Coins', 'Balance After', 'Admin / Source', 'Description']) {
+          trH.appendChild(el('th', 'px-4 py-3 font-semibold whitespace-nowrap', h));
+        }
+        th.appendChild(trH);
+        t.appendChild(th);
+
+        const tb = el('tbody', 'divide-y divide-white/[0.06] bg-[#0D1119]');
+        for (const tx of this.goldTransactions) {
+          const tr = el('tr');
+          const typeLabel =
+            tx.type === 'ADMIN_BONUS'
+              ? 'ADMIN BONUS'
+              : tx.type === 'ADMIN_DEDUCTION'
+                ? 'ADMIN DEDUCTION'
+                : 'REWARDED AD';
+          const badgeCls =
+            tx.type === 'ADMIN_BONUS'
+              ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+              : tx.type === 'ADMIN_DEDUCTION'
+                ? 'border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FCA5A5]'
+                : 'border-[#D4AF37]/40 bg-[#D4AF37]/12 text-[#F0D98A]';
+          const amountText = tx.amount > 0 ? `+${tx.amount} GOLD` : `${tx.amount} GOLD`;
+          const amountCls = tx.amount > 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]';
+
+          const clientCell = el('td', 'px-4 py-3 whitespace-nowrap');
+          clientCell.append(
+            el('div', 'font-semibold text-white', tx.username),
+            el('div', 'font-mono text-[10px] text-[#94A3B8]', tx.email),
+          );
+
+          const typeCell = el('td', 'px-4 py-3 whitespace-nowrap');
+          typeCell.appendChild(el('span', `px-2 py-0.5 rounded-full border font-mono text-[10px] font-bold ${badgeCls}`, typeLabel));
+
+          tr.append(
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] whitespace-nowrap', tx.createdAtUtc.replace('T', ' ').slice(0, 19)),
+            clientCell,
+            typeCell,
+            el('td', `px-4 py-3 font-mono font-extrabold tabular-nums whitespace-nowrap ${amountCls}`, amountText),
+            el('td', 'px-4 py-3 font-mono text-[#F0D98A] tabular-nums whitespace-nowrap', `${tx.balanceAfter} GOLD`),
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] whitespace-nowrap', tx.adminEmail ?? 'Google AdMob SSV'),
+            el('td', 'px-4 py-3 text-[#CBD5E1] min-w-[180px]', tx.description),
+          );
+          tb.appendChild(tr);
+        }
+        t.appendChild(tb);
+        tWrap.appendChild(t);
+        histCard.appendChild(tWrap);
+      }
+      section.appendChild(histCard);
+
+      wrap.appendChild(section);
+    } else if (this.subTab === 'clientQuotas') {
+      const section = el('section', 'space-y-5');
+
+      const hero = el(
+        'div',
+        'rounded-2xl border border-[#D4AF37]/40 bg-gradient-to-br from-[#1A1408] via-[#0D1119] to-[#06080D] p-5 flex flex-wrap items-center justify-between gap-4',
+      );
+      const heroLeft = el('div', 'space-y-1');
+      heroLeft.append(
+        el('p', 'text-[10px] font-mono uppercase tracking-[0.2em] text-[#F0D98A]', 'RESET 00:00 AFRICA/ALGIERS'),
+        el('h2', 'font-[Manrope] text-lg font-extrabold text-white', 'DAILY ATTEMPTS & QUOTAS'),
+        el(
+          'p',
+          'text-xs text-[#94A3B8] max-w-2xl leading-relaxed',
+          'Every registered client gets 10 free attempts/day (auto-reset 00:00 Algeria time) plus up to 10 bonus attempts/day from rewarded ads. GOLD coins remain completely separate from signal attempts.',
+        ),
+      );
+      const heroBadge = el(
+        'div',
+        'rounded-xl border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-2.5 text-right shrink-0',
+      );
+      heroBadge.append(
+        el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#6EE7B7]', 'ADMIN ACCESS'),
+        el('div', 'font-[Manrope] text-xl font-black text-white', '∞ UNLIMITED'),
+      );
+      hero.append(heroLeft, heroBadge);
+      section.appendChild(hero);
+
+      const card = el('div', 'rounded-xl border border-[#D4AF37]/25 bg-[#0D1119] p-5 space-y-4');
+      const searchForm = document.createElement('form');
+      searchForm.className = 'flex flex-wrap gap-2';
+      const sInput = document.createElement('input');
+      sInput.type = 'search';
+      sInput.value = this.clientQuotasSearch;
+      sInput.placeholder = 'Search client by username or email...';
+      sInput.className =
+        'flex-1 min-w-[220px] px-3.5 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.12] text-sm text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#D4AF37]/60';
+      const sBtn = el(
+        'button',
+        'px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer hover:bg-[#F0D98A] transition',
+        'SEARCH',
+      );
+      sBtn.type = 'submit';
+      searchForm.append(sInput, sBtn);
+      searchForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        this.clientQuotasSearch = sInput.value.trim();
+        await this.refreshData();
+        this.render();
+      });
+      card.appendChild(searchForm);
+
+      const selected = this.clientQuotas.find((c) => c.userId === this.selectedClientQuotaUserId) ?? null;
+      const actionPanel = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D] p-4 space-y-4');
+
+      if (!selected) {
+        actionPanel.appendChild(
+          el('p', 'text-xs text-[#94A3B8]', 'Select a registered client below to manage daily attempts, bonuses, or unlimited access.'),
+        );
+      } else {
+        const selTop = el('div', 'flex flex-wrap items-center justify-between gap-3');
+        const selInfo = el('div', 'space-y-0.5 min-w-0');
+        selInfo.append(
+          el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#94A3B8]', 'Selected Client'),
+          el('div', 'text-sm font-bold text-white truncate', `${selected.username} · ${selected.email}`),
+          el(
+            'div',
+            'text-[11px] font-mono text-[#94A3B8]',
+            `Date (Algiers): ${selected.dailyDateAlgiers} · Separate GOLD coins: ${selected.goldCoinBalance}`,
+          ),
+        );
+        const modeBadge = el(
+          'span',
+          `px-3 py-1.5 rounded-full text-[11px] font-extrabold border shrink-0 ${
+            selected.unlimitedGrantedByAdmin
+              ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+              : 'border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A]'
+          }`,
+          selected.unlimitedGrantedByAdmin ? '∞ UNLIMITED GRANTED' : 'STANDARD QUOTA',
+        );
+        selTop.append(selInfo, modeBadge);
+        actionPanel.appendChild(selTop);
+
+        const qGrid = el('div', 'grid grid-cols-2 lg:grid-cols-4 gap-3');
+        const mkBox = (label: string, val: string, cls: string) => {
+          const b = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-3');
+          b.append(
+            el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#94A3B8]', label),
+            el('div', `font-[Manrope] text-lg font-black tabular-nums mt-0.5 ${cls}`, val),
+          );
+          return b;
+        };
+        qGrid.append(
+          mkBox('FREE ATTEMPTS', `${selected.freeRemaining}/${selected.freeLimit}`, selected.freeRemaining > 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'),
+          mkBox('BONUS ATTEMPTS', `${selected.bonusAttempts}`, 'text-[#F0D98A]'),
+          mkBox('REWARDED ADS TODAY', `${selected.adsUsedToday}/${selected.bonusCapFromAds}`, 'text-white'),
+          mkBox('TOTAL REMAINING', selected.unlimitedGrantedByAdmin ? '∞' : `${selected.totalRemaining}`, 'text-[#F0D98A]'),
+        );
+        actionPanel.appendChild(qGrid);
+
+        const inputsRow = el('div', 'grid grid-cols-1 md:grid-cols-3 gap-3');
+        const qtyWrap = el('div', 'space-y-1');
+        qtyWrap.appendChild(el('label', 'text-[11px] font-semibold text-[#CBD5E1]', 'Bonus attempts quantity'));
+        const qtyInput = document.createElement('input');
+        qtyInput.type = 'number';
+        qtyInput.min = '1';
+        qtyInput.step = '1';
+        qtyInput.value = '5';
+        qtyInput.className =
+          'w-full px-3.5 py-2.5 rounded-lg bg-[#0D1119] border border-white/[0.12] text-sm font-bold tabular-nums text-white focus:outline-none focus:border-[#D4AF37]/60';
+        qtyWrap.appendChild(qtyInput);
+
+        const noteWrap = el('div', 'space-y-1 md:col-span-2');
+        noteWrap.appendChild(el('label', 'text-[11px] font-semibold text-[#CBD5E1]', 'Admin note (optional)'));
+        const noteInput = document.createElement('input');
+        noteInput.type = 'text';
+        noteInput.maxLength = 200;
+        noteInput.placeholder = 'e.g. Support compensation / VIP quota boost';
+        noteInput.className =
+          'w-full px-3.5 py-2.5 rounded-lg bg-[#0D1119] border border-white/[0.12] text-sm text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#D4AF37]/60';
+        noteWrap.appendChild(noteInput);
+        inputsRow.append(qtyWrap, noteWrap);
+        actionPanel.appendChild(inputsRow);
+
+        const btnRow = el('div', 'flex flex-wrap gap-2.5');
+        const runAction = async (fn: () => Promise<void>) => {
+          if (this.clientQuotaBusy) return;
+          this.clientQuotaBusy = true;
+          try {
+            await fn();
+            await this.refreshData();
+          } catch (err) {
+            this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Unable to update client quota.' };
+          } finally {
+            this.clientQuotaBusy = false;
+            this.render();
+          }
+        };
+
+        const addBtn = el(
+          'button',
+          'px-4 py-2.5 rounded-lg bg-gradient-to-r from-[#C89D24] via-[#F0D98A] to-[#C89D24] text-[#06080D] text-xs font-black hover:brightness-110 disabled:opacity-40 transition cursor-pointer',
+          'ADD BONUS ATTEMPTS',
+        );
+        addBtn.type = 'button';
+        addBtn.disabled = this.clientQuotaBusy;
+        addBtn.addEventListener('click', () => {
+          const amount = Number(qtyInput.value);
+          if (!Number.isInteger(amount) || amount <= 0) {
+            this.message = { kind: 'err', text: 'Enter a valid positive whole number of attempts.' };
+            this.render();
+            return;
+          }
+          void runAction(async () => {
+            const res = await saasApi.addClientBonusAttempts(selected.userId, { amount, note: noteInput.value.trim() });
+            this.message = { kind: 'ok', text: `Added +${amount} bonus attempt(s) for ${selected.email}. Bonus: ${res.client.bonusAttempts}.` };
+          });
+        });
+
+        const remBtn = el(
+          'button',
+          'px-4 py-2.5 rounded-lg border border-[#EF4444]/50 bg-[#EF4444]/10 text-[#FCA5A5] text-xs font-extrabold hover:bg-[#EF4444]/20 disabled:opacity-40 transition cursor-pointer',
+          'REMOVE BONUS ATTEMPTS',
+        );
+        remBtn.type = 'button';
+        remBtn.disabled = this.clientQuotaBusy || selected.bonusAttempts <= 0;
+        remBtn.addEventListener('click', () => {
+          const amount = Number(qtyInput.value);
+          if (!Number.isInteger(amount) || amount <= 0) {
+            this.message = { kind: 'err', text: 'Enter a valid positive whole number of attempts.' };
+            this.render();
+            return;
+          }
+          void runAction(async () => {
+            const res = await saasApi.removeClientBonusAttempts(selected.userId, { amount, note: noteInput.value.trim() });
+            this.message = { kind: 'ok', text: `Removed -${amount} bonus attempt(s) from ${selected.email}. Bonus: ${res.client.bonusAttempts}.` };
+          });
+        });
+
+        const resetBtn = el(
+          'button',
+          'px-4 py-2.5 rounded-lg border border-[#D4AF37]/50 text-[#F0D98A] text-xs font-extrabold hover:bg-[#D4AF37]/10 disabled:opacity-40 transition cursor-pointer',
+          'RESET DAILY COUNTER',
+        );
+        resetBtn.type = 'button';
+        resetBtn.disabled = this.clientQuotaBusy;
+        resetBtn.addEventListener('click', () => {
+          void runAction(async () => {
+            await saasApi.resetClientDailyQuota(selected.userId);
+            this.message = { kind: 'ok', text: `Daily counter reset to 10/10 free attempts (and 0/10 ads) for ${selected.email}.` };
+          });
+        });
+
+        const unlimBtn = el(
+          'button',
+          `px-4 py-2.5 rounded-lg border text-xs font-extrabold disabled:opacity-40 transition cursor-pointer ${
+            selected.unlimitedGrantedByAdmin
+              ? 'border-[#F59E0B]/50 bg-[#F59E0B]/10 text-[#FCD34D] hover:bg-[#F59E0B]/20'
+              : 'border-[#10B981]/50 bg-[#10B981]/12 text-[#6EE7B7] hover:bg-[#10B981]/20'
+          }`,
+          selected.unlimitedGrantedByAdmin ? 'REVOKE UNLIMITED ACCESS' : 'GRANT UNLIMITED ACCESS',
+        );
+        unlimBtn.type = 'button';
+        unlimBtn.disabled = this.clientQuotaBusy;
+        unlimBtn.addEventListener('click', () => {
+          const next = !selected.unlimitedGrantedByAdmin;
+          void runAction(async () => {
+            await saasApi.setClientUnlimitedAccess(selected.userId, next);
+            this.message = {
+              kind: 'ok',
+              text: next
+                ? `Granted unlimited signal access to ${selected.email}.`
+                : `Restored standard 10/day quota for ${selected.email}.`,
+            };
+          });
+        });
+
+        btnRow.append(addBtn, remBtn, resetBtn, unlimBtn);
+        actionPanel.appendChild(btnRow);
+      }
+      card.appendChild(actionPanel);
+
+      if (this.clientQuotas.length === 0) {
+        card.appendChild(el('p', 'text-xs text-[#94A3B8] py-4 text-center', 'No registered client accounts match this search.'));
+      } else {
+        const tableWrap = el('div', 'overflow-x-auto rounded-xl border border-white/[0.08]');
+        const table = el('table', 'w-full text-left border-collapse text-xs');
+        const thead = el('thead', 'bg-[#06080D] text-[#94A3B8] uppercase text-[10px] tracking-wider');
+        const hr = el('tr');
+        for (const h of ['Client', 'Free Attempts', 'Bonus Attempts', 'Ads Used Today', 'Total Left', 'Access Mode', 'GOLD Coins']) {
+          hr.appendChild(el('th', 'px-4 py-3 font-semibold whitespace-nowrap', h));
+        }
+        thead.appendChild(hr);
+        table.appendChild(thead);
+
+        const tbody = el('tbody', 'divide-y divide-white/[0.06] bg-[#0D1119]');
+        for (const c of this.clientQuotas) {
+          const isSel = c.userId === this.selectedClientQuotaUserId;
+          const tr = el('tr', `cursor-pointer transition ${isSel ? 'bg-[#D4AF37]/12' : 'hover:bg-white/[0.03]'}`);
+          tr.addEventListener('click', () => {
+            this.selectedClientQuotaUserId = c.userId;
+            this.render();
+          });
+
+          const cCell = el('td', 'px-4 py-3 whitespace-nowrap');
+          cCell.append(
+            el('div', 'font-semibold text-white', c.username),
+            el('div', 'font-mono text-[10px] text-[#94A3B8]', c.email),
+          );
+
+          const mCell = el('td', 'px-4 py-3 whitespace-nowrap');
+          mCell.appendChild(
+            el(
+              'span',
+              `px-2 py-0.5 rounded-full border font-mono text-[10px] font-bold ${
+                c.unlimitedGrantedByAdmin
+                  ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+                  : 'border-white/[0.14] bg-white/[0.04] text-[#CBD5E1]'
+              }`,
+              c.unlimitedGrantedByAdmin ? 'UNLIMITED' : 'STANDARD',
+            ),
+          );
+
+          tr.append(
+            cCell,
+            el('td', 'px-4 py-3 font-mono font-bold text-[#6EE7B7] tabular-nums whitespace-nowrap', `${c.freeRemaining}/${c.freeLimit}`),
+            el('td', 'px-4 py-3 font-mono font-bold text-[#F0D98A] tabular-nums whitespace-nowrap', `${c.bonusAttempts}`),
+            el('td', 'px-4 py-3 font-mono text-white tabular-nums whitespace-nowrap', `${c.adsUsedToday}/${c.bonusCapFromAds}`),
+            el('td', 'px-4 py-3 font-mono font-extrabold text-[#F0D98A] tabular-nums whitespace-nowrap', c.unlimitedGrantedByAdmin ? '∞' : `${c.totalRemaining}`),
+            mCell,
+            el('td', 'px-4 py-3 font-mono text-[#94A3B8] tabular-nums whitespace-nowrap', `${c.goldCoinBalance} GOLD`),
+          );
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        card.appendChild(tableWrap);
+      }
+      section.appendChild(card);
+
+      wrap.appendChild(section);
     } else if (this.subTab === 'payments') {
       // 1. Manual TXID Proof Validation Queue
       const mprBox = el('section', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-4');

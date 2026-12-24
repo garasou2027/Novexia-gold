@@ -5,6 +5,11 @@ import type {
   DecisionConfig,
   XauusdAnalysisResult,
 } from '../../src/xauusd/analysisTypes.ts';
+import {
+  DEFAULT_INSTRUMENT_SYMBOL,
+  getInstrumentSpec,
+  type SupportedSymbol,
+} from '../../src/xauusd/instruments.ts';
 import type { MarketDataRegistry } from '../market/providerRegistry.ts';
 import type { EconomicNewsService } from '../news/newsService.ts';
 import { analysisJournal } from '../history/journal.ts';
@@ -18,6 +23,7 @@ import { generateAiExplanation } from './aiEngine.ts';
 export async function runFullXauusdAnalysis(options: {
   registry: MarketDataRegistry;
   newsService: EconomicNewsService;
+  symbol?: SupportedSymbol;
   timeframe: Timeframe;
   includeAi?: boolean;
   config?: Partial<DecisionConfig>;
@@ -25,6 +31,8 @@ export async function runFullXauusdAnalysis(options: {
   onProgress?: (step: AnalysisProgressStep) => void;
 }): Promise<XauusdAnalysisResult> {
   const { registry, newsService, timeframe, includeAi = false, forceRefresh = false, onProgress } = options;
+  const spec = getInstrumentSpec(options.symbol ?? DEFAULT_INSTRUMENT_SYMBOL);
+  const symbol = spec.symbol;
 
   const emit = (
     step: number,
@@ -37,13 +45,13 @@ export async function runFullXauusdAnalysis(options: {
   };
 
   // Step 1: Connexion aux données du marché
-  emit(1, 'MARKET_CONNECT', 'Connexion aux données du marché', 'running', 'Vérification du fournisseur XAUUSD et du flux WebSocket…');
+  emit(1, 'MARKET_CONNECT', 'Connexion aux données du marché', 'running', `Vérification Twelve Data (${spec.twelveDataSymbol}) et du flux WebSocket…`);
   const candleProvider = registry.selectActiveCandleProvider();
   const wsState = registry.getWsState();
   const [priceResp, newsResp, primaryCandlesResp] = await Promise.all([
-    registry.getPrice(forceRefresh),
+    registry.getPrice(forceRefresh, symbol),
     newsService.getNews(false),
-    registry.getCandles(timeframe, 220, forceRefresh),
+    registry.getCandles(timeframe, 220, forceRefresh, symbol),
   ]);
   const feedConfigured = Boolean(registry.selectActiveQuoteProvider() && candleProvider);
   const dataOk =
@@ -60,8 +68,8 @@ export async function runFullXauusdAnalysis(options: {
       : `${candleProvider?.describe().name ?? 'Aucun fournisseur'} · WS: ${wsState} · ${primaryCandlesResp.message}`,
   );
 
-  // Step 2: Vérification du prix XAUUSD
-  emit(2, 'PRICE_CHECK', 'Vérification du prix XAUUSD', 'running', 'Contrôle du symbole, de la fraîcheur et de la cotation…');
+  // Step 2: Vérification du prix
+  emit(2, 'PRICE_CHECK', `Vérification du prix ${symbol}`, 'running', 'Contrôle du symbole, de la fraîcheur et de la cotation…');
   const primaryCandles = primaryCandlesResp.candles;
   const lastCandle = primaryCandles.length > 0 ? primaryCandles[primaryCandles.length - 1] : null;
   const marketPrice = priceResp.quote?.price ?? lastCandle?.close ?? null;
@@ -74,11 +82,11 @@ export async function runFullXauusdAnalysis(options: {
   emit(
     2,
     'PRICE_CHECK',
-    'Vérification du prix XAUUSD',
+    `Vérification du prix ${symbol}`,
     marketPrice !== null && priceFresh ? 'done' : 'error',
     marketPrice !== null
-      ? `XAUUSD $${marketPrice.toFixed(2)} · Statut: ${priceResp.status}${spread !== null ? ` · Spread: ${spread.toFixed(2)}` : ''}`
-      : `Prix XAUUSD indisponible — ${priceResp.message}`,
+      ? `${symbol} ${spec.pricePrefix}${marketPrice.toFixed(spec.decimals)} · Statut: ${priceResp.status}${spread !== null ? ` · Spread: ${spread.toFixed(spec.decimals)}` : ''}`
+      : `Prix ${symbol} indisponible — ${priceResp.message}`,
   );
 
   const candlesByTf: Partial<Record<Timeframe, { candles: OhlcCandle[]; status: FeedStatus; message?: string }>> = {
@@ -95,7 +103,7 @@ export async function runFullXauusdAnalysis(options: {
       candlesByTf[tf] = { candles: [], status: 'DATA FEED NOT CONFIGURED', message: 'Fournisseur OHLC non configuré.' };
       return 'DATA FEED NOT CONFIGURED';
     }
-    const res = await registry.getCandles(tf, 120, false);
+    const res = await registry.getCandles(tf, 120, false, symbol);
     candlesByTf[tf] = { candles: res.candles, status: res.status, message: res.message };
     return res.status;
   };
@@ -256,6 +264,7 @@ export async function runFullXauusdAnalysis(options: {
     effectiveStatus = 'DATA DELAYED';
   }
   const baseResult = evaluateXauusdDecision({
+    symbol,
     timeframe,
     dataStatus: effectiveStatus,
     marketPrice,
@@ -279,7 +288,7 @@ export async function runFullXauusdAnalysis(options: {
     baseResult.coherence_check.passed ? 'done' : 'blocked',
     baseResult.direction === 'NO TRADE'
       ? 'Aucun ordre proposé — protection capital (PATIENTER).'
-      : `SL $${baseResult.stop_loss?.toFixed(2)} · TP2 $${baseResult.take_profit_2?.toFixed(2)} · R:R ${baseResult.risk_reward?.tp2 ?? '—'}`,
+      : `SL ${spec.pricePrefix}${baseResult.stop_loss?.toFixed(spec.decimals)} · TP2 ${spec.pricePrefix}${baseResult.take_profit_2?.toFixed(spec.decimals)} · R:R ${baseResult.risk_reward?.tp2 ?? '—'}`,
   );
 
   // Step 14: Vérification des contradictions
