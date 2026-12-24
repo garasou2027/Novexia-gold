@@ -33,6 +33,7 @@ import {
 } from './signalGenerator.ts';
 import { TradingAssistantWidget } from './tradingAssistantWidget.ts';
 import { MarketsViewController } from './marketsView.ts';
+import { NovexiaWalletViewController } from './walletView.ts';
 import { AssetSelectorWidget, type AssetSelectorMode } from './assetSelector.ts';
 import { CryptoSignalPanelController } from './cryptoSignalPanel.ts';
 import {
@@ -76,7 +77,7 @@ import type {
   XauusdAnalysisResult,
 } from '../xauusd/analysisTypes.ts';
 
-type ActiveTab = 'terminal' | 'markets' | 'analysis' | 'history' | 'calendar' | 'backtest' | 'providers' | 'settings' | 'journal';
+type ActiveTab = 'terminal' | 'markets' | 'analysis' | 'wallet' | 'history' | 'calendar' | 'backtest' | 'providers' | 'settings' | 'journal';
 type NewsFilter = 'all' | 'high' | 'usd_fed' | 'macro' | 'geopolitics';
 type JournalFilter = 'all' | 'PRICE_FETCH' | 'CANDLE_VALIDATION' | 'SYMBOL_REJECTED' | 'CONNECTION_TEST' | 'PROVIDER_ERROR';
 
@@ -138,6 +139,7 @@ export class NovexiaTerminalApp {
 
   private chartInstance: TradingViewXauusdChart | null = null;
   private marketsCtrl: MarketsViewController | null = null;
+  private walletCtrl: NovexiaWalletViewController | null = null;
   private readonly goldStore = new GoldMarketStore();
   private readonly cryptoStore = new CryptoMarketStore();
   private selectedAssetMode: AssetSelectorMode = 'GOLD';
@@ -221,6 +223,8 @@ export class NovexiaTerminalApp {
     this.chartInstance?.dispose();
     this.marketsCtrl?.dispose();
     this.marketsCtrl = null;
+    this.walletCtrl?.dispose();
+    this.walletCtrl = null;
     this.assetSelectorWidget?.dispose();
     this.assetSelectorWidget = null;
     this.cryptoPanelCtrl?.dispose();
@@ -325,6 +329,7 @@ export class NovexiaTerminalApp {
       { id: 'terminal', label: t('term.dashboard') },
       { id: 'markets', label: 'Marchés' },
       { id: 'analysis', label: t('term.analysis') },
+      { id: 'wallet', label: 'Wallet' },
       { id: 'history', label: t('term.history') },
       { id: 'calendar', label: t('term.calendar') },
       { id: 'backtest', label: t('term.backtest') },
@@ -1054,6 +1059,10 @@ export class NovexiaTerminalApp {
       this.marketsCtrl.dispose();
       this.marketsCtrl = null;
     }
+    if (this.activeTab !== 'wallet' && this.walletCtrl) {
+      this.walletCtrl.dispose();
+      this.walletCtrl = null;
+    }
     if (this.activeTab !== 'analysis') {
       this.assetSelectorWidget?.dispose();
       this.assetSelectorWidget = null;
@@ -1099,6 +1108,13 @@ export class NovexiaTerminalApp {
         this.marketsCtrl?.dispose();
         const ctrl = new MarketsViewController();
         this.marketsCtrl = ctrl;
+        void ctrl.mount(this.contentHost);
+        break;
+      }
+      case 'wallet': {
+        this.walletCtrl?.dispose();
+        const ctrl = new NovexiaWalletViewController();
+        this.walletCtrl = ctrl;
         void ctrl.mount(this.contentHost);
         break;
       }

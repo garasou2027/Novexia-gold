@@ -10,6 +10,7 @@ import {
 import { loadServerConfig } from './server/config.ts';
 import { createBinanceRouter } from './server/routes/binance.ts';
 import { createMarketsRouter } from './server/routes/markets.ts';
+import { createWalletRouter } from './server/routes/wallet.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
@@ -27,6 +28,8 @@ function xauusdApiPlugin(): Plugin {
     apiApp.use('/api/xauusd', router);
     const { router: binanceRouter, dispose: disposeBinance } = createBinanceRouter();
     apiApp.use('/api/binance', binanceRouter);
+    const { router: walletRouter } = createWalletRouter();
+    apiApp.use('/api/wallet', walletRouter);
     apiApp.use('/api/markets', createMarketsRouter(loadServerConfig(), registry));
     apiApp.use('/api', apiNotFoundHandler);
     apiApp.use(apiErrorHandler);

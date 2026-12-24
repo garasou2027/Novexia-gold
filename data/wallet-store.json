@@ -1,0 +1,29 @@
+{
+  "wallets": [],
+  "transactions": [],
+  "alerts": [
+    {
+      "id": "d36ff31d-fd27-47bf-ad23-7f7731608bce",
+      "code": "SECRET_UPLOAD_BLOCKED",
+      "severity": "CRITICAL",
+      "message": "Blocked request attempting to transmit field \"privateKey\" to /register.",
+      "userId": null,
+      "txId": null,
+      "createdAtUtc": "2026-12-24T16:45:01.895Z",
+      "resolved": false,
+      "resolvedBy": null,
+      "resolvedAtUtc": null
+    }
+  ],
+  "commission": {
+    "enabled": false,
+    "percent": 0,
+    "minFeeUsdt": 0,
+    "feeRecipientAddress": "",
+    "legalAuthorizationConfirmed": false,
+    "updatedBy": "system-default",
+    "updatedAtUtc": "2026-12-24T16:44:58.062Z",
+    "depositAutoDeductionSupported": false,
+    "policyNote": "Commissions are disabled by default. Direct on-chain TRC20 deposits to a non-custodial wallet CANNOT automatically have a percentage deducted."
+  }
+}

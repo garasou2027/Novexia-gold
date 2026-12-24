@@ -11,6 +11,7 @@ import {
 } from './server/middleware/networkSafety.ts';
 import { createBinanceRouter } from './server/routes/binance.ts';
 import { createMarketsRouter } from './server/routes/markets.ts';
+import { createWalletRouter } from './server/routes/wallet.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
@@ -31,6 +32,8 @@ const { router: xauusdRouter, registry, dispose } = createXauusdRouter();
 app.use('/api/xauusd', xauusdRouter);
 const { router: binanceRouter, dispose: disposeBinance } = createBinanceRouter();
 app.use('/api/binance', binanceRouter);
+const { router: walletRouter } = createWalletRouter();
+app.use('/api/wallet', walletRouter);
 app.use('/api/markets', createMarketsRouter(config, registry));
 app.use('/api', apiNotFoundHandler);
 app.use(apiErrorHandler);

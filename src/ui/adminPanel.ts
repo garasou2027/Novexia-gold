@@ -1,4 +1,5 @@
 import { el } from './dom.ts';
+import { mountWalletAdminMonitorPanel } from './walletView.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import {
@@ -32,7 +33,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -310,6 +311,7 @@ export class AdminPanelController {
       { id: 'clientQuotas', label: 'DAILY ATTEMPTS & QUOTAS' },
       { id: 'payments', label: t('adm.tabPayments'), badge: this.pendingManualCount },
       { id: 'wallets', label: t('adm.tabWallets') },
+      { id: 'walletMonitor', label: 'TRON WALLET MONITOR' },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: t('adm.tabAdMob') },
       { id: 'deletions', label: t('adm.tabDeletions'), badge: this.pendingDeletionCount },
@@ -2176,6 +2178,10 @@ export class AdminPanelController {
         }
       }
       wrap.appendChild(box);
+    } else if (this.subTab === 'walletMonitor') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      void mountWalletAdminMonitorPanel(host);
     } else if (this.subTab === 'audit') {
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');
       box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-2', 'Journal d’audit administratif (immuable)'));
