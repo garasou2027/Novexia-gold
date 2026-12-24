@@ -35,6 +35,11 @@ import { TradingAssistantWidget } from './tradingAssistantWidget.ts';
 import { MarketsViewController } from './marketsView.ts';
 import { AssetSelectorWidget, type AssetSelectorMode } from './assetSelector.ts';
 import { CryptoSignalPanelController } from './cryptoSignalPanel.ts';
+import {
+  CryptoMarketStore,
+  GoldMarketStore,
+  type HonestLiveState,
+} from '../services/marketStores.ts';
 import type {
   BinanceCatalogResponseDto,
   BinancePairDto,
@@ -133,6 +138,8 @@ export class NovexiaTerminalApp {
 
   private chartInstance: TradingViewXauusdChart | null = null;
   private marketsCtrl: MarketsViewController | null = null;
+  private readonly goldStore = new GoldMarketStore();
+  private readonly cryptoStore = new CryptoMarketStore();
   private selectedAssetMode: AssetSelectorMode = 'GOLD';
   private selectedCryptoPair: BinancePairDto | null = null;
   private selectedCryptoSymbol = 'BTCUSDT';
@@ -210,6 +217,7 @@ export class NovexiaTerminalApp {
     }
     this.stopStreamFn?.();
     this.eventSource?.close();
+    this.goldStore.disconnect();
     this.chartInstance?.dispose();
     this.marketsCtrl?.dispose();
     this.marketsCtrl = null;
@@ -482,196 +490,208 @@ export class NovexiaTerminalApp {
   }
 
   private connectStream(): void {
-    if (this.eventSource) {
-      this.eventSource.close();
-      this.eventSource = null;
-    }
-    if (typeof EventSource === 'undefined') {
-      this.sseState = 'disconnected';
-      return;
-    }
-    try {
-      const es = new EventSource(apiUrl(API_ENDPOINTS.xauusdStream));
-      this.eventSource = es;
-      es.addEventListener('open', () => {
-        this.sseState = 'connected';
-      });
-      es.addEventListener('status', (event) => {
-        try {
-          const data = JSON.parse((event as MessageEvent).data) as {
-            status?: ApiStatusResponse['status'];
-            wsState?: ApiStatusResponse['wsState'];
-            wsSubscribed?: boolean;
-            wsTicksReceived?: number;
-            wsLastError?: string | null;
-            lastTickSourceUtc?: string | null;
-            lastTickReceivedUtc?: string | null;
+    this.eventSource?.close();
+    this.eventSource = null;
+
+    this.goldStore.connect({
+      onStateChange: (honestState) => {
+        this.sseState =
+          this.goldStore.sseState === 'connected'
+            ? 'connected'
+            : this.goldStore.sseState === 'connecting' || this.goldStore.sseState === 'reconnecting'
+              ? 'connecting'
+              : 'disconnected';
+        this.syncGoldLiveIndicators(honestState);
+      },
+      onStatus: (data) => {
+        if (data.lastTickSourceUtc) this.lastTickSourceUtc = data.lastTickSourceUtc;
+        if (data.lastTickReceivedUtc) this.lastTickReceivedUtc = data.lastTickReceivedUtc;
+        if (this.goldStore.statusData) {
+          this.statusData = this.goldStore.statusData;
+        } else if (this.statusData) {
+          this.statusData = {
+            ...this.statusData,
+            ...(data.status ? { status: data.status } : {}),
+            ...(data.wsState ? { wsState: data.wsState } : {}),
           };
-          if (data.lastTickSourceUtc) this.lastTickSourceUtc = data.lastTickSourceUtc;
-          if (data.lastTickReceivedUtc) this.lastTickReceivedUtc = data.lastTickReceivedUtc;
-          if (this.statusData) {
-            this.statusData = {
-              ...this.statusData,
-              ...(data.status ? { status: data.status } : {}),
-              ...(data.wsState ? { wsState: data.wsState } : {}),
-              ...(this.statusData.wsDiagnostics
-                ? {
-                    wsDiagnostics: {
-                      ...this.statusData.wsDiagnostics,
-                      ...(data.wsState ? { state: data.wsState } : {}),
-                      ...(typeof data.wsSubscribed === 'boolean' ? { subscribed: data.wsSubscribed } : {}),
-                      ...(typeof data.wsTicksReceived === 'number' ? { ticksReceived: data.wsTicksReceived } : {}),
-                      ...(data.wsLastError !== undefined ? { lastError: data.wsLastError } : {}),
-                    },
-                  }
-                : {}),
-            };
-          }
-          if (data.status) this.updateHeaderStatus(data.status);
-        } catch {
-          // Ignore malformed status frame
+          this.goldStore.statusData = this.statusData;
         }
-      });
-      es.addEventListener('tick', (event) => {
-        try {
-          const quote = JSON.parse((event as MessageEvent).data);
-          this.lastTickSourceUtc = quote.timestampUtc ?? this.lastTickSourceUtc;
-          this.lastTickReceivedUtc = quote.receivedAtUtc ?? quote.provenance?.fetchedAtUtc ?? this.lastTickReceivedUtc;
-          const nextStatus = quote.status as ApiStatusResponse['status'];
-          this.priceData = this.priceData
-            ? { ...this.priceData, quote, status: nextStatus }
-            : {
-                instrument: 'XAUUSD',
-                status: nextStatus,
-                message: 'Live WebSocket quote.',
-                quote,
-                validation: {
-                  instrument: 'XAUUSD',
-                  timeframe: null,
-                  isValidForAnalysis: nextStatus === 'LIVE' || nextStatus === 'DATA DELAYED',
-                  status: nextStatus,
-                  checkedAtUtc: quote.timestampUtc,
-                  checkedAtAlgiers: quote.timestampAlgiers,
-                  totalCandles: 0,
-                  missingGapCount: 0,
-                  duplicateCount: 0,
-                  incoherentCount: 0,
-                  outlierCount: 0,
-                  missingFieldCount: 0,
-                  outOfOrderCount: 0,
-                  blockingReasons: [],
-                  checks: [],
-                },
-              };
-          if (this.statusData) {
-            const isWsTick = quote?.provenance?.endpointType === 'websocket';
-            this.statusData = {
-              ...this.statusData,
+        this.syncGoldLiveIndicators(this.goldStore.getDisplayState());
+      },
+      onTick: (quote) => {
+        if (quote.symbol !== 'XAUUSD') return; // Strict GOLD-only guard
+        this.lastTickSourceUtc = quote.timestampUtc ?? this.lastTickSourceUtc;
+        this.lastTickReceivedUtc =
+          quote.receivedAtUtc ?? quote.provenance?.fetchedAtUtc ?? this.lastTickReceivedUtc;
+        const nextStatus = quote.status as ApiStatusResponse['status'];
+        this.priceData = this.priceData
+          ? { ...this.priceData, quote, status: nextStatus }
+          : {
+              instrument: 'XAUUSD',
               status: nextStatus,
-              ...(isWsTick ? { wsState: 'connected' as const } : {}),
+              message: 'Live WebSocket quote.',
+              quote,
+              validation: {
+                instrument: 'XAUUSD',
+                timeframe: null,
+                isValidForAnalysis: nextStatus === 'LIVE' || nextStatus === 'DATA DELAYED',
+                status: nextStatus,
+                checkedAtUtc: quote.timestampUtc,
+                checkedAtAlgiers: quote.timestampAlgiers,
+                totalCandles: 0,
+                missingGapCount: 0,
+                duplicateCount: 0,
+                incoherentCount: 0,
+                outlierCount: 0,
+                missingFieldCount: 0,
+                outOfOrderCount: 0,
+                blockingReasons: [],
+                checks: [],
+              },
             };
-          }
-          this.updateHeaderStatus(nextStatus);
-
-          // In-place forming candle update (ZERO chart destruction / ZERO pan reset!)
-          if (this.candlesData && this.candlesData.candles.length > 0) {
-            const res = applyLiveTickToCandles(
-              this.candlesData.candles,
-              quote.price,
-              quote.timestampMs,
-              this.timeframe,
-            );
-            if (res) {
-              this.candlesData = { ...this.candlesData, candles: res.candles, status: nextStatus };
-              if (this.activeTab === 'terminal') {
-                this.chartInstance?.updateLatestCandle(res.updatedCandle, res.openedNewBar);
-                this.renderOhlcSummary();
-              }
-            }
-          }
-
-          // Update live KPI price & tick metadata in-place
-          if (this.livePriceKpiEl) {
-            this.livePriceKpiEl.textContent = `$${formatNumber(quote.price, 2)}`;
-          }
-          if (this.liveTickMetaEl) {
-            this.liveTickMetaEl.textContent = `Tick ${this.shortUtc(quote.timestampUtc)} · WS live`;
-          }
-          if (this.chartLiveBadgeEl) {
-            this.chartLiveBadgeEl.className = `${statusColorClass(nextStatus)} text-[11px] font-medium`;
-            this.chartLiveBadgeEl.textContent = `${statusSymbol(nextStatus)} ${nextStatus === 'LIVE' ? 'LIVE' : nextStatus === 'DATA DELAYED' ? 'DELAYED' : 'DISCONNECTED'}`;
-          }
-
-          // Real-time PATIENTER watch-level evaluation (never auto-executes BUY/SELL)
-          if (this.analysisData?.direction === 'NO TRADE' && this.analysisData.wait_plan) {
-            const prevState = this.watchEval?.state;
-            const nextEval = evaluateWatchLevel(
-              this.analysisData.wait_plan,
-              quote.price,
-              this.candlesData?.candles ?? [],
-              this.timeframe,
-            );
-            this.watchEval = nextEval;
-            const notifyKey = `${this.analysisData.snapshotId}:${nextEval.crossedDirection ?? ''}:${nextEval.state}`;
-            if (nextEval.shouldNotifyReanalyze && this.lastWatchNotifyKey !== notifyKey) {
-              this.lastWatchNotifyKey = notifyKey;
-              this.pushNotification('TRIGGERED', 'Niveau surveillé clôturé — Réanalyse', nextEval.detail);
-            }
-            if (this.activeTab === 'analysis' && !this.analyzingStream && prevState !== nextEval.state) {
-              this.renderCurrentTab();
-            }
-          }
-        } catch {
-          // Ignore malformed event frames
-        }
-      });
-      es.addEventListener('heartbeat', (event) => {
-        try {
-          const data = JSON.parse((event as MessageEvent).data) as {
-            status?: ApiStatusResponse['status'];
-            wsState?: ApiStatusResponse['wsState'];
-            wsSubscribed?: boolean;
-            wsTicksReceived?: number;
-            wsLastError?: string | null;
-            lastTickSourceUtc?: string | null;
-            lastTickReceivedUtc?: string | null;
+        this.goldStore.priceData = this.priceData;
+        if (this.statusData) {
+          const isWsTick = quote?.provenance?.endpointType === 'websocket';
+          this.statusData = {
+            ...this.statusData,
+            status: nextStatus,
+            ...(isWsTick ? { wsState: 'connected' as const } : {}),
           };
-          this.sseState = 'connected';
-          if (data.status) {
-            this.updateHeaderStatus(data.status);
-            if (this.statusData) {
-              this.statusData = {
-                ...this.statusData,
-                status: data.status,
-                ...(data.wsState ? { wsState: data.wsState } : {}),
-                ...(this.statusData.wsDiagnostics
-                  ? {
-                      wsDiagnostics: {
-                        ...this.statusData.wsDiagnostics,
-                        ...(data.wsState ? { state: data.wsState } : {}),
-                        ...(typeof data.wsSubscribed === 'boolean' ? { subscribed: data.wsSubscribed } : {}),
-                        ...(typeof data.wsTicksReceived === 'number' ? { ticksReceived: data.wsTicksReceived } : {}),
-                        ...(data.wsLastError !== undefined ? { lastError: data.wsLastError } : {}),
-                      },
-                    }
-                  : {}),
-              };
+          this.goldStore.statusData = this.statusData;
+        }
+
+        // In-place forming candle update (ZERO chart destruction / ZERO pan reset!)
+        if (this.candlesData && this.candlesData.candles.length > 0) {
+          const res = applyLiveTickToCandles(
+            this.candlesData.candles,
+            quote.price,
+            quote.timestampMs,
+            this.timeframe,
+          );
+          if (res) {
+            this.candlesData = { ...this.candlesData, candles: res.candles, status: nextStatus };
+            this.goldStore.candlesData = this.candlesData;
+            if (this.activeTab === 'terminal') {
+              this.chartInstance?.updateLatestCandle(res.updatedCandle, res.openedNewBar);
+              this.renderOhlcSummary();
             }
           }
-          if (data.lastTickSourceUtc) this.lastTickSourceUtc = data.lastTickSourceUtc;
-          if (data.lastTickReceivedUtc) this.lastTickReceivedUtc = data.lastTickReceivedUtc;
-        } catch {
-          // Ignore malformed heartbeat
         }
-      });
-      es.addEventListener('error', () => {
-        this.sseState = 'disconnected';
-        if (!this.lastTickReceivedUtc) {
-          this.updateHeaderStatus('STALE');
+
+        // Update live Gold price & honest badge in-place across Terminal AND Analysis views
+        const honestState = this.goldStore.getDisplayState();
+        this.syncGoldLiveIndicators(honestState, quote.price, quote.timestampUtc);
+
+        // Real-time PATIENTER watch-level evaluation (never auto-executes BUY/SELL)
+        if (this.analysisData?.direction === 'NO TRADE' && this.analysisData.wait_plan) {
+          const prevState = this.watchEval?.state;
+          const nextEval = evaluateWatchLevel(
+            this.analysisData.wait_plan,
+            quote.price,
+            this.candlesData?.candles ?? [],
+            this.timeframe,
+          );
+          this.watchEval = nextEval;
+          const notifyKey = `${this.analysisData.snapshotId}:${nextEval.crossedDirection ?? ''}:${nextEval.state}`;
+          if (nextEval.shouldNotifyReanalyze && this.lastWatchNotifyKey !== notifyKey) {
+            this.lastWatchNotifyKey = notifyKey;
+            this.pushNotification('TRIGGERED', 'Niveau surveillé clôturé — Réanalyse', nextEval.detail);
+          }
+          if (
+            this.activeTab === 'analysis' &&
+            this.selectedAssetMode === 'GOLD' &&
+            !this.analyzingStream &&
+            prevState !== nextEval.state
+          ) {
+            this.renderCurrentTab();
+          }
         }
-      });
-    } catch {
-      this.sseState = 'disconnected';
+      },
+      onHeartbeat: (data) => {
+        this.sseState = 'connected';
+        if (data.lastTickSourceUtc) this.lastTickSourceUtc = data.lastTickSourceUtc;
+        if (data.lastTickReceivedUtc) this.lastTickReceivedUtc = data.lastTickReceivedUtc;
+        if (data.status && this.statusData) {
+          this.statusData = {
+            ...this.statusData,
+            status: data.status,
+            ...(data.wsState ? { wsState: data.wsState } : {}),
+            ...(this.statusData.wsDiagnostics
+              ? {
+                  wsDiagnostics: {
+                    ...this.statusData.wsDiagnostics,
+                    ...(data.wsState ? { state: data.wsState } : {}),
+                    ...(typeof data.wsSubscribed === 'boolean' ? { subscribed: data.wsSubscribed } : {}),
+                    ...(typeof data.wsTicksReceived === 'number' ? { ticksReceived: data.wsTicksReceived } : {}),
+                    ...(data.wsLastError !== undefined ? { lastError: data.wsLastError } : {}),
+                  },
+                }
+              : {}),
+          };
+          this.goldStore.statusData = this.statusData;
+        }
+        this.syncGoldLiveIndicators(this.goldStore.getDisplayState());
+      },
+    });
+  }
+
+  private syncGoldLiveIndicators(
+    honestState: HonestLiveState,
+    price?: number | null,
+    sourceUtc?: string | null,
+  ): void {
+    const resolvedPrice =
+      price !== undefined
+        ? price
+        : this.priceData?.quote?.price ?? this.candlesData?.candles.at(-1)?.close ?? null;
+    this.updateHeaderStatus(honestState);
+
+    if (this.livePriceKpiEl && resolvedPrice !== null) {
+      this.livePriceKpiEl.textContent = `$${formatNumber(resolvedPrice, 2)}`;
+    }
+    if (this.liveTickMetaEl && sourceUtc) {
+      this.liveTickMetaEl.textContent = `Tick ${this.shortUtc(sourceUtc)} · WS live`;
+    }
+    if (this.chartLiveBadgeEl) {
+      const cls =
+        honestState === 'LIVE'
+          ? 'text-[#10B981]'
+          : honestState === 'DATA DELAYED'
+            ? 'text-[#F59E0B]'
+            : honestState === 'RECONNECTING'
+              ? 'text-[#38BDF8]'
+              : 'text-[#EF4444]';
+      const sym = honestState === 'LIVE' ? '●' : honestState === 'RECONNECTING' ? '◌' : '▲';
+      this.chartLiveBadgeEl.className = `${cls} text-[11px] font-medium`;
+      this.chartLiveBadgeEl.textContent = `${sym} ${honestState}`;
+    }
+
+    // Update Analysis -> GOLD hero badge & live price in-place (never touches Crypto!)
+    if (this.activeTab === 'analysis') {
+      this.assetSelectorWidget?.updateGoldPrice(resolvedPrice, honestState);
+      if (this.selectedAssetMode === 'GOLD') {
+        const dotEl = this.contentHost?.querySelector<HTMLElement>('[data-gold-live-dot]');
+        const labelEl = this.contentHost?.querySelector<HTMLElement>('[data-gold-live-label]');
+        const priceEl = this.contentHost?.querySelector<HTMLElement>('[data-gold-live-price]');
+        if (dotEl) {
+          const dotCls =
+            honestState === 'LIVE'
+              ? 'bg-[#10B981] animate-pulse'
+              : honestState === 'DATA DELAYED'
+                ? 'bg-[#F59E0B]'
+                : honestState === 'RECONNECTING'
+                  ? 'bg-[#38BDF8]'
+                  : 'bg-[#EF4444]';
+          dotEl.className = `w-2 h-2 rounded-full ${dotCls}`;
+        }
+        if (labelEl) {
+          const wsTxt = (this.statusData?.wsState ?? 'inactive').toUpperCase();
+          labelEl.textContent = `XAUUSD · ${honestState} · WS ${wsTxt}`;
+        }
+        if (priceEl && resolvedPrice !== null) {
+          priceEl.textContent = `$${resolvedPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        }
+      }
     }
   }
 
@@ -693,8 +713,17 @@ export class NovexiaTerminalApp {
   }
 
   private updateHeaderStatus(status: string): void {
-    this.headerStatusEl.className = `font-medium ${statusColorClass(status)}`;
-    this.headerStatusEl.textContent = `${statusSymbol(status)} ${status}`;
+    const colorCls =
+      status === 'LIVE'
+        ? 'text-[#10B981]'
+        : status === 'DATA DELAYED'
+          ? 'text-[#F59E0B]'
+          : status === 'RECONNECTING'
+            ? 'text-[#38BDF8]'
+            : statusColorClass(status);
+    const sym = status === 'RECONNECTING' ? '◌' : statusSymbol(status);
+    this.headerStatusEl.className = `font-medium ${colorCls}`;
+    this.headerStatusEl.textContent = `${sym} XAUUSD: ${status}`;
   }
 
   private async refreshMarketData(forceRefresh: boolean): Promise<void> {
@@ -707,6 +736,15 @@ export class NovexiaTerminalApp {
       this.statusData = status;
       this.priceData = price;
       this.candlesData = candles;
+      this.goldStore.statusData = status;
+      this.goldStore.priceData = price;
+      this.goldStore.candlesData = candles;
+      this.goldStore.lastError = null;
+      if (status.lastTickReceivedUtc) this.goldStore.lastTickReceivedUtc = status.lastTickReceivedUtc;
+      if (status.lastTickSourceUtc) this.goldStore.lastTickSourceUtc = status.lastTickSourceUtc;
+      if (status.status === 'LIVE' && status.wsState === 'connected') {
+        this.goldStore.lastTickReceivedAtMs = Date.now();
+      }
       if (candles.candles.length > 0) {
         saveLastValidCandles(
           this.timeframe,
@@ -716,14 +754,27 @@ export class NovexiaTerminalApp {
         );
         try {
           this.overlaysData = await xauusdApi.getChartOverlays(this.timeframe, 120);
+          this.goldStore.overlaysData = this.overlaysData;
         } catch {
           // Keep chart running even if overlays request is throttled
         }
       } else if (candles.status === 'ERROR') {
         this.pushNotification('DATA_ISSUE', 'Problème de flux XAUUSD', candles.message);
       }
-      this.errorMessage = null;
-      this.updateHeaderStatus(this.getEffectiveFeedStatus());
+      if (price.status === 'ERROR') {
+        this.errorMessage = price.message;
+        this.goldStore.lastError = price.message;
+      } else if (candles.status === 'ERROR') {
+        this.errorMessage = candles.message;
+        this.goldStore.lastError = candles.message;
+      } else {
+        this.errorMessage = null;
+      }
+      this.syncGoldLiveIndicators(this.goldStore.getDisplayState());
+      // CRITICAL ISOLATION: Never tear down or re-render Binance Crypto panel during 30s Gold polling!
+      if (this.activeTab === 'analysis' && this.selectedAssetMode === 'CRYPTO') {
+        return;
+      }
       this.renderCurrentTab();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Impossible de joindre le backend NOVEXIA.';
@@ -731,12 +782,17 @@ export class NovexiaTerminalApp {
         (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'AUTH_REQUIRED') ||
         /connexion requise|session a expiré|auth_required/i.test(msg);
       this.errorMessage = msg;
+      this.goldStore.lastError = msg;
       this.pushNotification(
         'DATA_ISSUE',
         isAuthErr ? 'Connexion requise' : 'API backend indisponible',
         msg,
       );
-      this.updateHeaderStatus(isAuthErr ? 'DATA FEED NOT CONFIGURED' : 'ERROR');
+      this.syncGoldLiveIndicators('CONNECTION ERROR');
+      // Keep active Crypto panel alive even if Gold encounters an independent error!
+      if (this.activeTab === 'analysis' && this.selectedAssetMode === 'CRYPTO') {
+        return;
+      }
       this.renderCurrentTab();
     }
   }
@@ -756,6 +812,15 @@ export class NovexiaTerminalApp {
       this.statusData = status;
       this.priceData = price;
       this.candlesData = candles;
+      this.goldStore.statusData = status;
+      this.goldStore.priceData = price;
+      this.goldStore.candlesData = candles;
+      this.goldStore.lastError = null;
+      if (status.lastTickReceivedUtc) this.goldStore.lastTickReceivedUtc = status.lastTickReceivedUtc;
+      if (status.lastTickSourceUtc) this.goldStore.lastTickSourceUtc = status.lastTickSourceUtc;
+      if (status.status === 'LIVE' && status.wsState === 'connected') {
+        this.goldStore.lastTickReceivedAtMs = Date.now();
+      }
       this.newsData = news;
       this.historyData = history;
 
@@ -768,6 +833,7 @@ export class NovexiaTerminalApp {
         );
         try {
           this.overlaysData = await xauusdApi.getChartOverlays(this.timeframe, 120);
+          this.goldStore.overlaysData = this.overlaysData;
         } catch {
           this.overlaysData = null;
         }
@@ -781,21 +847,25 @@ export class NovexiaTerminalApp {
       }
       if (this.activeTab === 'analysis') {
         this.analysisData = await xauusdApi.getAnalysis(this.timeframe, false);
+        this.goldStore.analysisData = this.analysisData;
       } else if (this.activeTab === 'history') {
         this.signalsHistoryData = await xauusdApi.getSignalsHistory(50);
       } else if (this.activeTab === 'backtest') {
         this.backtestData = await xauusdApi.getBacktest(this.timeframe, this.backtestParams);
       }
       this.errorMessage = null;
-      this.updateHeaderStatus(this.getEffectiveFeedStatus());
+      this.syncGoldLiveIndicators(this.goldStore.getDisplayState());
     } catch (err) {
       this.errorMessage = err instanceof Error ? err.message : 'Backend API unreachable.';
-      this.updateHeaderStatus('ERROR');
+      this.goldStore.lastError = this.errorMessage;
+      this.syncGoldLiveIndicators('CONNECTION ERROR');
     } finally {
       this.loading = false;
       this.refreshBtn.disabled = false;
       this.refreshBtn.textContent = t('term.refresh');
-      this.renderCurrentTab();
+      if (!(this.activeTab === 'analysis' && this.selectedAssetMode === 'CRYPTO')) {
+        this.renderCurrentTab();
+      }
     }
   }
 
@@ -1083,8 +1153,10 @@ export class NovexiaTerminalApp {
         const mountCryptoGenerator = (pair: BinancePairDto) => {
           this.selectedCryptoPair = pair;
           this.selectedCryptoSymbol = pair.symbol;
+          this.cryptoStore.selectedPair = pair;
+          this.cryptoStore.selectedSymbol = pair.symbol;
           if (!this.cryptoPanelCtrl) {
-            const ctrl = new CryptoSignalPanelController();
+            const ctrl = new CryptoSignalPanelController(this.cryptoStore);
             this.cryptoPanelCtrl = ctrl;
             void ctrl.mount(genHost, pair, this.selectedCryptoTf);
           } else {

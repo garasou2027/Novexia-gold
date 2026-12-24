@@ -54,6 +54,7 @@ export class AssetSelectorWidget {
   private root: HTMLElement;
   private listHost: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
+  private goldHintEl: HTMLElement | null = null;
   private searchInput: HTMLInputElement | null = null;
   private toggleAllBtn: HTMLButtonElement | null = null;
   private catalog: BinanceCatalogResponseDto | null = null;
@@ -83,6 +84,9 @@ export class AssetSelectorWidget {
   updateGoldPrice(price: number | null, label: string): void {
     this.opts.goldPrice = price;
     this.opts.goldFeedLabel = label;
+    if (this.goldHintEl) {
+      this.goldHintEl.textContent = `Active asset: XAU/USD (Gold Spot) ${price !== null ? `· $${price.toFixed(2)}` : ''} · ${label}`;
+    }
   }
 
   updateSelection(opts: Partial<AssetSelectorOptions>): void {
@@ -302,12 +306,14 @@ export class AssetSelectorWidget {
         'div',
         'mt-2.5 pt-2.5 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94A3B8]',
       );
+      const goldHint = el(
+        'span',
+        '',
+        `Active asset: XAU/USD (Gold Spot) ${this.opts.goldPrice !== null ? `· $${this.opts.goldPrice.toFixed(2)}` : ''} · ${this.opts.goldFeedLabel}`,
+      );
+      this.goldHintEl = goldHint;
       hint.append(
-        el(
-          'span',
-          '',
-          `Active asset: XAU/USD (Gold Spot) ${this.opts.goldPrice ? `· $${this.opts.goldPrice.toFixed(2)}` : ''}`,
-        ),
+        goldHint,
         el('span', 'font-mono text-[#D4AF37]/80', 'Switch to CRYPTOCURRENCIES for live Binance Spot USDT pairs'),
       );
       this.root.append(hint);

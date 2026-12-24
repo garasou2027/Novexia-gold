@@ -351,8 +351,9 @@ export function createXauusdRouter(): {
     }
   });
 
-  // Freemium model: all authenticated FREE, AD_FREE, and ADMIN users may access dashboard market data & read tools
-  router.use(requireAuth);
+  // Public read-only live market data (no user data, API key stays strictly server-side,
+  // rate-limited per IP and protected by server cache + Twelve Data quota guard).
+  // Matches /api/binance/klines & /api/binance/stream public market-data policy.
 
   // GET /api/xauusd/price
   router.get('/price', async (req: Request, res: Response) => {
@@ -361,22 +362,6 @@ export function createXauusdRouter(): {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const payload = await registry.getPrice(forceRefresh, symbol);
     res.json(payload);
-  });
-
-  // POST /api/xauusd/ws-subscribe — prioritize active symbol on the single WS socket (within plan limit)
-  router.post('/ws-subscribe', (req: Request, res: Response) => {
-    const raw = typeof req.body?.symbol === 'string' ? req.body.symbol : '';
-    const check = validateSupportedSymbol(raw);
-    if (!check.valid) {
-      res.status(400).json({ error: check.reason, allowedInstruments: SUPPORTED_SYMBOL_LIST });
-      return;
-    }
-    const subscribed = registry.requestWsSymbol(check.canonical);
-    res.json({
-      symbol: check.canonical,
-      subscribed,
-      wsDiagnostics: registry.getWsDiagnostics(),
-    });
   });
 
   // GET /api/xauusd/candles?symbol=XAUUSD&timeframe=M15&limit=120
@@ -395,6 +380,137 @@ export function createXauusdRouter(): {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const payload = await registry.getCandles(tfRaw, limit, forceRefresh, symbol);
     res.json(payload);
+  });
+
+  // GET /api/xauusd/chart-overlays?symbol=XAUUSD&timeframe=M15&limit=120
+  router.get('/chart-overlays', async (req: Request, res: Response) => {
+    const symbol = resolveSymbolParam(req, res);
+    if (!symbol) return;
+    const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
+    if (!isValidTimeframe(tfRaw)) {
+      res.status(400).json({ error: `Invalid timeframe "${tfRaw}". Allowed values: ${TIMEFRAMES.join(', ')}.` });
+      return;
+    }
+    const rawLimit = Number.parseInt(String(req.query.limit ?? '120'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.max(20, Math.min(rawLimit, 300)) : 120;
+    const candlesResp = await registry.getCandles(tfRaw, limit, false, symbol);
+    const closedInfo = selectConfirmedClosedCandles(candlesResp.candles, tfRaw, Date.now());
+    const closed = closedInfo.closed;
+    const structure = closed.length >= 10 ? analyzeMarketStructure(closed, tfRaw) : null;
+    const marketPrice = closed.length > 0 ? closed[closed.length - 1].close : null;
+    const { supports, resistances } =
+      structure && closed.length >= 10
+        ? buildSupportResistanceZones([{ timeframe: tfRaw, candles: closed, structure }], marketPrice)
+        : { supports: [], resistances: [] };
+    res.json(
+      computeChartOverlays({
+        candles: candlesResp.candles,
+        timeframe: tfRaw,
+        dataStatus: candlesResp.status,
+        supports,
+        resistances,
+        structure,
+      }),
+    );
+  });
+
+  // GET /api/xauusd/stream?symbol=XAUUSD — Server-Sent Events stream for real-time ticks & status heartbeats
+  router.get('/stream', (req: Request, res: Response) => {
+    const streamSymbol = resolveSymbolParam(req, res);
+    if (!streamSymbol) return;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    const writeRaw = (chunk: string) => {
+      if (!closed && !res.writableEnded && !res.destroyed) {
+        try {
+          res.write(chunk);
+        } catch {
+          closed = true;
+        }
+      }
+    };
+    const sendEvent = (event: string, data: unknown) => {
+      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    writeRaw('retry: 4000\n\n');
+    const active = registry.selectActiveQuoteProvider()?.describe();
+    const initTel = registry.getLiveTelemetry(streamSymbol);
+    const initDiag = registry.getWsDiagnostics();
+    sendEvent('status', {
+      symbol: streamSymbol,
+      status: initTel.status,
+      displayState: mapFeedStatusToDisplayState(initTel.status),
+      provider: active?.name ?? 'None configured',
+      wsState: registry.getWsState(),
+      wsSubscribed: initDiag.subscribedSymbols.includes(streamSymbol),
+      wsSubscribedSymbols: initDiag.subscribedSymbols,
+      wsTicksReceived: initDiag.ticksReceived,
+      wsLastError: initDiag.lastError,
+      lastTickPrice: initTel.lastTickPrice,
+      lastTickSourceUtc: initTel.lastTickSourceUtc,
+      lastTickReceivedUtc: initTel.lastTickReceivedUtc,
+      serverTimeUtc: formatDualTimestamp(Date.now()).utc,
+    });
+
+    const onTick = (quote: XauusdQuote) => {
+      if (quote.symbol === streamSymbol) {
+        sendEvent('tick', quote);
+      }
+    };
+    registry.on('tick', onTick);
+
+    const heartbeat = setInterval(() => {
+      const tel = registry.getLiveTelemetry(streamSymbol);
+      const diag = registry.getWsDiagnostics();
+      sendEvent('heartbeat', {
+        symbol: streamSymbol,
+        status: tel.status,
+        displayState: mapFeedStatusToDisplayState(tel.status),
+        wsState: registry.getWsState(),
+        wsSubscribed: diag.subscribedSymbols.includes(streamSymbol),
+        wsSubscribedSymbols: diag.subscribedSymbols,
+        wsTicksReceived: diag.ticksReceived,
+        wsLastError: diag.lastError,
+        lastTickPrice: tel.lastTickPrice,
+        lastTickSourceUtc: tel.lastTickSourceUtc,
+        lastTickReceivedUtc: tel.lastTickReceivedUtc,
+        serverTimeUtc: formatDualTimestamp(Date.now()).utc,
+      });
+    }, 10_000);
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      registry.off('tick', onTick);
+    };
+    req.on('close', cleanup);
+    res.on('error', cleanup);
+  });
+
+  // Freemium model: all authenticated FREE, AD_FREE, and ADMIN users may access analysis, history, news & account tools
+  router.use(requireAuth);
+
+  // POST /api/xauusd/ws-subscribe — prioritize active symbol on the single WS socket (within plan limit)
+  router.post('/ws-subscribe', (req: Request, res: Response) => {
+    const raw = typeof req.body?.symbol === 'string' ? req.body.symbol : '';
+    const check = validateSupportedSymbol(raw);
+    if (!check.valid) {
+      res.status(400).json({ error: check.reason, allowedInstruments: SUPPORTED_SYMBOL_LIST });
+      return;
+    }
+    const subscribed = registry.requestWsSymbol(check.canonical);
+    res.json({
+      symbol: check.canonical,
+      subscribed,
+      wsDiagnostics: registry.getWsDiagnostics(),
+    });
   });
 
   // GET /api/xauusd/history
@@ -557,37 +673,7 @@ export function createXauusdRouter(): {
     });
   });
 
-  // GET /api/xauusd/chart-overlays?symbol=XAUUSD&timeframe=M15&limit=120
-  router.get('/chart-overlays', async (req: Request, res: Response) => {
-    const symbol = resolveSymbolParam(req, res);
-    if (!symbol) return;
-    const tfRaw = typeof req.query.timeframe === 'string' ? req.query.timeframe.toUpperCase() : 'M15';
-    if (!isValidTimeframe(tfRaw)) {
-      res.status(400).json({ error: `Invalid timeframe "${tfRaw}". Allowed values: ${TIMEFRAMES.join(', ')}.` });
-      return;
-    }
-    const rawLimit = Number.parseInt(String(req.query.limit ?? '120'), 10);
-    const limit = Number.isFinite(rawLimit) ? Math.max(20, Math.min(rawLimit, 300)) : 120;
-    const candlesResp = await registry.getCandles(tfRaw, limit, false, symbol);
-    const closedInfo = selectConfirmedClosedCandles(candlesResp.candles, tfRaw, Date.now());
-    const closed = closedInfo.closed;
-    const structure = closed.length >= 10 ? analyzeMarketStructure(closed, tfRaw) : null;
-    const marketPrice = closed.length > 0 ? closed[closed.length - 1].close : null;
-    const { supports, resistances } =
-      structure && closed.length >= 10
-        ? buildSupportResistanceZones([{ timeframe: tfRaw, candles: closed, structure }], marketPrice)
-        : { supports: [], resistances: [] };
-    res.json(
-      computeChartOverlays({
-        candles: candlesResp.candles,
-        timeframe: tfRaw,
-        dataStatus: candlesResp.status,
-        supports,
-        resistances,
-        structure,
-      }),
-    );
-  });
+  // (GET /api/xauusd/chart-overlays moved above requireAuth as public read-only market data)
 
   // GET /api/xauusd/signals-history — immutable analyses + separate tracking statuses & observed stats
   router.get('/signals-history', (req: Request, res: Response) => {
@@ -618,85 +704,7 @@ export function createXauusdRouter(): {
     res.json(updated);
   });
 
-  // GET /api/xauusd/stream?symbol=XAUUSD — Server-Sent Events stream for real-time ticks & status heartbeats
-  router.get('/stream', (req: Request, res: Response) => {
-    const streamSymbol = resolveSymbolParam(req, res);
-    if (!streamSymbol) return;
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-
-    let closed = false;
-    const writeRaw = (chunk: string) => {
-      if (!closed && !res.writableEnded && !res.destroyed) {
-        try {
-          res.write(chunk);
-        } catch {
-          closed = true;
-        }
-      }
-    };
-    const sendEvent = (event: string, data: unknown) => {
-      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-
-    writeRaw('retry: 4000\n\n');
-    const active = registry.selectActiveQuoteProvider()?.describe();
-    const initTel = registry.getLiveTelemetry(streamSymbol);
-    const initDiag = registry.getWsDiagnostics();
-    sendEvent('status', {
-      symbol: streamSymbol,
-      status: initTel.status,
-      displayState: mapFeedStatusToDisplayState(initTel.status),
-      provider: active?.name ?? 'None configured',
-      wsState: registry.getWsState(),
-      wsSubscribed: initDiag.subscribedSymbols.includes(streamSymbol),
-      wsSubscribedSymbols: initDiag.subscribedSymbols,
-      wsTicksReceived: initDiag.ticksReceived,
-      wsLastError: initDiag.lastError,
-      lastTickPrice: initTel.lastTickPrice,
-      lastTickSourceUtc: initTel.lastTickSourceUtc,
-      lastTickReceivedUtc: initTel.lastTickReceivedUtc,
-      serverTimeUtc: formatDualTimestamp(Date.now()).utc,
-    });
-
-    const onTick = (quote: XauusdQuote) => {
-      if (quote.symbol === streamSymbol) {
-        sendEvent('tick', quote);
-      }
-    };
-    registry.on('tick', onTick);
-
-    const heartbeat = setInterval(() => {
-      const tel = registry.getLiveTelemetry(streamSymbol);
-      const diag = registry.getWsDiagnostics();
-      sendEvent('heartbeat', {
-        symbol: streamSymbol,
-        status: tel.status,
-        displayState: mapFeedStatusToDisplayState(tel.status),
-        wsState: registry.getWsState(),
-        wsSubscribed: diag.subscribedSymbols.includes(streamSymbol),
-        wsSubscribedSymbols: diag.subscribedSymbols,
-        wsTicksReceived: diag.ticksReceived,
-        wsLastError: diag.lastError,
-        lastTickPrice: tel.lastTickPrice,
-        lastTickSourceUtc: tel.lastTickSourceUtc,
-        lastTickReceivedUtc: tel.lastTickReceivedUtc,
-        serverTimeUtc: formatDualTimestamp(Date.now()).utc,
-      });
-    }, 10_000);
-
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(heartbeat);
-      registry.off('tick', onTick);
-    };
-    req.on('close', cleanup);
-    res.on('error', cleanup);
-  });
+  // (GET /api/xauusd/stream moved above requireAuth as public read-only live SSE feed)
 
   return {
     router,

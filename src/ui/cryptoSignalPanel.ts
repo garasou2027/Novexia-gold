@@ -21,6 +21,7 @@ import {
   type BinanceTimeframe,
 } from '../binance/types.ts';
 import { binanceApi } from '../services/binanceApi.ts';
+import { CryptoMarketStore, type HonestLiveState } from '../services/marketStores.ts';
 import { NetworkRequestError } from '../config/apiConfig.ts';
 import { formatCryptoPrice, formatQuoteVolume } from './assetSelector.ts';
 import { el } from './dom.ts';
@@ -57,22 +58,22 @@ function computeVwapPoints(candles: BinanceCandleDto[]): Array<{ time: UTCTimest
   return out;
 }
 
-function badgeClassesForState(state: BinanceConnectionState): string {
+function badgeClassesForHonestState(state: HonestLiveState): string {
   switch (state) {
     case 'LIVE':
       return 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#4ADE80]';
     case 'DATA DELAYED':
-    case 'REST_FALLBACK':
       return 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FCD34D]';
-    case 'RATE_LIMITED':
-    case 'DISCONNECTED':
+    case 'CONNECTION ERROR':
       return 'bg-[#EF4444]/15 border-[#EF4444]/40 text-[#FCA5A5]';
+    case 'RECONNECTING':
     default:
       return 'bg-[#38BDF8]/15 border-[#38BDF8]/40 text-[#7DD3FC]';
   }
 }
 
 export class CryptoSignalPanelController {
+  private readonly store: CryptoMarketStore;
   private host: HTMLElement | null = null;
   private pair: BinancePairDto | null = null;
   private symbol = 'BTCUSDT';
@@ -88,9 +89,14 @@ export class CryptoSignalPanelController {
   private loadingChart = false;
   private cooldownUntilMs = 0;
   private cooldownTimer: number | null = null;
+  private watchdogTimer: number | null = null;
   private unsubscribeStream: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
+
+  constructor(store?: CryptoMarketStore) {
+    this.store = store ?? new CryptoMarketStore();
+  }
 
   // Chart refs
   private chartEl: HTMLElement | null = null;
@@ -119,6 +125,9 @@ export class CryptoSignalPanelController {
     this.livePrice = pair.price;
     this.signal = null;
     this.signalError = null;
+    this.store.resetPairState(pair);
+    this.store.timeframe = tf;
+    this.startWatchdog();
     this.renderShell();
     await this.loadKlinesAndSubscribe();
   }
@@ -132,6 +141,7 @@ export class CryptoSignalPanelController {
     this.signalError = null;
     this.lastError = null;
     this.connectionState = 'CONNECTING';
+    this.store.resetPairState(pair);
     this.renderShell();
     await this.loadKlinesAndSubscribe();
   }
@@ -139,17 +149,46 @@ export class CryptoSignalPanelController {
   async setTimeframe(tf: BinanceTimeframe): Promise<void> {
     if (this.timeframe === tf) return;
     this.timeframe = tf;
+    this.store.timeframe = tf;
     this.signal = null;
     this.signalError = null;
     this.connectionState = 'CONNECTING';
+    this.store.wsState = 'CONNECTING';
     this.renderShell();
     await this.loadKlinesAndSubscribe();
+  }
+
+  disconnectStream(): void {
+    this.unsubscribeStream?.();
+    this.unsubscribeStream = null;
+    this.connectionState = 'DISCONNECTED';
+    this.store.wsState = 'DISCONNECTED';
+    this.updateStateBadge();
+  }
+
+  reconnectStream(): void {
+    if (this.disposed) return;
+    this.connectionState = 'RECONNECTING';
+    this.store.wsState = 'RECONNECTING';
+    this.updateStateBadge();
+    void this.loadKlinesAndSubscribe();
+  }
+
+  private startWatchdog(): void {
+    if (this.watchdogTimer !== null) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = window.setInterval(() => {
+      if (!this.disposed) this.updateStateBadge();
+    }, 10_000);
   }
 
   dispose(): void {
     this.disposed = true;
     this.unsubscribeStream?.();
     this.unsubscribeStream = null;
+    if (this.watchdogTimer !== null) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
     if (this.cooldownTimer !== null) {
       clearInterval(this.cooldownTimer);
       this.cooldownTimer = null;
@@ -211,6 +250,15 @@ export class CryptoSignalPanelController {
       this.candles = [...res.candles];
       this.livePrice = res.ticker?.price ?? res.candles.at(-1)?.close ?? this.livePrice;
       this.connectionState = res.connectionState;
+      this.store.klines = res;
+      this.store.candles = this.candles;
+      this.store.wsState = res.connectionState;
+      if (res.connectionState === 'LIVE' && !res.stale && !res.delayed) {
+        this.store.recordFreshData(this.livePrice, res.connectionState);
+      } else {
+        this.store.livePrice = this.livePrice;
+        this.store.lastDataReceivedAtMs = res.stale ? null : Date.now();
+      }
       this.loadingChart = false;
       this.updateHeaderValues();
       this.updateStateBadge();
@@ -220,6 +268,8 @@ export class CryptoSignalPanelController {
       this.loadingChart = false;
       this.lastError = err instanceof Error ? err.message : 'Unable to fetch Binance OHLCV candles.';
       this.connectionState = 'DISCONNECTED';
+      this.store.wsState = 'DISCONNECTED';
+      this.store.lastError = this.lastError;
       this.updateStateBadge();
       this.renderSignalCard();
       return;
@@ -231,6 +281,7 @@ export class CryptoSignalPanelController {
         if (this.disposed || ev.symbol !== this.symbol) return;
         this.livePrice = ev.price;
         this.connectionState = ev.connectionState;
+        this.store.recordFreshData(ev.price, ev.connectionState);
         this.updateHeaderValues();
         this.updateStateBadge();
         // Smoothly update live candle close if candle exists
@@ -256,6 +307,7 @@ export class CryptoSignalPanelController {
         if (this.disposed || ev.symbol !== this.symbol || ev.timeframe !== this.timeframe) return;
         this.connectionState = ev.connectionState;
         this.livePrice = ev.candle.close;
+        this.store.recordFreshData(ev.candle.close, ev.connectionState);
         this.upsertCandle(ev.candle);
         this.updateHeaderValues();
         this.updateStateBadge();
@@ -263,12 +315,17 @@ export class CryptoSignalPanelController {
       onStatus: (ev) => {
         if (this.disposed) return;
         this.connectionState = ev.connectionState;
-        if (ev.lastError) this.lastError = ev.lastError;
+        this.store.wsState = ev.connectionState;
+        if (ev.lastError) {
+          this.lastError = ev.lastError;
+          this.store.lastError = ev.lastError;
+        }
         this.updateStateBadge();
       },
       onError: () => {
         if (this.disposed) return;
         this.connectionState = 'RECONNECTING';
+        this.store.wsState = 'RECONNECTING';
         this.updateStateBadge();
       },
     });
@@ -439,8 +496,12 @@ export class CryptoSignalPanelController {
 
   private updateStateBadge(): void {
     if (!this.stateBadgeEl) return;
-    this.stateBadgeEl.className = `text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full border ${badgeClassesForState(this.connectionState)}`;
-    this.stateBadgeEl.textContent = this.loadingChart ? 'LOADING…' : this.connectionState;
+    const honestState: HonestLiveState = this.loadingChart
+      ? 'RECONNECTING'
+      : this.store.getDisplayState();
+    this.stateBadgeEl.className = `text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full border ${badgeClassesForHonestState(honestState)}`;
+    this.stateBadgeEl.textContent = this.loadingChart ? 'RECONNECTING…' : honestState;
+    this.stateBadgeEl.setAttribute('data-live-state', honestState);
   }
 
   private syncGenerateButton(): void {

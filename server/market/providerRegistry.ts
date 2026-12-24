@@ -458,11 +458,22 @@ export class MarketDataRegistry extends EventEmitter {
   }
 
   describeAll(): ProviderDescriptor[] {
+    const td = this.providers.twelvedata.describe();
+    if (this.twelveData.isConfigured()) {
+      const tel = this.getLiveTelemetry(DEFAULT_INSTRUMENT_SYMBOL);
+      if (tel.lastTickEndpoint === 'websocket' && (tel.status === 'LIVE' || tel.status === 'DATA DELAYED' || tel.status === 'STALE')) {
+        td.status = tel.status;
+        td.lastCheckedUtc = tel.lastTickReceivedUtc ?? td.lastCheckedUtc;
+      }
+      if (this.wsManager.getState() === 'error') {
+        td.lastError = this.wsManager.getDiagnostics().lastError ?? td.lastError;
+      }
+    }
     if (this.config.marketDataMode === 'twelvedata') {
-      return [this.providers.twelvedata.describe()];
+      return [td];
     }
     return [
-      this.providers.twelvedata.describe(),
+      td,
       this.providers.goldapi.describe(),
       this.providers.alphavantage.describe(),
     ];

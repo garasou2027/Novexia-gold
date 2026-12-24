@@ -86,16 +86,27 @@ export function renderSignalGeneratorView(options: {
     'div',
     'inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.2em] text-[#F0D98A] mb-3',
   );
+  const eyebrowText =
+    options.wsState === 'connecting'
+      ? `XAUUSD · RECONNECTING · WS CONNECTING`
+      : options.feedStatus === 'LIVE'
+        ? `XAUUSD · LIVE · WS ${options.wsState.toUpperCase()}`
+        : options.feedStatus === 'DATA DELAYED'
+          ? `XAUUSD · DATA DELAYED · WS ${options.wsState.toUpperCase()}`
+          : `XAUUSD · CONNECTION ERROR · WS ${options.wsState.toUpperCase()}`;
   const liveDotColor =
-    options.feedStatus === 'LIVE'
-      ? 'bg-[#10B981]'
-      : options.feedStatus === 'DATA DELAYED'
-        ? 'bg-[#F59E0B]'
-        : 'bg-[#EF4444]';
-  eyebrow.append(
-    el('span', `w-2 h-2 rounded-full ${liveDotColor} ${options.feedStatus === 'LIVE' ? 'animate-pulse' : ''}`),
-    el('span', '', `XAUUSD · ${options.feedStatus === 'LIVE' ? 'LIVE' : options.feedStatus === 'DATA DELAYED' ? 'DELAYED' : 'DISCONNECTED'} · WS ${options.wsState.toUpperCase()}`),
-  );
+    options.wsState === 'connecting'
+      ? 'bg-[#38BDF8]'
+      : options.feedStatus === 'LIVE'
+        ? 'bg-[#10B981]'
+        : options.feedStatus === 'DATA DELAYED'
+          ? 'bg-[#F59E0B]'
+          : 'bg-[#EF4444]';
+  const dotEl = el('span', `w-2 h-2 rounded-full ${liveDotColor} ${options.feedStatus === 'LIVE' && options.wsState === 'connected' ? 'animate-pulse' : ''}`);
+  dotEl.setAttribute('data-gold-live-dot', '1');
+  const labelEl = el('span', '', eyebrowText);
+  labelEl.setAttribute('data-gold-live-label', '1');
+  eyebrow.append(dotEl, labelEl);
 
   heroInner.append(
     eyebrow,
@@ -179,13 +190,15 @@ export function renderSignalGeneratorView(options: {
         : verdict === 'NO TRADE'
           ? 'text-[#F59E0B]'
           : 'text-[#E6E9EF]';
+  const corePriceEl = el(
+    'span',
+    'font-mono text-xs tabular-nums text-[#E6E9EF] mt-0.5',
+    options.livePrice !== null ? fmt(options.livePrice) : '—',
+  );
+  corePriceEl.setAttribute('data-gold-live-price', '1');
   core.append(
     el('span', `font-[Manrope] text-lg sm:text-xl font-extrabold tracking-tight ${coreColor}`, coreLabel),
-    el(
-      'span',
-      'font-mono text-xs tabular-nums text-[#E6E9EF] mt-0.5',
-      options.livePrice !== null ? fmt(options.livePrice) : '—',
-    ),
+    corePriceEl,
     el('span', 'text-[10px] font-mono text-[#6E788A] mt-0.5', options.timeframe),
   );
   radarWrap.appendChild(core);
