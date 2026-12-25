@@ -77,7 +77,7 @@ export function renderWelcomeScreen(options: {
       'Status & GOLD',
       isAdmin
         ? 'ADMIN · UNLIMITED'
-        : `${session.subscription.isAdFreeLifetime ? 'AD-FREE' : 'STANDARD'} · ${options.goldBalance} GOLD`,
+        : `${session.subscription.isPremiumActive ? 'PREMIUM' : 'STANDARD'} · ${options.goldBalance} GOLD`,
       'text-[#F0D98A]',
     ),
   );

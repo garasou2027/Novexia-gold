@@ -282,10 +282,16 @@ export const saasApi = {
   submitManualPaymentRequest(
     network: UsdtNetwork,
     txId: string,
+    extra?: { senderWalletAddress?: string; submittedAmountUsdt?: number },
   ): Promise<{ request: ManualPaymentRequestDto; subscription: SubscriptionDto; message: string }> {
     return saasFetch('/api/saas/payments/manual-requests', {
       method: 'POST',
-      body: JSON.stringify({ network, txId }),
+      body: JSON.stringify({
+        network,
+        txId,
+        ...(extra?.senderWalletAddress ? { senderWalletAddress: extra.senderWalletAddress } : {}),
+        ...(typeof extra?.submittedAmountUsdt === 'number' ? { submittedAmountUsdt: extra.submittedAmountUsdt } : {}),
+      }),
     });
   },
 
@@ -539,6 +545,10 @@ export const saasApi = {
     return saasFetch('/api/saas/admin/app-settings/uploaded-apk', {
       method: 'DELETE',
     });
+  },
+
+  getPublicAdMobConfig(): Promise<{ adMob: PublicAdMobConfigDto }> {
+    return saasFetch('/api/saas/admob/config');
   },
 
   getAdminAdMobSettings(): Promise<{

@@ -3,7 +3,7 @@ import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { syncManualPaymentRequestToFirestore } from '../services/firestoreSync.ts';
 import {
-  AD_FREE_PRICE_USD,
+  PREMIUM_PRICE_USD,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
   type SubscriptionDto,
@@ -52,25 +52,43 @@ export function renderPaymentView(options: {
   // Header
   const head = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-r from-[#11151E] to-[#0B0E14] p-6 flex flex-wrap items-center justify-between gap-4');
   const hLeft = el('div', 'space-y-1');
-  const isAdFree = Boolean(options.subscription.isAdFreeLifetime);
+  const isPremium = Boolean(options.subscription.isPremiumActive);
+  const isExpired = options.subscription.status === 'EXPIRED';
   hLeft.append(
-    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', t('pay.eyebrow')),
-    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', t('pay.title', { price: AD_FREE_PRICE_USD })),
-    el('p', 'text-xs text-[#94A3B8]', t('pay.subtitle')),
+    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'NOVEXIA GOLD IA PREMIUM'),
+    el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', `Subscribe · ${PREMIUM_PRICE_USD} USDT / 30 Days`),
+    el('p', 'text-xs text-[#94A3B8]', 'Unlock professional XAUUSD AI signals (BUY / SELL / WAIT, Entry, SL, TP1–TP3, multi-timeframe analysis & dashboard).'),
   );
   const hRight = el('div', 'flex flex-col items-end gap-1');
   hRight.append(
     el(
       'span',
-      `px-3 py-1 rounded-full text-xs font-semibold border ${isAdFree ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'}`,
-      isAdFree ? t('pay.activeDays') : 'FREE',
+      `px-3 py-1 rounded-full text-xs font-semibold border ${
+        isPremium
+          ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]'
+          : isExpired
+            ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
+            : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]'
+      }`,
+      isPremium
+        ? options.subscription.isAdFreeLifetime
+          ? 'ACTIVE (LEGACY)'
+          : `PREMIUM ACTIVE · ${options.subscription.daysRemaining}d left`
+        : isExpired
+          ? 'EXPIRED — RENEW (25 USDT)'
+          : options.subscription.status === 'PENDING_PAYMENT'
+            ? 'PENDING VERIFICATION'
+            : 'SUBSCRIPTION REQUIRED',
     ),
   );
-  if (isAdFree) {
-    hRight.append(el('span', 'text-[11px] font-mono text-[#6EE7B7]', t('pay.expires')));
-    if (options.subscription.purchasedAtUtc) {
-      hRight.append(el('span', 'text-[10px] font-mono text-[#94A3B8]', `${t('prof.start')}: ${options.subscription.purchasedAtUtc}`));
-    }
+  if (isPremium && options.subscription.expiresAtUtc) {
+    hRight.append(el('span', 'text-[11px] font-mono text-[#6EE7B7]', `Expires: ${options.subscription.expiresAtUtc.slice(0, 10)}`));
+  }
+  if (options.onBackDashboard && isPremium) {
+    const dashBtn = el('button', 'mt-1 px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold cursor-pointer', 'Open Dashboard →');
+    dashBtn.type = 'button';
+    dashBtn.addEventListener('click', options.onBackDashboard);
+    hRight.appendChild(dashBtn);
   }
   head.append(hLeft, hRight);
   wrap.appendChild(head);
@@ -153,12 +171,12 @@ export function renderPaymentView(options: {
   const mHead = el('div', 'flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.08]');
   const mTitle = el('div', 'space-y-0.5');
   mTitle.append(
-    el('h2', 'font-[Manrope] text-base font-extrabold text-white', t('pay.manualTitle')),
-    el('p', 'text-xs text-[#94A3B8]', t('pay.manualSub')),
+    el('h2', 'font-[Manrope] text-base font-extrabold text-white', 'Submit USDT Payment Proof (On-Chain Verified)'),
+    el('p', 'text-xs text-[#94A3B8]', 'Send exactly 25 USDT on a configured network, then submit all 4 fields below. Access activates only after blockchain confirmation and admin validation.'),
   );
   mHead.append(
     mTitle,
-    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', t('pay.perMonth', { price: AD_FREE_PRICE_USD })),
+    el('span', 'px-3 py-1 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-xs font-extrabold whitespace-nowrap', `${PREMIUM_PRICE_USD} USDT / 30 days`),
   );
   manualCard.appendChild(mHead);
 
@@ -218,47 +236,80 @@ export function renderPaymentView(options: {
     }
   });
 
+  const senderWalletInput = document.createElement('input');
+  senderWalletInput.type = 'text';
+  senderWalletInput.placeholder = 'Your sending wallet address (TRC20 / BEP20 / ERC20)';
+  senderWalletInput.className = 'w-full px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs font-mono text-white placeholder-[#64748B] focus:outline-none focus:border-[#D4AF37]';
+
+  const amountInput = document.createElement('input');
+  amountInput.type = 'number';
+  amountInput.step = '0.01';
+  amountInput.min = String(PREMIUM_PRICE_USD);
+  amountInput.value = String(PREMIUM_PRICE_USD);
+  amountInput.placeholder = '25.00';
+  amountInput.className = 'w-full px-3 py-2.5 rounded-lg bg-[#06080D] border border-white/[0.14] text-xs font-mono text-white placeholder-[#64748B] focus:outline-none focus:border-[#D4AF37]';
+
   const mForm = document.createElement('form');
   mForm.className = 'space-y-3';
   const mTopGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-3');
   const netFld = el('div', 'space-y-1');
-  netFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', t('pay.networkLabel')), manualNetSelect);
+  netFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', '1. Payment Network'), manualNetSelect);
 
   const addrFld = el('div', 'space-y-1');
-  addrFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', t('pay.adminWalletLabel')));
+  addrFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', 'Receiving Wallet Address (exact)'));
   const addrInputRow = el('div', 'flex gap-2');
   addrInputRow.append(walletDisplay, copyWalletBtn);
   addrFld.appendChild(addrInputRow);
 
   mTopGrid.append(netFld, addrFld);
 
+  const mMidGrid = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-3');
+  const senderFld = el('div', 'space-y-1');
+  senderFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', '2. Sending Wallet Address'), senderWalletInput);
+
+  const amtFld = el('div', 'space-y-1');
+  amtFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', '3. Payment Amount (USDT — minimum 25 USDT)'), amountInput);
+  mMidGrid.append(senderFld, amtFld);
+
   const txFld = el('div', 'space-y-1');
-  txFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', t('pay.txIdLabel')));
+  txFld.append(el('label', 'text-xs text-[#CBD5E1] font-medium', '4. Transaction Hash (TXID)'));
   const txSubmitRow = el('div', 'flex flex-col sm:flex-row gap-2');
   const sendProofBtn = el(
     'button',
     'px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold hover:bg-[#E5C65C] transition cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed',
-    t('pay.sendProof'),
+    'Submit Payment Proof',
   );
   sendProofBtn.type = 'submit';
   sendProofBtn.disabled = configuredNets.length === 0;
   txSubmitRow.append(txIdInput, sendProofBtn);
   txFld.appendChild(txSubmitRow);
 
-  mForm.append(mTopGrid, txFld);
+  mForm.append(mTopGrid, mMidGrid, txFld);
   mForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const txVal = txIdInput.value.trim();
+    const senderVal = senderWalletInput.value.trim();
+    const amountVal = Number(amountInput.value);
     const netVal = manualNetSelect.value as UsdtNetwork;
+    if (!senderVal) {
+      showFeedback('err', 'Please enter the sending wallet address you paid from.');
+      return;
+    }
+    if (!Number.isFinite(amountVal) || amountVal < PREMIUM_PRICE_USD) {
+      showFeedback('err', `Minimum required payment is exactly ${PREMIUM_PRICE_USD} USDT.`);
+      return;
+    }
     if (!txVal) {
       showFeedback('err', t('pay.txRequired'));
       return;
     }
     sendProofBtn.disabled = true;
-    sendProofBtn.textContent = t('pay.sending');
+    sendProofBtn.textContent = 'Submitting & checking chain…';
     try {
-      const res = await saasApi.submitManualPaymentRequest(netVal, txVal);
-      // Mirror to Cloud Firestore if user has a verified Firebase Auth session (non-blocking)
+      const res = await saasApi.submitManualPaymentRequest(netVal, txVal, {
+        senderWalletAddress: senderVal,
+        submittedAmountUsdt: amountVal,
+      });
       void syncManualPaymentRequestToFirestore({
         requestId: res.request.id,
         userName: options.userName ?? res.request.userName,
@@ -267,13 +318,15 @@ export function renderPaymentView(options: {
         txId: res.request.txId,
       });
       txIdInput.value = '';
-      showFeedback('warn', t('pay.submittedPending'));
+      senderWalletInput.value = '';
+      amountInput.value = String(PREMIUM_PRICE_USD);
+      showFeedback('warn', 'Payment proof submitted. Access will unlock after on-chain verification and admin approval.');
       options.onManualRequestSubmitted(res.request, res.subscription);
     } catch (err) {
       showFeedback('err', err instanceof Error ? err.message : t('common.error'));
     } finally {
       sendProofBtn.disabled = configuredNets.length === 0;
-      sendProofBtn.textContent = t('pay.sendProof');
+      sendProofBtn.textContent = 'Submit Payment Proof';
     }
   });
   manualCard.appendChild(mForm);
@@ -281,32 +334,38 @@ export function renderPaymentView(options: {
   // Client's own submitted manual payment requests
   if (options.manualRequests.length > 0) {
     const reqList = el('div', 'pt-3 border-t border-white/[0.08] space-y-2');
-    reqList.appendChild(el('h3', 'text-xs font-bold uppercase tracking-wider text-[#94A3B8]', t('pay.myRequests')));
+    reqList.appendChild(el('h3', 'text-xs font-bold uppercase tracking-wider text-[#94A3B8]', 'Your Submitted Payment Requests'));
     for (const r of options.manualRequests) {
       const badge = manualStatusBadge(r.status);
       const item = el('div', 'rounded-xl bg-[#06080D]/90 border border-white/[0.08] p-3.5 text-xs space-y-1.5');
       const rTop = el('div', 'flex flex-wrap items-center justify-between gap-2');
       rTop.append(
-        el('span', 'font-bold text-white', `${r.amountUsdt.toFixed(2)} USDT · ${r.chainName}`),
+        el('span', 'font-bold text-white', `${(r.submittedAmountUsdt ?? r.amountUsdt).toFixed(2)} USDT · ${r.chainName}`),
         el('span', `px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${badge.cls}`, badge.label),
       );
       item.append(
         rTop,
-        el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID : ${r.txId}`),
-        el('div', 'text-[10px] font-mono text-[#64748B]', t('pay.sentOn', { date: r.createdAtUtc })),
+        el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID: ${r.txId}`),
+      );
+      if (r.senderWalletAddress) {
+        item.appendChild(el('div', 'font-mono text-[10px] text-[#64748B] break-all', `From: ${r.senderWalletAddress}`));
+      }
+      item.append(
+        el('div', `text-[10px] font-semibold ${r.chainVerified ? 'text-[#6EE7B7]' : 'text-[#CBD5E1]'}`, `Chain check: ${r.chainCheckStatus} · ${r.chainCheckSummary}`),
+        el('div', 'text-[10px] font-mono text-[#64748B]', `Submitted: ${r.createdAtUtc}`),
       );
       if (r.status === 'APPROVED') {
         item.appendChild(
-          el('div', 'text-[11px] text-[#6EE7B7]', t('pay.activeFromTo', { start: r.subscriptionStartAtUtc ?? r.reviewedAtUtc ?? '—' })),
+          el('div', 'text-[11px] text-[#6EE7B7]', `PREMIUM active from ${r.subscriptionStartAtUtc?.slice(0, 10) ?? '—'} to ${r.subscriptionExpiresAtUtc?.slice(0, 10) ?? '—'}`),
         );
       }
       if (r.status === 'REJECTED' && r.rejectionReason) {
         item.appendChild(
-          el('div', 'text-[11px] text-[#FCA5A5]', t('pay.rejectReason', { reason: r.rejectionReason })),
+          el('div', 'text-[11px] text-[#FCA5A5]', `Rejection reason: ${r.rejectionReason}`),
         );
       }
       if (r.explorerTxUrl) {
-        const ex = el('a', 'inline-block text-[11px] font-semibold text-[#F0D98A] hover:underline', t('pay.viewExplorer'));
+        const ex = el('a', 'inline-block text-[11px] font-semibold text-[#F0D98A] hover:underline', 'View on Block Explorer ↗');
         ex.setAttribute('href', r.explorerTxUrl);
         ex.setAttribute('target', '_blank');
         ex.setAttribute('rel', 'noopener noreferrer');
@@ -390,10 +449,10 @@ export function renderPaymentView(options: {
 
     const instr = el('ul', 'text-xs text-[#CBD5E1] space-y-1 list-disc list-inside bg-[#06080D]/60 border border-white/[0.06] rounded-lg p-3');
     for (const line of [
-      `Envoyez uniquement le token officiel USDT sur le réseau ${inv.chainName}.`,
-      'Tout autre token ou mauvais réseau ne sera pas validé.',
-      'Collez ci-dessous l’identifiant unique (txHash) après votre envoi.',
-      'Votre accès NOVEXIA AD-FREE à vie (sans expiration) est activé dès validation.',
+      `Send only official USDT on the ${inv.chainName} network.`,
+      'Any other token, wrong network, or underpayment (< 25 USDT) will not activate access.',
+      'Paste the unique transaction hash (txHash) below after sending.',
+      'Your 30-day NOVEXIA GOLD IA PREMIUM subscription unlocks once verified on-chain.',
     ]) {
       instr.appendChild(el('li', '', line));
     }

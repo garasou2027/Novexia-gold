@@ -286,7 +286,7 @@ export function renderRewardedCreditsCard(options: {
       'p',
       'text-xs text-[#94A3B8] leading-relaxed',
       isAdFree
-        ? `AD-FREE lifetime active — ${freeLimit} free attempts/day reset at 00:00 Algeria time (${QUOTA_TIMEZONE}). Zero ads shown.`
+        ? `PREMIUM active — ${freeLimit} free attempts/day reset at 00:00 Algeria time (${QUOTA_TIMEZONE}). Zero ads shown.`
         : isAdminAdsDisabled
           ? `Advertisements are disabled on your account by an administrator. ${freeLimit} free attempts/day reset at 00:00 Algeria time (${QUOTA_TIMEZONE}).`
           : `${freeLimit} free signal attempts every day (resets at 00:00 ${QUOTA_TIMEZONE}) + up to ${bonusCap} bonus attempts/day via verified rewarded ads. Failed signals never consume an attempt.`,

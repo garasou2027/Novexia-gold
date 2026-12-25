@@ -122,12 +122,12 @@ describe('Admin manual client ad removal (MANAGE CLIENT ADS)', () => {
     // Paid $15 lifetime AD-FREE purchase MUST remain untouched if admin disables then restores manual override
     store.adminUpdateSubscription(admin, c2.user.id, { action: 'GRANT_AD_FREE' }, t0 + 5000);
     const bobDisabled = store.setClientAdsDisabled(admin, c2.user.id, true, t0 + 6000);
-    assert.equal(bobDisabled?.isAdFreeLifetime, true);
+    assert.equal(bobDisabled?.adsEnabled, false);
     assert.equal(bobDisabled?.adStatus, 'ADS_DISABLED');
 
     const bobRestored = store.setClientAdsDisabled(admin, c2.user.id, false, t0 + 7000);
     assert.equal(bobRestored?.adminAdsDisabled, false);
-    assert.equal(bobRestored?.isAdFreeLifetime, true);
+    assert.equal(bobRestored?.adsEnabled, false);
     assert.equal(bobRestored?.adsEnabled, false); // Paid AD-FREE lifetime still protects user
     assert.equal(bobRestored?.adStatus, 'ADS_DISABLED');
 

@@ -110,14 +110,15 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 export function requireActivePremium(req: Request, res: Response, next: NextFunction): void {
   requireAuth(req, res, () => {
     const ctx = getReqAuth(req)!;
-    if (ctx.user.role === 'ADMIN' || ctx.subscription.isAdFreeLifetime) {
+    if (ctx.user.role === 'ADMIN' || ctx.subscription.isPremiumActive) {
       next();
       return;
     }
     res.status(402).json({
-      error: 'AD_FREE_REQUIRED',
+      error: 'PREMIUM_REQUIRED',
       subscriptionStatus: ctx.subscription.status,
-      message: 'Cette action nécessite NOVEXIA AD-FREE (15 USD — paiement unique à vie).',
+      priceUsdt: 25,
+      message: 'This action requires an active NOVEXIA GOLD IA PREMIUM subscription (25 USDT / 30 days).',
     });
   });
 }

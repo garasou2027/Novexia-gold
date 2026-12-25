@@ -226,8 +226,8 @@ class AdMobController {
     this.config = config ?? null;
     this.adminAdsDisabled = Boolean(userState.adminAdsDisabled);
     this.isPremiumActive = Boolean(userState.isAdFreeLifetime || userState.isPremiumActive);
-    if (this.adminAdsDisabled || this.isPremiumActive) {
-      // Strict ad-free policy: NEVER initialize AdMob SDK or preload any ad
+    if (!this.config || !this.config.enabled || this.adminAdsDisabled || this.isPremiumActive) {
+      // Master switch DISABLED or zero-ads entitlement: NEVER initialize AdMob SDK or request/display ads
       this.hideBannerInternal();
       this.emit();
       return;

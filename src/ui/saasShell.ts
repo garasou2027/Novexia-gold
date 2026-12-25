@@ -10,7 +10,6 @@ import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
 import { renderNotificationCenterPanel } from './notificationCenter.ts';
 import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
 import { createGoldCoinBadge, openUnlockSignalModal } from './goldCoin.ts';
-import { openAdFreeModal } from './adFreeModal.ts';
 import { renderAccountDeletionRequestView, renderPrivacyPolicyView } from './privacyAndDeletion.ts';
 import { renderNetworkErrorScreen } from './networkErrorScreen.ts';
 import {
@@ -289,24 +288,22 @@ export class NovexiaSaasShell {
     if (!this.session) return false;
     return (
       this.session.user.role === 'ADMIN' ||
+      Boolean(this.session.subscription.isPremiumActive) ||
       Boolean(this.session.subscription.isAdFreeLifetime) ||
       Boolean(this.session.subscription.adminAdsDisabled)
     );
   }
 
   private canAccessPremium(): boolean {
-    return Boolean(this.session);
+    if (!this.session) return false;
+    return this.session.user.role === 'ADMIN' || Boolean(this.session.subscription.isPremiumActive);
   }
 
   private showAdFreeModal(): void {
-    openAdFreeModal({
-      onProceedToPayment: () => {
-        this.disposeTerminal();
-        this.banner = null;
-        this.route = 'payment';
-        void this.loadPaymentState().then(() => this.render());
-      },
-    });
+    this.disposeTerminal();
+    this.banner = null;
+    this.route = 'payment';
+    void this.loadPaymentState().then(() => this.render());
   }
 
   private disposeTerminal(): void {
@@ -397,6 +394,20 @@ export class NovexiaSaasShell {
               }
             }
           }
+        }
+        // Dynamically sync global AdMob master switch across all connected users & APK without rebuild
+        try {
+          const adRes = await saasApi.getPublicAdMobConfig();
+          const prevEnabled = this.overview?.adMob?.enabled;
+          if (this.overview) {
+            this.overview = { ...this.overview, adMob: adRes.adMob };
+          }
+          if (prevEnabled !== adRes.adMob.enabled) {
+            this.syncAdPolicy();
+            this.syncMainBannerInPlace();
+          }
+        } catch {
+          // Keep last known server AdMob state if transient error
         }
         if (this.session.user.role === 'ADMIN') {
           const pRes = await saasApi.getAdminPendingCount();
@@ -604,14 +615,15 @@ export class NovexiaSaasShell {
 
   private syncAdPolicy(): void {
     const isAdmin = this.session?.user.role === 'ADMIN';
+    const isPremium = Boolean(this.session?.subscription.isPremiumActive);
     const isAdFreeLifetime = Boolean(this.session?.subscription.isAdFreeLifetime);
     const adminAdsDisabled = Boolean(this.session?.subscription.adminAdsDisabled);
     adMobService.configure(this.overview?.adMob ?? null, {
-      isPremiumActive: isAdmin || isAdFreeLifetime,
+      isPremiumActive: isAdmin || isPremium,
       isAdFreeLifetime,
       adminAdsDisabled,
     });
-    if (isAdmin || isAdFreeLifetime || adminAdsDisabled) {
+    if (!this.overview?.adMob?.enabled || isAdmin || isPremium || isAdFreeLifetime || adminAdsDisabled) {
       adMobService.hideBanner();
     }
   }
@@ -1064,18 +1076,18 @@ export class NovexiaSaasShell {
       return b;
     };
 
-    nav.appendChild(navBtn(t('bar.dashboard'), 'premium'));
-    if (!isAdmin && !isAdFree) {
+    if (this.canAccessPremium()) {
+      nav.appendChild(navBtn(t('bar.dashboard'), 'premium'));
+      nav.appendChild(navBtn(t('bar.renew'), 'payment'));
+    } else {
       const upgradeBtn = el(
         'button',
         'px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#D4AF37]/15 border border-[#D4AF37]/60 text-[#F0D98A] hover:bg-[#D4AF37] hover:text-[#06080D] transition cursor-pointer whitespace-nowrap',
-        t('bar.subscribe'),
+        'Subscribe · 25 USDT',
       );
       upgradeBtn.type = 'button';
       upgradeBtn.addEventListener('click', () => this.showAdFreeModal());
       nav.appendChild(upgradeBtn);
-    } else {
-      nav.appendChild(navBtn(t('bar.renew'), 'payment'));
     }
     nav.appendChild(navBtn(t('bar.profile'), 'profile'));
 
@@ -1450,7 +1462,7 @@ export class NovexiaSaasShell {
             this.syncAdPolicy();
             this.banner = {
               kind: 'ok',
-              text: 'Paiement USDT confirmé ! NOVEXIA AD-FREE est activé à vie sur votre compte.',
+              text: 'USDT payment verified! NOVEXIA GOLD IA PREMIUM (30 days) is now active on your account.',
             };
             this.route = 'premium';
             this.render();

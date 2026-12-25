@@ -6,6 +6,8 @@ import {
   EXTRA_CRYPTO_ASSETS,
   MAX_DAILY_AD_REWARDS,
   OFFICIAL_USDT_CONTRACTS,
+  PREMIUM_PRICE_USD,
+  SUBSCRIPTION_DURATION_DAYS,
   USDT_NETWORKS,
   type AccountStatus,
   type AdMobSettingsDto,
@@ -104,9 +106,9 @@ export function createSaasRouter(): Router {
     res.json({
       brand: 'NOVEXIA GOLD IA',
       instrument: 'XAUUSD — GOLD',
-      priceUsd: AD_FREE_PRICE_USD,
-      billingType: 'one_time_lifetime',
-      durationDays: null,
+      priceUsd: PREMIUM_PRICE_USD,
+      billingType: 'subscription_30d',
+      durationDays: SUBSCRIPTION_DURATION_DAYS,
       dailyFreeAttempts: DAILY_FREE_SIGNAL_ATTEMPTS,
       maxDailyAdRewards: MAX_DAILY_AD_REWARDS,
       networks: wallets.map((w) => ({
@@ -122,6 +124,12 @@ export function createSaasRouter(): Router {
       adMob: saasStore.getPublicAdMobConfig(),
       playStoreReadiness: 'IN_REVIEW_NOT_CERTIFIED',
     });
+  });
+
+  // Live public AdMob master switch config (synced across all web & APK clients without rebuild)
+  router.get('/admob/config', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ adMob: saasStore.getPublicAdMobConfig() });
   });
 
   // Public Official Android APK Download (NO login or subscription required)
@@ -518,9 +526,9 @@ export function createSaasRouter(): Router {
   router.get('/payments/networks', requireAuth, (_req: Request, res: Response) => {
     const wallets = saasStore.getWallets();
     res.json({
-      priceUsd: AD_FREE_PRICE_USD,
-      billingType: 'one_time_lifetime',
-      durationDays: null,
+      priceUsd: PREMIUM_PRICE_USD,
+      billingType: 'subscription_30d',
+      durationDays: SUBSCRIPTION_DURATION_DAYS,
       networks: wallets.map((w) => ({
         network: w.network,
         chainName: w.chainName,
@@ -561,34 +569,72 @@ export function createSaasRouter(): Router {
       return;
     }
 
+    const rawSender = sanitizeText(body.senderWalletAddress, 128);
+    if (rawSender) {
+      const senderCheck = validateWalletAddress(body.network, rawSender);
+      if (!senderCheck.valid) {
+        res.status(400).json({
+          error: 'INVALID_SENDER_WALLET',
+          message: senderCheck.reason || `Invalid sending wallet address for ${body.network}.`,
+        });
+        return;
+      }
+    }
+
+    let submittedAmountUsdt: number | null = PREMIUM_PRICE_USD;
+    if (body.submittedAmountUsdt !== undefined && body.submittedAmountUsdt !== null && body.submittedAmountUsdt !== '') {
+      const parsedAmount = Number(body.submittedAmountUsdt);
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        res.status(400).json({ error: 'INVALID_AMOUNT', message: 'Please enter a valid payment amount in USDT.' });
+        return;
+      }
+      if (parsedAmount < PREMIUM_PRICE_USD) {
+        res.status(400).json({
+          error: 'UNDERPAYMENT',
+          message: `Minimum required payment is exactly ${PREMIUM_PRICE_USD.toFixed(2)} USDT. Underpayments cannot activate PREMIUM.`,
+        });
+        return;
+      }
+      submittedAmountUsdt = parsedAmount;
+    }
+
     const created = saasStore.createManualPaymentRequest({
       userId: ctx.user.id,
       network: body.network,
       txId: txCheck.normalized,
+      senderWalletAddress: rawSender || null,
+      submittedAmountUsdt,
     });
     if ('error' in created) {
       if (created.error === 'NETWORK_UNAVAILABLE') {
         res.status(503).json({
           error: 'NETWORK_UNAVAILABLE',
-          message: `Le portefeuille ${body.network} n’est pas encore configuré par l’administrateur.`,
+          message: `The ${body.network} receiving wallet is not configured yet.`,
+        });
+        return;
+      }
+      if (created.error === 'UNDERPAYMENT') {
+        res.status(400).json({
+          error: 'UNDERPAYMENT',
+          message: `Payment amount must be at least ${PREMIUM_PRICE_USD.toFixed(2)} USDT.`,
         });
         return;
       }
       if (created.error === 'TX_ALREADY_USED') {
         res.status(409).json({
           error: 'TX_ALREADY_USED',
-          message: 'Ce TXID a déjà été utilisé pour activer un accès AD-FREE.',
+          message: 'This transaction hash has already been used for a PREMIUM subscription.',
         });
         return;
       }
       if (created.error === 'DUPLICATE_PENDING') {
         res.status(409).json({
           error: 'DUPLICATE_PENDING',
-          message: 'Une demande avec ce TXID est déjà en attente de validation.',
+          message: 'A request with this transaction hash is already pending verification.',
         });
         return;
       }
-      res.status(404).json({ error: 'USER_NOT_FOUND', message: 'Compte introuvable.' });
+      res.status(404).json({ error: 'USER_NOT_FOUND', message: 'Account not found.' });
       return;
     }
 
@@ -889,18 +935,32 @@ export function createSaasRouter(): Router {
     );
     if ('error' in result) {
       if (result.error === 'NOT_FOUND') {
-        res.status(404).json({ error: 'NOT_FOUND', message: 'Demande introuvable.' });
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Payment request not found.' });
         return;
       }
       if (result.error === 'REASON_REQUIRED') {
-        res.status(400).json({ error: 'REASON_REQUIRED', message: 'Veuillez indiquer le motif du refus (min. 3 caractères).' });
+        res.status(400).json({ error: 'REASON_REQUIRED', message: 'Please provide a rejection reason (min 3 characters).' });
+        return;
+      }
+      if (result.error === 'CHAIN_VERIFICATION_REQUIRED') {
+        res.status(409).json({
+          error: 'CHAIN_VERIFICATION_REQUIRED',
+          message: 'Cannot approve before the blockchain transaction is verified as CONFIRMED. Run on-chain verification first.',
+        });
+        return;
+      }
+      if (result.error === 'UNDERPAYMENT') {
+        res.status(409).json({
+          error: 'UNDERPAYMENT',
+          message: `Verified on-chain amount is below the required ${PREMIUM_PRICE_USD.toFixed(2)} USDT.`,
+        });
         return;
       }
       if (result.error === 'TX_ALREADY_USED') {
-        res.status(409).json({ error: 'TX_ALREADY_USED', message: 'Ce TXID a déjà été approuvé pour une autre demande.' });
+        res.status(409).json({ error: 'TX_ALREADY_USED', message: 'This transaction hash has already been approved for another request.' });
         return;
       }
-      res.status(409).json({ error: 'ALREADY_PROCESSED', message: 'Cette demande a déjà été traitée.' });
+      res.status(409).json({ error: 'ALREADY_PROCESSED', message: 'This request has already been processed.' });
       return;
     }
     res.json(result);

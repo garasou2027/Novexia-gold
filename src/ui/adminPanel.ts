@@ -317,7 +317,7 @@ export class AdminPanelController {
       { id: 'quant', label: 'QUANT INTELLIGENCE V2' },
       { id: 'updates', label: 'UPDATES MANAGER' },
       { id: 'app', label: t('adm.tabApp') },
-      { id: 'admob', label: t('adm.tabAdMob') },
+      { id: 'admob', label: 'MONETIZATION' },
       { id: 'deletions', label: t('adm.tabDeletions'), badge: this.pendingDeletionCount },
       { id: 'audit', label: t('adm.tabAudit') },
     ];
@@ -360,19 +360,14 @@ export class AdminPanelController {
       };
       kGrid.append(
         kpi('Total clients', String(this.stats.totalClients)),
-        kpi('Clients FREE', String(this.stats.freeClients), 'text-[#CBD5E1]'),
-        kpi('AD-FREE à vie', String(this.stats.adFreeClients), 'text-[#6EE7B7]'),
-        kpi('Demandes de paiement', String(this.stats.totalPaymentRequests)),
-        kpi('En attente', String(this.stats.pendingPayments), 'text-[#FCD34D]'),
-        kpi('Paiements validés', String(this.stats.approvedPayments), 'text-[#6EE7B7]'),
-        kpi('Paiements refusés', String(this.stats.rejectedPayments), 'text-[#FCA5A5]'),
-        kpi('Revenus totaux AD-FREE', `${this.stats.totalAdFreeRevenueUsdt.toFixed(2)} USDT`, 'text-[#F0D98A]'),
+        kpi('Non-subscribed / Expired', String(this.stats.freeClients), 'text-[#CBD5E1]'),
+        kpi('PREMIUM Active (incl. legacy)', String((this.stats as { premiumClients?: number }).premiumClients ?? this.stats.adFreeClients), 'text-[#6EE7B7]'),
+        kpi('Payment Requests', String(this.stats.totalPaymentRequests)),
+        kpi('Pending Review', String(this.stats.pendingPayments), 'text-[#FCD34D]'),
+        kpi('Approved Payments', String(this.stats.approvedPayments), 'text-[#6EE7B7]'),
+        kpi('Rejected Payments', String(this.stats.rejectedPayments), 'text-[#FCA5A5]'),
+        kpi('Total PREMIUM Revenue', `${((this.stats as { totalPremiumRevenueUsdt?: number }).totalPremiumRevenueUsdt ?? this.stats.totalAdFreeRevenueUsdt).toFixed(2)} USDT`, 'text-[#F0D98A]'),
       );
-      if (this.stats.legacyActiveSubscriptions > 0) {
-        kGrid.append(
-          kpi('Anciens abonnements actifs (migration)', String(this.stats.legacyActiveSubscriptions), 'text-[#7DD3FC]'),
-        );
-      }
       wrap.appendChild(kGrid);
 
       const revCard = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5');
@@ -417,13 +412,22 @@ export class AdminPanelController {
         const isLegacyActive = s.legacyStatus === 'ACTIVE' && !isAdFree;
         const card = el('div', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-4 space-y-3');
         const top = el('div', 'flex flex-wrap items-center justify-between gap-2');
+        const isPremium = Boolean(s.isPremiumActive);
         const left = el('div', 'text-xs');
         left.append(
           el('div', 'font-bold text-white', `${u.fullName} (${u.email}) — ${u.role}`),
           el(
             'div',
             'font-mono text-[#94A3B8] mt-0.5',
-            `Compte: ${u.accountStatus} · Statut: ${isAdFree ? 'AD-FREE À VIE' : isLegacyActive ? 'FREE (ancien ACTIVE — à vérifier)' : 'FREE'}${s.purchasedAtUtc ? ` · Acheté: ${s.purchasedAtUtc}` : ''}`,
+            `Account: ${u.accountStatus} · Status: ${
+              isAdFree
+                ? 'ACTIVE (LEGACY)'
+                : isPremium
+                  ? `PREMIUM (${s.daysRemaining}d left)`
+                  : s.status === 'EXPIRED'
+                    ? 'EXPIRED'
+                    : 'UNSUBSCRIBED'
+            }${s.expiresAtUtc ? ` · Expires: ${s.expiresAtUtc.slice(0, 10)}` : ''}`,
           ),
         );
         top.append(
@@ -431,13 +435,13 @@ export class AdminPanelController {
           el(
             'span',
             `px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-              isAdFree
+              isPremium
                 ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]'
-                : isLegacyActive
-                  ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#7DD3FC]'
+                : s.status === 'EXPIRED'
+                  ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
                   : 'border-white/[0.14] bg-white/[0.04] text-[#CBD5E1]'
             }`,
-            isAdFree ? 'AD-FREE À VIE' : isLegacyActive ? 'LEGACY ACTIVE' : 'FREE',
+            isAdFree ? 'LEGACY ACTIVE' : isPremium ? 'PREMIUM ACTIVE' : s.status === 'EXPIRED' ? 'EXPIRED' : 'UNSUBSCRIBED',
           ),
         );
         card.appendChild(top);
@@ -456,28 +460,29 @@ export class AdminPanelController {
 
         const noteInput = document.createElement('input');
         noteInput.type = 'text';
-        noteInput.placeholder = 'Note admin…';
+        noteInput.placeholder = 'Admin note…';
         noteInput.value = s.adminNote;
         noteInput.className = 'flex-1 min-w-[140px] px-2 py-1 rounded bg-[#06080D] border border-white/[0.14] text-xs text-white';
 
-        if (!isAdFree) {
+        if (!isPremium) {
           actions.appendChild(
-            actBtn('Accorder AD-FREE à vie', 'border-[#10B981]/50 bg-[#10B981]/10 text-[#6EE7B7]', async () => {
+            actBtn('Grant 30-Day PREMIUM', 'border-[#10B981]/50 bg-[#10B981]/10 text-[#6EE7B7]', async () => {
               await saasApi.updateAdminSubscription(u.id, {
                 action: 'GRANT_AD_FREE',
-                note: noteInput.value || 'Accordé manuellement par administrateur',
+                days: 30,
+                note: noteInput.value || '30-day PREMIUM granted manually by admin',
               });
-              this.message = { kind: 'ok', text: `AD-FREE à vie accordé à ${u.email}.` };
+              this.message = { kind: 'ok', text: `30-day PREMIUM granted to ${u.email}.` };
             }),
           );
         } else {
           actions.appendChild(
-            actBtn('Révoquer AD-FREE', 'border-[#F59E0B]/50 text-[#FCD34D]', async () => {
+            actBtn('Revoke PREMIUM', 'border-[#F59E0B]/50 text-[#FCD34D]', async () => {
               await saasApi.updateAdminSubscription(u.id, {
                 action: 'REVOKE_AD_FREE',
-                note: noteInput.value || 'Révoqué par administrateur',
+                note: noteInput.value || 'Revoked by admin',
               });
-              this.message = { kind: 'ok', text: `AD-FREE révoqué pour ${u.email} (retour FREE).` };
+              this.message = { kind: 'ok', text: `PREMIUM revoked for ${u.email}.` };
             }),
           );
         }
@@ -509,7 +514,7 @@ export class AdminPanelController {
         el(
           'p',
           'text-xs text-[#94A3B8] leading-relaxed max-w-2xl',
-          'Manually disable or restore all AdMob formats (banner, interstitial, rewarded) for any registered client without requiring payment. Does not alter $15 lifetime AD-FREE purchases or the 10/day rewarded-ad cap.',
+          'Manually disable or restore all AdMob formats (banner, interstitial, rewarded) for any registered client. Does not alter existing legacy paid accounts or the global AdMob master switch.',
         ),
       );
       const disabledCount = this.clientAds.filter((c) => c.adStatus === 'ADS_DISABLED').length;
@@ -553,7 +558,7 @@ export class AdminPanelController {
           el(
             'div',
             'text-[11px] font-mono text-[#CBD5E1]',
-            `Status: ${selected.adStatus === 'ADS_DISABLED' ? 'ADS DISABLED' : 'ADS ACTIVE'}${selected.adminAdsDisabled ? ' (Admin override)' : ''}${selected.isAdFreeLifetime ? ' · Paid AD-FREE lifetime' : ''}`,
+            `Status: ${selected.adStatus === 'ADS_DISABLED' ? 'ADS DISABLED' : 'ADS ACTIVE'}${selected.adminAdsDisabled ? ' (Admin override)' : ''}${selected.isAdFreeLifetime ? ' · Legacy paid account' : ''}`,
           ),
         );
       } else {
@@ -604,7 +609,7 @@ export class AdminPanelController {
           this.message = {
             kind: 'ok',
             text: selected.isAdFreeLifetime
-              ? `Manual override cleared for ${selected.email}. Note: client retains paid $15 lifetime AD-FREE status.`
+              ? `Manual override cleared for ${selected.email}. Note: legacy paid account remains preserved.`
               : `ADS RESTORED for ${selected.username} (${selected.email}).`,
           };
           await this.refreshData();
@@ -775,7 +780,7 @@ export class AdminPanelController {
           el(
             'div',
             'text-[11px] text-[#94A3B8]',
-            `Daily Free: ${selected.dailyFreeAvailable}/${selected.dailyFreeLimit} · Rewarded Ads Today: ${selected.dailyRewardsEarned}/${selected.dailyRewardsLimit}${selected.isAdFreeLifetime ? ' · AD-FREE ($15)' : ''}`,
+            `Daily Free: ${selected.dailyFreeAvailable}/${selected.dailyFreeLimit} · Rewarded Ads Today: ${selected.dailyRewardsEarned}/${selected.dailyRewardsLimit}${selected.isAdFreeLifetime ? ' · LEGACY PAID' : ''}`,
           ),
         );
         const balBadge = el(
@@ -1362,10 +1367,13 @@ export class AdminPanelController {
           const info = el('div', 'space-y-1 min-w-0');
           info.append(
             el('div', 'font-bold text-white text-sm', `${r.userName} (${r.userEmail})`),
-            el('div', 'text-[#F0D98A] font-semibold', `${r.amountUsdt.toFixed(2)} USDT · ${r.chainName}`),
-            el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID : ${r.txId}`),
-            el('div', 'font-mono text-[10px] text-[#64748B]', `Soumise le : ${r.createdAtUtc}`),
+            el('div', 'text-[#F0D98A] font-semibold', `${(r.submittedAmountUsdt ?? r.amountUsdt).toFixed(2)} USDT (required: 25.00 USDT) · ${r.chainName}`),
+            el('div', 'font-mono text-[11px] text-[#94A3B8] break-all', `TXID: ${r.txId}`),
           );
+          if (r.senderWalletAddress) {
+            info.append(el('div', 'font-mono text-[11px] text-[#7DD3FC] break-all', `Sender wallet: ${r.senderWalletAddress}`));
+          }
+          info.append(el('div', 'font-mono text-[10px] text-[#64748B]', `Submitted: ${r.createdAtUtc}`));
           top.append(
             info,
             el(
@@ -1437,25 +1445,31 @@ export class AdminPanelController {
             reasonIn.placeholder = 'Explication / motif en cas de refus (obligatoire pour refuser)…';
             reasonIn.className = 'w-full px-3 py-2 rounded-lg bg-[#0D1119] border border-white/[0.14] text-xs text-white';
 
+            const canApprove = Boolean(
+              r.chainVerified && r.chainCheckStatus === 'CONFIRMED' && (r.chainAmountUsdt ?? 0) >= 25,
+            );
             const btnRow = el('div', 'flex flex-wrap gap-2');
             const approveBtn = el(
               'button',
-              'px-4 py-2 rounded-lg bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:bg-[#34D399] cursor-pointer',
-              'Approuver & activer AD-FREE à vie',
+              'px-4 py-2 rounded-lg bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:bg-[#34D399] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
+              canApprove
+                ? 'Approve & Activate 30-Day PREMIUM (25 USDT)'
+                : 'Verify On-Chain (>= 25 USDT) Before Approval',
             );
             approveBtn.type = 'button';
+            approveBtn.disabled = !canApprove;
             approveBtn.addEventListener('click', async () => {
               approveBtn.disabled = true;
               try {
                 await saasApi.reviewAdminManualRequest(r.id, 'APPROVE', reasonIn.value.trim());
                 this.message = {
                   kind: 'ok',
-                  text: `Paiement approuvé. NOVEXIA AD-FREE activé à vie (sans expiration) pour ${r.userEmail}.`,
+                  text: `Payment approved. NOVEXIA GOLD IA PREMIUM (30 days) activated for ${r.userEmail}.`,
                 };
                 await this.refreshData();
                 this.render();
               } catch (err) {
-                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur d’approbation.' };
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Approval error.' };
                 this.render();
               }
             });
@@ -1463,24 +1477,24 @@ export class AdminPanelController {
             const rejectBtn = el(
               'button',
               'px-4 py-2 rounded-lg border border-[#EF4444]/50 text-[#FCA5A5] text-xs font-bold hover:bg-[#EF4444]/10 cursor-pointer',
-              'Refuser le paiement',
+              'Reject Payment',
             );
             rejectBtn.type = 'button';
             rejectBtn.addEventListener('click', async () => {
               const motif = reasonIn.value.trim();
               if (motif.length < 3) {
-                this.message = { kind: 'err', text: 'Veuillez saisir un motif de refus (minimum 3 caractères).' };
+                this.message = { kind: 'err', text: 'Please enter a rejection reason (minimum 3 characters).' };
                 this.render();
                 return;
               }
               rejectBtn.disabled = true;
               try {
                 await saasApi.reviewAdminManualRequest(r.id, 'REJECT', motif);
-                this.message = { kind: 'ok', text: `Paiement de ${r.userEmail} refusé et client notifié.` };
+                this.message = { kind: 'ok', text: `Payment for ${r.userEmail} rejected and user notified.` };
                 await this.refreshData();
                 this.render();
               } catch (err) {
-                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur de refus.' };
+                this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Rejection error.' };
                 this.render();
               }
             });
@@ -1490,8 +1504,8 @@ export class AdminPanelController {
           } else {
             const detail =
               r.status === 'APPROVED'
-                ? `Approuvé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · AD-FREE à vie activé (sans expiration)`
-                : `Refusé par ${r.reviewedBy ?? '—'} le ${r.reviewedAtUtc ?? '—'} · Motif : ${r.rejectionReason}`;
+                ? `Approved by ${r.reviewedBy ?? '—'} on ${r.reviewedAtUtc ?? '—'} · PREMIUM expires ${r.subscriptionExpiresAtUtc?.slice(0, 10) ?? 'legacy'}`
+                : `Rejected by ${r.reviewedBy ?? '—'} on ${r.reviewedAtUtc ?? '—'} · Reason: ${r.rejectionReason}`;
             card.appendChild(el('p', 'text-[11px] font-mono text-[#94A3B8]', detail));
           }
           mprBox.appendChild(card);
@@ -1922,12 +1936,86 @@ export class AdminPanelController {
       const s = this.adMobSettings;
       const box = el('section', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-5');
 
-      const header = el('div', 'space-y-1');
-      header.append(
-        el('h3', 'font-[Manrope] text-base font-extrabold text-white', t('admob.title')),
-        el('p', 'text-[11px] text-[#94A3B8]', `${s.updatedBy} · ${s.updatedAtUtc}`),
+      const header = el('div', 'flex flex-wrap items-start justify-between gap-3');
+      const hLeft = el('div', 'space-y-1');
+      hLeft.append(
+        el('p', 'text-[10px] font-bold uppercase tracking-[0.18em] text-[#F0D98A]', 'MONETIZATION'),
+        el('h3', 'font-[Manrope] text-lg font-extrabold text-white', 'GOOGLE ADMOB CONTROL'),
+        el('p', 'text-[11px] text-[#94A3B8]', `Last updated by ${s.updatedBy} · ${s.updatedAtUtc}`),
       );
+      const statusBadge = el(
+        'span',
+        `px-3.5 py-1.5 rounded-full text-xs font-extrabold border tracking-wider ${
+          s.enabled
+            ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]'
+            : 'border-[#EF4444]/50 bg-[#EF4444]/15 text-[#FCA5A5]'
+        }`,
+        s.enabled ? 'ADMOB: ENABLED' : 'ADMOB: DISABLED',
+      );
+      header.append(hLeft, statusBadge);
       box.appendChild(header);
+
+      // Prominent Master Switch Card — applies dynamically across all clients & Android APK without rebuild
+      const masterCard = el('div', 'rounded-xl border border-[#D4AF37]/40 bg-[#06080D] p-4 flex flex-wrap items-center justify-between gap-4');
+      const masterCopy = el('div', 'space-y-1 max-w-2xl');
+      masterCopy.append(
+        el('div', 'text-sm font-extrabold text-white', 'Global AdMob Master Switch (Default: DISABLED)'),
+        el(
+          'p',
+          'text-xs text-[#94A3B8] leading-relaxed',
+          s.enabled
+            ? 'Google AdMob is currently ENABLED. Banner and rewarded ads operate under your saved rules. Disabling keeps all App ID & ad unit IDs safely stored.'
+            : 'Google AdMob is currently DISABLED. All new ad requests are blocked, banners are hidden, and rewarded ads are paused across connected users and the Android APK without rebuilding. Saved IDs remain preserved.',
+        ),
+      );
+      const masterBtnWrap = el('div', 'flex items-center gap-2 shrink-0');
+      const enableMasterBtn = el(
+        'button',
+        `px-4 py-2.5 rounded-lg text-xs font-extrabold tracking-wide cursor-pointer transition ${
+          s.enabled
+            ? 'bg-[#10B981] text-[#06080D]'
+            : 'bg-[#0D1119] border border-[#10B981]/50 text-[#6EE7B7] hover:bg-[#10B981]/15'
+        }`,
+        'ENABLE ADMOB',
+      );
+      enableMasterBtn.type = 'button';
+      enableMasterBtn.disabled = s.enabled;
+      const disableMasterBtn = el(
+        'button',
+        `px-4 py-2.5 rounded-lg text-xs font-extrabold tracking-wide cursor-pointer transition ${
+          !s.enabled
+            ? 'bg-[#EF4444] text-white'
+            : 'bg-[#0D1119] border border-[#EF4444]/50 text-[#FCA5A5] hover:bg-[#EF4444]/15'
+        }`,
+        'DISABLE ADMOB',
+      );
+      disableMasterBtn.type = 'button';
+      disableMasterBtn.disabled = !s.enabled;
+
+      const applyMasterSwitch = async (nextEnabled: boolean) => {
+        enableMasterBtn.disabled = true;
+        disableMasterBtn.disabled = true;
+        try {
+          const res = await saasApi.updateAdminAdMobSettings({ enabled: nextEnabled });
+          this.adMobSettings = res.settings;
+          this.message = {
+            kind: 'ok',
+            text: nextEnabled
+              ? 'AdMob ENABLED globally. Connected clients & Android APK sync automatically without rebuild.'
+              : 'AdMob DISABLED globally. Ad requests stopped and banners hidden while keeping all unit IDs saved.',
+          };
+          await this.refreshData();
+          this.render();
+        } catch (err) {
+          this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };
+          this.render();
+        }
+      };
+      enableMasterBtn.addEventListener('click', () => void applyMasterSwitch(true));
+      disableMasterBtn.addEventListener('click', () => void applyMasterSwitch(false));
+      masterBtnWrap.append(enableMasterBtn, disableMasterBtn);
+      masterCard.append(masterCopy, masterBtnWrap);
+      box.appendChild(masterCard);
 
       // Honest Web App vs. Native Android APK Notice
       const notice = el('div', 'rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-4 space-y-1');

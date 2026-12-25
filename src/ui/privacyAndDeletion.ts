@@ -100,18 +100,18 @@ export function renderPrivacyPolicyView(options: {
       'Application Web vs APK Android : le SDK officiel Google Mobile Ads fonctionne exclusivement dans l’application Android native (APK compilé). Aucune publicité AdMob factice n’est affichée sur le navigateur web.',
       'Données potentiellement collectées par AdMob sur Android (à déclarer dans Data Safety Google Play) : identifiant publicitaire Android (AAID), adresse IP (localisation approximative), interactions publicitaires et diagnostics techniques selon le consentement utilisateur.',
       'Consentement RGPD / UMP : un réglage de consentement est disponible dans le Profil. Avant publication Google Play, le SDK natif Android Google UMP (User Messaging Platform) doit être intégré pour recueillir et respecter le choix EEA/UK.',
-      'Utilisateurs NOVEXIA AD-FREE : aucune publicité n’est affichée après validation de l’accès AD-FREE à vie.',
-      'Publicités récompensées : validées uniquement via Google AdMob Server-Side Verification (SSV), plafond strict de 10 récompenses/jour pour les comptes FREE.',
+      'Abonnés NOVEXIA GOLD IA PREMIUM : aucune publicité n’est affichée pendant la période active de l’abonnement (30 jours). Le commutateur global Google AdMob est désactivé par défaut côté serveur.',
+      'Publicités récompensées : validées uniquement via Google AdMob Server-Side Verification (SSV), plafond strict de 10 récompenses/jour lorsque AdMob est activé par l’administrateur.',
     ]),
   );
 
   inner.appendChild(
     sectionCard(
-      '4. Paiement en cryptomonnaie (15 USDT) & règles Google Play',
+      '4. Paiement en cryptomonnaie (25 USDT) & règles Google Play',
       [
-        'Constat de risque majeur : NOVEXIA GOLD IA propose actuellement un paiement unique de 15 USDT (TRC20 / BEP20 / ERC20) pour débloquer l’accès numérique « NOVEXIA AD-FREE à vie » (suppression des publicités).',
-        'Règle Google Play Payments : la suppression des publicités dans une application Android distribuée sur Google Play constitue un bien/avantage numérique in-app. En règle générale, Google Play impose Google Play Billing pour ce type d’achat (sauf éligibilité documentée à un programme de facturation alternative ou achat strictement web hors flux in-app).',
-        'Décision actuelle : aucune nouvelle fonctionnalité de paiement externe n’a été ajoutée et le système existant est conservé en attente de votre arbitrage produit et juridique avant soumission Google Play.',
+        'NOVEXIA GOLD IA propose un abonnement PREMIUM de 30 jours au tarif exact de 25 USDT (TRC20 / BEP20 / ERC20) pour débloquer l’accès aux signaux XAUUSD IA.',
+        'Règle Google Play Payments : les abonnements numériques in-app distribués sur Google Play peuvent être soumis à Google Play Billing selon le canal de distribution.',
+        'Vérification stricte : tout paiement est vérifié on-chain (réseau, adresse de réception, montant >= 25 USDT, unicité du TXID) avant toute activation.',
         'Conservation comptable / anti-fraude : en cas de suppression de compte, l’adresse e-mail et le nom sont anonymisés dans les journaux de paiement tandis que l’empreinte TXID/montant est conservée sous forme pseudonymisée afin d’empêcher la réutilisation frauduleuse d’une transaction.',
       ],
       'warn',

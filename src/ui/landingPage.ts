@@ -120,33 +120,44 @@ export function renderLandingPage(options: {
   left.append(
     el(
       'div',
-      'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/10 text-[#F0D98A] text-[10px] sm:text-[11px] font-semibold tracking-[0.1em] sm:tracking-[0.14em] uppercase whitespace-nowrap',
-      t('hero.badge'),
+      'inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#F0D98A] text-[10px] sm:text-[11px] font-semibold tracking-[0.12em] sm:tracking-[0.16em] uppercase whitespace-nowrap',
+      'XAUUSD · INSTITUTIONAL AI ACCESS',
     ),
     el(
       'h1',
       'font-[Manrope] text-3xl sm:text-5xl xl:text-[56px] font-extrabold tracking-tight leading-[1.08] text-white',
-      t('hero.title'),
+      'NOVEXIA GOLD IA PREMIUM',
     ),
     el(
       'p',
-      'text-base sm:text-lg text-[#CBD5E1] max-w-2xl mx-auto lg:mx-0 leading-relaxed',
-      t('hero.subtitle'),
+      'text-base sm:text-xl text-[#CBD5E1] max-w-2xl mx-auto lg:mx-0 leading-relaxed',
+      'Unlock professional XAUUSD AI signals.',
     ),
+    el(
+      'div',
+      'inline-flex items-baseline gap-2 px-4 py-2 rounded-xl border border-[#D4AF37]/40 bg-[#0D1119] mx-auto lg:mx-0',
+      undefined,
+    ),
+  );
+  const heroPricePill = left.lastChild as HTMLElement;
+  heroPricePill.append(
+    el('span', 'text-xs font-bold tracking-[0.16em] uppercase text-[#94A3B8]', 'PRICE:'),
+    el('span', 'font-[Manrope] text-2xl sm:text-3xl font-extrabold text-[#F0D98A] tabular-nums', '25 USDT'),
+    el('span', 'text-xs font-medium text-[#CBD5E1]', '/ 30 days'),
   );
 
   const ctaRow = el('div', 'flex flex-wrap items-center justify-center lg:justify-start gap-3 pt-2');
   const subCta = el(
     'button',
-    'px-7 py-3.5 text-sm font-extrabold tracking-wide rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] hover:brightness-110 active:scale-[0.98] transition cursor-pointer shadow-xl shadow-[#D4AF37]/25',
-    t('hero.ctaSubscribe'),
+    'px-8 py-4 text-sm font-extrabold tracking-wider uppercase rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] hover:brightness-110 active:scale-[0.98] transition cursor-pointer shadow-xl shadow-[#D4AF37]/25',
+    'SUBSCRIBE NOW',
   );
   subCta.type = 'button';
   subCta.addEventListener('click', options.onSubscribe);
 
   const regCta = el(
     'button',
-    'px-6 py-3.5 text-sm font-semibold rounded-xl border border-white/[0.18] text-white hover:border-[#D4AF37]/60 hover:text-[#F0D98A] transition cursor-pointer',
+    'px-6 py-4 text-sm font-semibold rounded-xl border border-white/[0.18] text-white hover:border-[#D4AF37]/60 hover:text-[#F0D98A] transition cursor-pointer',
     t('hero.ctaRegister'),
   );
   regCta.type = 'button';
@@ -154,7 +165,7 @@ export function renderLandingPage(options: {
 
   const loginCta = el(
     'button',
-    'px-5 py-3.5 text-sm font-medium text-[#94A3B8] hover:text-white transition cursor-pointer',
+    'px-5 py-4 text-sm font-medium text-[#94A3B8] hover:text-white transition cursor-pointer',
     t('hero.ctaLogin'),
   );
   loginCta.type = 'button';
@@ -165,9 +176,9 @@ export function renderLandingPage(options: {
 
   const trustRow = el('div', 'flex flex-wrap items-center justify-center lg:justify-start gap-x-6 gap-y-2 pt-3 text-xs text-[#94A3B8]');
   trustRow.append(
-    el('span', '', t('hero.trust1')),
-    el('span', '', t('hero.trust2')),
-    el('span', '', t('hero.trust3')),
+    el('span', '', '✓ BUY / SELL / WAIT AI Signals'),
+    el('span', '', '✓ Entry · SL · TP1 · TP2 · TP3'),
+    el('span', '', '✓ On-Chain Verified USDT Payment'),
   );
   left.appendChild(trustRow);
 
@@ -215,7 +226,7 @@ export function renderLandingPage(options: {
     row(t('hero.sampleVerdicts'), 'BUY · SELL · WAIT', 'text-[#F0D98A]'),
     row(t('hero.sampleLevels'), 'Entry · SL · TP1 · TP2 · TP3', 'text-white'),
     row(t('hero.sampleTf'), 'M1 · M5 · M15 · H1 · H4 · D1', 'text-[#CBD5E1]'),
-    row(t('hero.sampleAccess'), t('hero.sampleAccessVal'), 'text-[#34D399]'),
+    row('Access', '25 USDT · 30 days', 'text-[#34D399]'),
   );
   orbWrap.appendChild(sampleList);
   orbWrap.appendChild(
@@ -553,7 +564,7 @@ export function renderLandingPage(options: {
   aiSec.appendChild(aiBox);
   root.appendChild(aiSec);
 
-  // ── Pricing Section (NOVEXIA AD-FREE · 15 USD One-Time Lifetime) ──
+  // ── Pricing Section (NOVEXIA GOLD IA PREMIUM · 25 USDT / 30 Days) ──
   const pricing = el('section', 'px-4 sm:px-8 py-16 max-w-4xl w-full mx-auto border-t border-white/[0.06]');
   pricing.id = 'pricing';
   const priceCard = el(
@@ -561,25 +572,27 @@ export function renderLandingPage(options: {
     'rounded-3xl border border-[#D4AF37]/45 bg-gradient-to-b from-[#13161F] to-[#090B11] p-8 sm:p-10 text-center shadow-2xl shadow-[#D4AF37]/10',
   );
   priceCard.append(
-    el('p', 'text-xs font-semibold tracking-[0.2em] uppercase text-[#F0D98A] mb-3', t('price.eyebrow')),
-    el('h2', 'font-[Manrope] text-2xl sm:text-3xl font-extrabold text-white', t('price.title')),
+    el('p', 'text-xs font-semibold tracking-[0.2em] uppercase text-[#F0D98A] mb-3', 'PREMIUM SUBSCRIPTION'),
+    el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-extrabold text-white', 'NOVEXIA GOLD IA PREMIUM'),
+    el('p', 'text-sm text-[#CBD5E1] mt-2', 'Unlock professional XAUUSD AI signals.'),
   );
-  const priceLine = el('div', 'flex items-baseline justify-center gap-2 mt-5 mb-2');
+  const priceLine = el('div', 'flex items-baseline justify-center gap-2.5 mt-6 mb-2');
   priceLine.append(
-    el('span', 'font-[Manrope] text-5xl sm:text-6xl font-extrabold text-white tabular-nums', '15'),
-    el('span', 'text-base font-medium text-[#F0D98A]', t('price.unit')),
+    el('span', 'text-sm font-bold tracking-[0.14em] uppercase text-[#94A3B8]', 'PRICE:'),
+    el('span', 'font-[Manrope] text-5xl sm:text-6xl font-extrabold text-white tabular-nums', '25'),
+    el('span', 'text-lg font-bold text-[#F0D98A]', 'USDT'),
   );
   priceCard.appendChild(priceLine);
-  priceCard.appendChild(el('p', 'text-xs text-[#94A3B8] mb-7', t('price.note')));
+  priceCard.appendChild(el('p', 'text-xs text-[#94A3B8] mb-7', '30-day renewable subscription · Full access to XAUUSD AI signals & dashboard · On-chain verified payment'));
 
   const feats = el('div', 'grid grid-cols-1 sm:grid-cols-2 gap-3 text-start max-w-xl mx-auto mb-8 text-sm text-[#E2E8F0]');
   for (const f of [
-    t('price.f1'),
-    t('price.f2'),
-    t('price.f3'),
-    t('price.f4'),
-    t('price.f5'),
-    t('price.f6'),
+    'Professional XAUUSD AI signals',
+    'BUY / SELL / WAIT real-time setups',
+    'Entry, Stop Loss & TP1 / TP2 / TP3 levels',
+    'Multi-timeframe technical analysis',
+    'Full premium trading dashboard',
+    'Ad-free experience during active subscription',
   ]) {
     feats.appendChild(el('div', 'flex items-center gap-2', `✓ ${f}`));
   }
@@ -595,8 +608,8 @@ export function renderLandingPage(options: {
     netRow.appendChild(
       el(
         'span',
-        `px-3 py-1 rounded-full text-xs font-mono border ${n.enabled ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-white/[0.12] bg-white/[0.04] text-[#CBD5E1]'}`,
-        `15 USDT ${n.network}${n.enabled ? ' ●' : ''}`,
+        `px-3 py-1 rounded-full text-xs font-mono border ${n.enabled ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7]' : 'border-white/[0.12] bg-white/[0.04] text-[#94A3B8]'}`,
+        `25 USDT ${n.network}${n.enabled ? ' ● Active' : ' · Not configured'}`,
       ),
     );
   }
@@ -604,13 +617,19 @@ export function renderLandingPage(options: {
 
   const subNow = el(
     'button',
-    'px-9 py-4 text-sm font-extrabold tracking-wide rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] hover:brightness-110 transition cursor-pointer shadow-xl shadow-[#D4AF37]/25',
-    t('price.cta'),
+    'px-10 py-4 text-sm font-extrabold tracking-wider uppercase rounded-xl bg-gradient-to-r from-[#F0D98A] via-[#D4AF37] to-[#C29A2B] text-[#06080D] hover:brightness-110 transition cursor-pointer shadow-xl shadow-[#D4AF37]/25',
+    'SUBSCRIBE NOW',
   );
   subNow.type = 'button';
   subNow.addEventListener('click', options.onSubscribe);
   priceCard.appendChild(subNow);
-  priceCard.appendChild(el('p', 'text-[11px] text-[#64748B] mt-4', t('adfree.note')));
+  priceCard.appendChild(
+    el(
+      'p',
+      'text-[11px] text-[#64748B] mt-4',
+      'Access is granted only after blockchain verification of your 25 USDT transaction. Expired subscriptions automatically require renewal.',
+    ),
+  );
   pricing.appendChild(priceCard);
   root.appendChild(pricing);
 

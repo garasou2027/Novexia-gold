@@ -8,6 +8,7 @@ import {
   INVOICE_EXPIRY_MS,
   MAX_DAILY_AD_REWARDS,
   OFFICIAL_USDT_CONTRACTS,
+  PREMIUM_PRICE_USD,
   QUOTA_TIMEZONE,
   RESET_TOKEN_EXPIRY_MS,
   SUBSCRIPTION_DURATION_MS,
@@ -579,30 +580,42 @@ export class SaasStore {
 
   toSubscriptionDto(sub: StoredSubscription, nowMs = Date.now()): SubscriptionDto {
     const effective = this.evaluateAndPersistExpiry(sub, nowMs);
-    const isAdFreeLifetime =
+    const isLegacyLifetime =
       effective.entitlementType === 'lifetime' || effective.status === 'AD_FREE';
-    const isLegacyActive =
-      !isAdFreeLifetime &&
-      effective.status === 'ACTIVE' &&
+    const isTimedActive =
+      !isLegacyLifetime &&
+      (effective.status === 'ACTIVE' || effective.status === 'PREMIUM') &&
       effective.expiresAtMs !== null &&
       effective.expiresAtMs > nowMs;
+    const isPremiumActive = isLegacyLifetime || isTimedActive;
     const daysRemaining =
-      !isAdFreeLifetime && isLegacyActive && effective.expiresAtMs !== null
+      !isLegacyLifetime && isTimedActive && effective.expiresAtMs !== null
         ? Math.max(0, Math.ceil((effective.expiresAtMs - nowMs) / (24 * 60 * 60 * 1000)))
         : 0;
+    const isExpiringSoon = !isLegacyLifetime && isTimedActive && daysRemaining > 0 && daysRemaining <= 5;
     return {
       id: effective.id,
       userId: effective.userId,
-      status: isAdFreeLifetime ? 'AD_FREE' : effective.status,
-      entitlementType: isAdFreeLifetime
+      status: isLegacyLifetime
+        ? 'AD_FREE'
+        : isTimedActive
+          ? 'PREMIUM'
+          : effective.status,
+      entitlementType: isLegacyLifetime
         ? 'lifetime'
-        : effective.entitlementType === 'legacy_subscription'
-          ? 'legacy_subscription'
-          : 'free',
-      planName: isAdFreeLifetime ? 'NOVEXIA AD-FREE' : effective.planName,
-      priceUsd: isAdFreeLifetime ? AD_FREE_PRICE_USD : AD_FREE_PRICE_USD,
-      adsEnabled: !isAdFreeLifetime && !Boolean(effective.adminAdsDisabled),
-      isAdFreeLifetime,
+        : isTimedActive
+          ? effective.entitlementType === 'legacy_subscription'
+            ? 'legacy_subscription'
+            : 'premium'
+          : effective.entitlementType === 'legacy_subscription'
+            ? 'legacy_subscription'
+            : 'free',
+      planName: isLegacyLifetime
+        ? effective.planName || 'NOVEXIA GOLD IA (LEGACY)'
+        : 'NOVEXIA GOLD IA PREMIUM',
+      priceUsd: PREMIUM_PRICE_USD,
+      adsEnabled: !isPremiumActive && !Boolean(effective.adminAdsDisabled),
+      isAdFreeLifetime: isLegacyLifetime,
       adminAdsDisabled: Boolean(effective.adminAdsDisabled),
       adminAdsDisabledAtUtc: effective.adminAdsDisabledAtUtc ?? null,
       adminAdsDisabledBy: effective.adminAdsDisabledByEmail ?? null,
@@ -617,12 +630,11 @@ export class SaasStore {
       legacyExpiresAtUtc: effective.legacyExpiresAtUtc ?? null,
       startAtMs: effective.startAtMs,
       startAtUtc: effective.startAtUtc,
-      expiresAtMs: isAdFreeLifetime ? null : effective.expiresAtMs,
-      expiresAtUtc: isAdFreeLifetime ? null : effective.expiresAtUtc,
+      expiresAtMs: isLegacyLifetime ? null : effective.expiresAtMs,
+      expiresAtUtc: isLegacyLifetime ? null : effective.expiresAtUtc,
       daysRemaining,
-      // Strict new rule: never treat legacy active as lifetime AD-FREE automatically
-      isPremiumActive: isAdFreeLifetime,
-      isExpiringSoon: false,
+      isPremiumActive,
+      isExpiringSoon,
       lastRenewedAtUtc: effective.lastRenewedAtUtc,
       adminNote: effective.adminNote,
       updatedAtUtc: effective.updatedAtUtc,
@@ -653,24 +665,27 @@ export class SaasStore {
   }
 
   private evaluateAndPersistExpiry(sub: StoredSubscription, nowMs: number): StoredSubscription {
-    // Lifetime AD-FREE entitlements NEVER expire under any circumstance
+    // Existing historical lifetime accounts are preserved safely (no accidental revocation)
     if (sub.entitlementType === 'lifetime' || sub.status === 'AD_FREE') {
       sub.adsEnabled = false;
       sub.expiresAtMs = null;
       sub.expiresAtUtc = null;
       return sub;
     }
-    // Legacy migrated subscriptions are kept read-only (never auto-converted to AD-FREE)
-    if (sub.status === 'ACTIVE' && sub.expiresAtMs !== null && sub.expiresAtMs <= nowMs) {
-      sub.legacyStatus = 'EXPIRED';
-      sub.status = 'FREE';
-      sub.entitlementType = 'free';
+    // 30-day PREMIUM subscriptions (and legacy timed subscriptions) automatically lose access when expired
+    if (
+      (sub.status === 'ACTIVE' || sub.status === 'PREMIUM') &&
+      sub.expiresAtMs !== null &&
+      sub.expiresAtMs <= nowMs
+    ) {
+      sub.status = 'EXPIRED';
+      sub.adsEnabled = !Boolean(sub.adminAdsDisabled);
       sub.updatedAtUtc = nowUtc(nowMs);
       this.pushNotification(
         sub.userId,
         'SUBSCRIPTION_EXPIRED',
-        'Ancien abonnement expiré',
-        'Votre ancien accès mensuel a expiré. Votre compte est désormais au statut FREE (1 tentative quotidienne gratuite). Option disponible : NOVEXIA AD-FREE à vie (15 USD paiement unique).',
+        'PREMIUM Subscription Expired',
+        'Your NOVEXIA GOLD IA PREMIUM subscription has expired. Renew for 25 USDT (30 days) to restore access to XAUUSD AI signals.',
         nowMs,
       );
       this.persist();
@@ -1025,7 +1040,7 @@ export class SaasStore {
     return p;
   }
 
-  // ── Subscriptions & Lifetime AD-FREE Entitlement ────────────────
+  // ── Subscriptions & 30-Day PREMIUM Entitlement (25 USDT) ────────
   getSubscription(userId: string, nowMs = Date.now()): SubscriptionDto {
     let sub = this.db.subscriptions.find((s) => s.userId === userId);
     if (!sub) {
@@ -1034,8 +1049,8 @@ export class SaasStore {
         userId,
         status: 'FREE',
         entitlementType: 'free',
-        planName: 'NOVEXIA AD-FREE',
-        priceUsd: AD_FREE_PRICE_USD,
+        planName: 'NOVEXIA GOLD IA PREMIUM',
+        priceUsd: PREMIUM_PRICE_USD,
         adsEnabled: true,
         purchasedAtMs: null,
         purchasedAtUtc: null,
@@ -1067,7 +1082,55 @@ export class SaasStore {
     const user = this.findUserById(userId);
     if (!user || user.accountStatus === 'SUSPENDED') return false;
     if (user.role === 'ADMIN') return true;
-    return this.getSubscription(userId, nowMs).isAdFreeLifetime;
+    return this.getSubscription(userId, nowMs).isPremiumActive;
+  }
+
+  private activatePremiumSubscriptionInternal(
+    userId: string,
+    meta: {
+      paymentId?: string | null;
+      network?: UsdtNetwork | null;
+      txId?: string | null;
+      amountPaidUsdt?: number;
+      durationMs?: number;
+      note?: string;
+    },
+    nowMs: number,
+  ): StoredSubscription {
+    let sub = this.db.subscriptions.find((s) => s.userId === userId);
+    if (!sub) {
+      this.getSubscription(userId, nowMs);
+      sub = this.db.subscriptions.find((s) => s.userId === userId)!;
+    }
+    const utc = nowUtc(nowMs);
+    const duration = meta.durationMs ?? SUBSCRIPTION_DURATION_MS;
+    const isCurrentlyActive =
+      (sub.status === 'ACTIVE' || sub.status === 'PREMIUM') &&
+      sub.expiresAtMs !== null &&
+      sub.expiresAtMs > nowMs;
+    const baseMs = isCurrentlyActive ? sub.expiresAtMs! : nowMs;
+    const startMs = isCurrentlyActive && sub.startAtMs !== null ? sub.startAtMs : nowMs;
+    const expiryMs = baseMs + duration;
+
+    sub.status = 'PREMIUM';
+    sub.entitlementType = 'premium';
+    sub.planName = 'NOVEXIA GOLD IA PREMIUM';
+    sub.priceUsd = PREMIUM_PRICE_USD;
+    sub.adsEnabled = false;
+    sub.purchasedAtMs = nowMs;
+    sub.purchasedAtUtc = utc;
+    sub.paymentId = meta.paymentId ?? sub.paymentId ?? null;
+    sub.network = meta.network ?? sub.network ?? null;
+    sub.txId = meta.txId ?? sub.txId ?? null;
+    sub.amountPaidUsdt = meta.amountPaidUsdt ?? PREMIUM_PRICE_USD;
+    sub.startAtMs = startMs;
+    sub.startAtUtc = nowUtc(startMs);
+    sub.expiresAtMs = expiryMs;
+    sub.expiresAtUtc = nowUtc(expiryMs);
+    sub.lastRenewedAtUtc = utc;
+    if (meta.note !== undefined) sub.adminNote = meta.note;
+    sub.updatedAtUtc = utc;
+    return sub;
   }
 
   private activateAdFreeLifetimeInternal(
@@ -1081,31 +1144,9 @@ export class SaasStore {
     },
     nowMs: number,
   ): StoredSubscription {
-    let sub = this.db.subscriptions.find((s) => s.userId === userId);
-    if (!sub) {
-      this.getSubscription(userId, nowMs);
-      sub = this.db.subscriptions.find((s) => s.userId === userId)!;
-    }
-    const utc = nowUtc(nowMs);
-    sub.status = 'AD_FREE';
-    sub.entitlementType = 'lifetime';
-    sub.planName = 'NOVEXIA AD-FREE';
-    sub.priceUsd = AD_FREE_PRICE_USD;
-    sub.adsEnabled = false;
-    sub.purchasedAtMs = nowMs;
-    sub.purchasedAtUtc = utc;
-    sub.paymentId = meta.paymentId ?? sub.paymentId ?? null;
-    sub.network = meta.network ?? sub.network ?? null;
-    sub.txId = meta.txId ?? sub.txId ?? null;
-    sub.amountPaidUsdt = meta.amountPaidUsdt ?? AD_FREE_PRICE_USD;
-    sub.startAtMs = nowMs;
-    sub.startAtUtc = utc;
-    sub.expiresAtMs = null;
-    sub.expiresAtUtc = null;
-    sub.lastRenewedAtUtc = utc;
-    if (meta.note !== undefined) sub.adminNote = meta.note;
-    sub.updatedAtUtc = utc;
-    return sub;
+    // Redirected to 30-day PREMIUM subscription for all new activations;
+    // existing historical lifetime accounts remain intact via toSubscriptionDto.
+    return this.activatePremiumSubscriptionInternal(userId, meta, nowMs);
   }
 
   private activateOrExtendSubscriptionInternal(userId: string, durationMs: number, nowMs: number, note?: string): StoredSubscription {
@@ -1331,29 +1372,29 @@ export class SaasStore {
       inv.status = 'CONFIRMED';
       inv.confirmedAtUtc = utc;
       inv.lastError = null;
-      const sub = this.activateAdFreeLifetimeInternal(
+      const sub = this.activatePremiumSubscriptionInternal(
         inv.userId,
         {
           paymentId: inv.id,
           network: input.network,
           txId: txLower,
           amountPaidUsdt: input.amountUsdt,
-          note: `AD-FREE activé via blockchain (${input.network})`,
+          note: `NOVEXIA GOLD IA PREMIUM (30 days) verified on-chain (${input.network})`,
         },
         nowMs,
       );
       this.pushNotification(
         inv.userId,
         'PAYMENT_CONFIRMED',
-        'Paiement USDT confirmé',
-        `${input.amountUsdt.toFixed(2)} USDT (${input.network}) confirmé sur la blockchain (${input.confirmations} confirmations).`,
+        'USDT Payment Confirmed',
+        `${input.amountUsdt.toFixed(2)} USDT (${input.network}) confirmed on-chain (${input.confirmations} confirmations).`,
         nowMs,
       );
       this.pushNotification(
         inv.userId,
-        'AD_FREE_ACTIVATED',
-        'NOVEXIA AD-FREE activé à vie',
-        'Toutes les publicités sont définitivement supprimées sur votre compte. Vous conservez votre tentative quotidienne gratuite.',
+        'SUBSCRIPTION_ACTIVATED',
+        'NOVEXIA GOLD IA PREMIUM Activated',
+        `Your 30-day PREMIUM subscription is now active until ${sub.expiresAtUtc?.slice(0, 10) ?? '—'}.`,
         nowMs,
       );
       this.persist();
@@ -1566,8 +1607,8 @@ export class SaasStore {
   private toClientAdsStatusDto(user: StoredUser, nowMs = Date.now()): AdminClientAdsStatusDto {
     const sub = this.getSubscription(user.id, nowMs);
     const adminAdsDisabled = Boolean(sub.adminAdsDisabled);
-    const isAdFreeLifetime = Boolean(sub.isAdFreeLifetime);
-    const adsEnabled = !isAdFreeLifetime && !adminAdsDisabled;
+    const isPremium = Boolean(sub.isPremiumActive);
+    const adsEnabled = !isPremium && !adminAdsDisabled;
     return {
       userId: user.id,
       username: user.fullName,
@@ -1575,7 +1616,7 @@ export class SaasStore {
       accountStatus: user.accountStatus,
       adStatus: adsEnabled ? 'ADS_ACTIVE' : 'ADS_DISABLED',
       adminAdsDisabled,
-      isAdFreeLifetime,
+      isAdFreeLifetime: Boolean(sub.isAdFreeLifetime),
       adsEnabled,
       lastModifiedUtc: sub.adminAdsDisabledAtUtc ?? sub.updatedAtUtc ?? null,
       modifiedByEmail: sub.adminAdsDisabledBy ?? null,
@@ -1603,22 +1644,24 @@ export class SaasStore {
 
     this.getSubscription(targetUserId, nowMs);
     const sub = this.db.subscriptions.find((s) => s.userId === targetUserId)!;
-    const isAdFreeLifetime = sub.entitlementType === 'lifetime' || sub.status === 'AD_FREE';
+    const subDto = this.toSubscriptionDto(sub, nowMs);
+    const isAdFreeLifetime = subDto.isAdFreeLifetime;
+    const isPremium = subDto.isPremiumActive;
     const utc = nowUtc(nowMs);
 
     const before = JSON.stringify({
       adminAdsDisabled: Boolean(sub.adminAdsDisabled),
-      adsEnabled: !isAdFreeLifetime && !Boolean(sub.adminAdsDisabled),
+      adsEnabled: !isPremium && !Boolean(sub.adminAdsDisabled),
       isAdFreeLifetime,
       modifiedBy: sub.adminAdsDisabledByEmail ?? null,
     });
 
-    // Strictly separate from $15 lifetime AD-FREE purchase state (never mutate isAdFreeLifetime/status/txId)
+    // Strictly separate from paid subscription state (never mutate status/txId/expiry)
     sub.adminAdsDisabled = disabled;
     sub.adminAdsDisabledAtUtc = utc;
     sub.adminAdsDisabledById = admin.id;
     sub.adminAdsDisabledByEmail = admin.email;
-    sub.adsEnabled = !isAdFreeLifetime && !disabled;
+    sub.adsEnabled = !isPremium && !disabled;
     sub.updatedAtUtc = utc;
 
     const after = JSON.stringify({
@@ -1700,22 +1743,23 @@ export class SaasStore {
     });
 
     if (patch.action === 'GRANT_AD_FREE') {
-      this.activateAdFreeLifetimeInternal(
+      const subUpdated = this.activatePremiumSubscriptionInternal(
         targetUserId,
         {
           paymentId: sub.paymentId ?? `adm_grant_${crypto.randomUUID()}`,
           network: sub.network,
           txId: sub.txId,
-          amountPaidUsdt: sub.amountPaidUsdt ?? AD_FREE_PRICE_USD,
-          note: patch.note || `AD-FREE à vie accordé par ${admin.email}`,
+          amountPaidUsdt: sub.amountPaidUsdt ?? PREMIUM_PRICE_USD,
+          durationMs: (patch.days ? Math.max(1, Math.min(3650, patch.days)) : 30) * 24 * 60 * 60 * 1000,
+          note: patch.note || `PREMIUM granted by ${admin.email}`,
         },
         nowMs,
       );
       this.pushNotification(
         targetUserId,
-        'AD_FREE_ACTIVATED',
-        'NOVEXIA AD-FREE activé à vie',
-        'L’administrateur a activé votre accès AD-FREE permanent. Toutes les publicités sont désactivées.',
+        'SUBSCRIPTION_ACTIVATED',
+        'NOVEXIA GOLD IA PREMIUM Activated',
+        `Your PREMIUM subscription was granted by admin until ${subUpdated.expiresAtUtc?.slice(0, 10) ?? '—'}.`,
         nowMs,
       );
     } else if (patch.action === 'REVOKE_AD_FREE') {
@@ -1785,22 +1829,22 @@ export class SaasStore {
       inv.status = 'CONFIRMED';
       inv.confirmedAtUtc = nowUtc(nowMs);
       inv.lastError = null;
-      this.activateAdFreeLifetimeInternal(
+      const subUpdated = this.activatePremiumSubscriptionInternal(
         inv.userId,
         {
           paymentId: inv.id,
           network: inv.network,
           txId: inv.submittedTxHash,
           amountPaidUsdt: inv.expectedAmountUsdt,
-          note: note || 'Confirmé manuellement par admin',
+          note: note || `Confirmed manually by admin (${admin.email})`,
         },
         nowMs,
       );
       this.pushNotification(
         inv.userId,
         'PAYMENT_CONFIRMED',
-        'Paiement confirmé par l’administrateur',
-        `Votre paiement ${inv.expectedAmountUsdt.toFixed(2)} USDT (${inv.network}) a été vérifié et validé. NOVEXIA AD-FREE est activé à vie.`,
+        'Payment Confirmed by Admin',
+        `Your ${inv.expectedAmountUsdt.toFixed(2)} USDT (${inv.network}) payment was validated. NOVEXIA GOLD IA PREMIUM is active until ${subUpdated.expiresAtUtc?.slice(0, 10) ?? '—'}.`,
         nowMs,
       );
     } else if (decision === 'REJECT' && inv.status !== 'CONFIRMED') {
@@ -1846,6 +1890,7 @@ export class SaasStore {
     totalClients: number;
     freeClients: number;
     adFreeClients: number;
+    premiumClients: number;
     legacyActiveSubscriptions: number;
     activePremium: number;
     expiredSubscriptions: number;
@@ -1855,11 +1900,13 @@ export class SaasStore {
     rejectedPayments: number;
     confirmedPayments: number;
     totalAdFreeRevenueUsdt: number;
+    totalPremiumRevenueUsdt: number;
     totalRevenueUsdt: number;
     revenueHistory: Array<{ dateUtc: string; network: UsdtNetwork; amountUsdt: number; userEmail: string; txHash: string | null }>;
   } {
     const clients = this.db.users.filter((u) => u.role === 'USER');
     let adFreeClients = 0;
+    let premiumClients = 0;
     let freeClients = 0;
     let legacyActiveSubscriptions = 0;
     let expiredSubscriptions = 0;
@@ -1867,10 +1914,13 @@ export class SaasStore {
       const s = this.getSubscription(u.id, nowMs);
       if (s.isAdFreeLifetime) {
         adFreeClients += 1;
+        premiumClients += 1;
+      } else if (s.isPremiumActive) {
+        premiumClients += 1;
+        if (s.entitlementType === 'legacy_subscription') legacyActiveSubscriptions += 1;
       } else {
         freeClients += 1;
-        if (s.status === 'ACTIVE') legacyActiveSubscriptions += 1;
-        else if (s.status === 'EXPIRED') expiredSubscriptions += 1;
+        if (s.status === 'EXPIRED') expiredSubscriptions += 1;
       }
     }
     const pendingInvoices = this.db.paymentInvoices.filter(
@@ -1888,9 +1938,10 @@ export class SaasStore {
     const approvedPayments = approvedManual.length + confirmedInvoices.length;
     const rejectedPayments = rejectedManual.length + rejectedInvoices.length;
 
-    const adFreeRevenueManual = approvedManual.reduce((acc, r) => acc + r.amountUsdt, 0);
-    const adFreeRevenueInvoices = confirmedInvoices.reduce((acc, i) => acc + i.expectedAmountUsdt, 0);
-    const totalAdFreeRevenueUsdt = Math.round((adFreeRevenueManual + adFreeRevenueInvoices) * 100) / 100;
+    const revManual = approvedManual.reduce((acc, r) => acc + (r.chainAmountUsdt ?? r.amountUsdt), 0);
+    const revInvoices = confirmedInvoices.reduce((acc, i) => acc + i.expectedAmountUsdt, 0);
+    const totalPremiumRevenueUsdt = Math.round((revManual + revInvoices) * 100) / 100;
+    const totalAdFreeRevenueUsdt = totalPremiumRevenueUsdt;
 
     const manualHistory = approvedManual.map((r) => ({
       dateUtc: r.reviewedAtUtc ?? r.createdAtUtc,
@@ -1914,8 +1965,9 @@ export class SaasStore {
       totalClients: clients.length,
       freeClients,
       adFreeClients,
+      premiumClients,
       legacyActiveSubscriptions,
-      activePremium: adFreeClients,
+      activePremium: premiumClients,
       expiredSubscriptions,
       totalPaymentRequests,
       pendingPayments,
@@ -1923,7 +1975,8 @@ export class SaasStore {
       rejectedPayments,
       confirmedPayments: approvedPayments,
       totalAdFreeRevenueUsdt,
-      totalRevenueUsdt: totalAdFreeRevenueUsdt,
+      totalPremiumRevenueUsdt,
+      totalRevenueUsdt: totalPremiumRevenueUsdt,
       revenueHistory,
     };
   }
@@ -2292,10 +2345,12 @@ export class SaasStore {
     userId: string;
     network: UsdtNetwork;
     txId: string;
+    senderWalletAddress?: string | null;
+    submittedAmountUsdt?: number | null;
     nowMs?: number;
   }):
     | { request: ManualPaymentRequestDto; subscription: SubscriptionDto }
-    | { error: 'NETWORK_UNAVAILABLE' | 'USER_NOT_FOUND' | 'TX_ALREADY_USED' | 'DUPLICATE_PENDING' } {
+    | { error: 'NETWORK_UNAVAILABLE' | 'USER_NOT_FOUND' | 'TX_ALREADY_USED' | 'DUPLICATE_PENDING' | 'UNDERPAYMENT' } {
     const nowMs = input.nowMs ?? Date.now();
     const user = this.findUserById(input.userId);
     if (!user) return { error: 'USER_NOT_FOUND' };
@@ -2305,19 +2360,26 @@ export class SaasStore {
       return { error: 'NETWORK_UNAVAILABLE' };
     }
 
+    if (
+      typeof input.submittedAmountUsdt === 'number' &&
+      (!Number.isFinite(input.submittedAmountUsdt) || input.submittedAmountUsdt < PREMIUM_PRICE_USD)
+    ) {
+      return { error: 'UNDERPAYMENT' };
+    }
+
     const txLower = input.txId.trim().toLowerCase();
-    // Anti-double-spend across confirmed blockchain transactions AND approved manual requests
+    // Anti-double-spend across confirmed blockchain transactions AND approved manual requests (any network for same tx hash)
     if (
       this.isTxAlreadyUsed(input.network, txLower) ||
       this.db.manualPaymentRequests.some(
-        (r) => r.network === input.network && r.txId.toLowerCase() === txLower && r.status === 'APPROVED',
+        (r) => r.txId.toLowerCase() === txLower && r.status === 'APPROVED',
       )
     ) {
       return { error: 'TX_ALREADY_USED' };
     }
     if (
       this.db.manualPaymentRequests.some(
-        (r) => r.network === input.network && r.txId.toLowerCase() === txLower && r.status === 'PENDING_VALIDATION',
+        (r) => r.txId.toLowerCase() === txLower && r.status === 'PENDING_VALIDATION',
       )
     ) {
       return { error: 'DUPLICATE_PENDING' };
@@ -2333,44 +2395,49 @@ export class SaasStore {
       network: input.network,
       chainName: meta.chainName,
       walletAddress: wallet.address,
-      amountUsdt: AD_FREE_PRICE_USD,
+      senderWalletAddress: input.senderWalletAddress?.trim() || null,
+      submittedAmountUsdt:
+        typeof input.submittedAmountUsdt === 'number' && Number.isFinite(input.submittedAmountUsdt)
+          ? Math.round(input.submittedAmountUsdt * 100) / 100
+          : PREMIUM_PRICE_USD,
+      amountUsdt: PREMIUM_PRICE_USD,
       txId: txLower,
       explorerTxUrl: buildExplorerTxUrl(input.network, txLower),
       status: 'PENDING_VALIDATION',
       chainVerified: false,
       chainCheckStatus: 'NOT_CHECKED',
-      chainCheckSummary: 'Non vérifié sur la blockchain — validation administrateur requise.',
+      chainCheckSummary: 'Pending on-chain verification — subscription is never activated from TXID alone.',
       chainConfirmations: 0,
       chainAmountUsdt: null,
       rejectionReason: '',
       reviewNote: '',
       reviewedBy: null,
       reviewedAtUtc: null,
-      entitlementType: 'lifetime',
+      entitlementType: 'premium',
       subscriptionStartAtUtc: null,
       subscriptionExpiresAtUtc: null,
       createdAtMs: nowMs,
       createdAtUtc: utc,
     };
 
-    // Never auto-activate AD-FREE on TXID submission!
+    // Never auto-activate PREMIUM on TXID submission!
     this.db.manualPaymentRequests.unshift(reqDto);
     if (this.db.manualPaymentRequests.length > 500) {
       this.db.manualPaymentRequests = this.db.manualPaymentRequests.slice(0, 500);
     }
 
     const sub = this.db.subscriptions.find((s) => s.userId === user.id);
-    if (sub && sub.entitlementType !== 'lifetime' && sub.status !== 'AD_FREE') {
+    if (sub && sub.entitlementType !== 'lifetime' && sub.status !== 'AD_FREE' && !(sub.status === 'PREMIUM' && sub.expiresAtMs && sub.expiresAtMs > nowMs)) {
       sub.status = 'PENDING_PAYMENT';
       sub.updatedAtUtc = utc;
     }
 
-    // Notify client that request was recorded as pending validation
+    // Notify client that request was recorded as pending verification & admin approval
     this.pushNotification(
       user.id,
       'PAYMENT_RECEIVED',
-      'Preuve de paiement envoyée',
-      `Votre TXID ${input.network} (${AD_FREE_PRICE_USD.toFixed(2)} USDT — AD-FREE à vie) est EN ATTENTE de validation par l’administrateur.`,
+      'Payment Proof Submitted',
+      `Your ${input.network} TXID (${PREMIUM_PRICE_USD.toFixed(2)} USDT — PREMIUM 30 days) is pending on-chain verification and admin validation.`,
       nowMs,
       reqDto.id,
     );
@@ -2381,8 +2448,8 @@ export class SaasStore {
       this.pushNotification(
         adm.id,
         'PAYMENT_REQUEST_SUBMITTED',
-        'Nouvelle demande AD-FREE (15 USDT)',
-        `${user.fullName} (${user.email}) — ${AD_FREE_PRICE_USD.toFixed(2)} USDT sur ${meta.chainName} · TXID: ${txLower.slice(0, 14)}…`,
+        'New PREMIUM Subscription Request (25 USDT)',
+        `${user.fullName} (${user.email}) — ${PREMIUM_PRICE_USD.toFixed(2)} USDT on ${meta.chainName} · TXID: ${txLower.slice(0, 14)}…`,
         nowMs,
         reqDto.id,
       );
@@ -2424,7 +2491,7 @@ export class SaasStore {
     nowMs = Date.now(),
   ):
     | { request: ManualPaymentRequestDto; subscription: SubscriptionDto }
-    | { error: 'NOT_FOUND' | 'ALREADY_PROCESSED' | 'TX_ALREADY_USED' | 'REASON_REQUIRED' } {
+    | { error: 'NOT_FOUND' | 'ALREADY_PROCESSED' | 'TX_ALREADY_USED' | 'REASON_REQUIRED' | 'CHAIN_VERIFICATION_REQUIRED' | 'UNDERPAYMENT' } {
     const req = this.db.manualPaymentRequests.find((r) => r.id === requestId);
     if (!req) return { error: 'NOT_FOUND' };
     if (req.status !== 'PENDING_VALIDATION') {
@@ -2454,8 +2521,8 @@ export class SaasStore {
       this.pushNotification(
         req.userId,
         'PAYMENT_REJECTED',
-        'Paiement refusé',
-        `Votre demande ${req.amountUsdt.toFixed(2)} USDT (${req.network}) a été refusée. Motif : ${cleanReason}`,
+        'Payment Rejected',
+        `Your ${req.amountUsdt.toFixed(2)} USDT (${req.network}) request was rejected. Reason: ${cleanReason}`,
         nowMs,
         req.id,
       );
@@ -2474,13 +2541,21 @@ export class SaasStore {
       };
     }
 
-    // APPROVE path — strict anti-double-spend check!
+    // APPROVE path — STRICT on-chain verification gate! Never grant subscription from TXID alone.
+    if (!req.chainVerified || req.chainCheckStatus !== 'CONFIRMED') {
+      return { error: 'CHAIN_VERIFICATION_REQUIRED' };
+    }
+    const verifiedAmount = req.chainAmountUsdt ?? 0;
+    if (verifiedAmount < PREMIUM_PRICE_USD) {
+      return { error: 'UNDERPAYMENT' };
+    }
+
+    // Strict anti-double-spend check across all networks
     if (
       this.isTxAlreadyUsed(req.network, req.txId) ||
       this.db.manualPaymentRequests.some(
         (r) =>
           r.id !== req.id &&
-          r.network === req.network &&
           r.txId.toLowerCase() === req.txId.toLowerCase() &&
           r.status === 'APPROVED',
       )
@@ -2497,51 +2572,49 @@ export class SaasStore {
       txHash: req.txId.toLowerCase(),
       uniqueKey: `${req.network}:${req.txId.toLowerCase()}`,
       tokenContract: OFFICIAL_USDT_CONTRACTS[req.network].tokenContract,
-      fromAddress: 'manual-admin-approved',
+      fromAddress: req.senderWalletAddress || 'verified-on-chain',
       toAddress: req.walletAddress,
-      amountUsdt: req.amountUsdt,
+      amountUsdt: verifiedAmount,
       confirmations: req.chainConfirmations,
       blockNumber: null,
       status: 'CONFIRMED',
-      summary: req.chainVerified
-        ? `Vérifié sur la blockchain (${req.chainConfirmations} conf.) et approuvé par ${admin.email}`
-        : `Approuvé manuellement après contrôle par ${admin.email}`,
+      summary: `Verified on-chain (${verifiedAmount.toFixed(2)} USDT, ${req.chainConfirmations} conf.) and approved by ${admin.email}`,
       verifiedAtUtc: utc,
     });
 
-    const sub = this.activateAdFreeLifetimeInternal(
+    const sub = this.activatePremiumSubscriptionInternal(
       req.userId,
       {
         paymentId: req.id,
         network: req.network,
         txId: req.txId.toLowerCase(),
-        amountPaidUsdt: req.amountUsdt,
-        note: cleanReason || `NOVEXIA AD-FREE à vie (${req.network}) approuvé par ${admin.email}`,
+        amountPaidUsdt: verifiedAmount,
+        note: cleanReason || `NOVEXIA GOLD IA PREMIUM (30d, ${req.network}) approved by ${admin.email}`,
       },
       nowMs,
     );
 
     req.status = 'APPROVED';
-    req.entitlementType = 'lifetime';
+    req.entitlementType = 'premium';
     req.reviewNote = cleanReason;
     req.reviewedBy = admin.email;
     req.reviewedAtUtc = utc;
-    req.subscriptionStartAtUtc = sub.purchasedAtUtc;
-    req.subscriptionExpiresAtUtc = null;
+    req.subscriptionStartAtUtc = sub.startAtUtc;
+    req.subscriptionExpiresAtUtc = sub.expiresAtUtc;
 
     this.pushNotification(
       req.userId,
       'PAYMENT_APPROVED',
-      'Paiement AD-FREE approuvé',
-      `Votre paiement unique de ${req.amountUsdt.toFixed(2)} USDT (${req.chainName}) a été validé par l’administrateur.`,
+      'PREMIUM Payment Approved',
+      `Your ${verifiedAmount.toFixed(2)} USDT (${req.chainName}) payment was verified on-chain and approved.`,
       nowMs,
       req.id,
     );
     this.pushNotification(
       req.userId,
-      'AD_FREE_ACTIVATED',
-      'NOVEXIA AD-FREE activé à vie',
-      'Toutes les publicités sont définitivement supprimées sur votre compte. Vous conservez 1 tentative quotidienne gratuite.',
+      'SUBSCRIPTION_ACTIVATED',
+      'NOVEXIA GOLD IA PREMIUM Activated',
+      `Your 30-day PREMIUM subscription is active until ${sub.expiresAtUtc?.slice(0, 10) ?? '—'}.`,
       nowMs,
       req.id,
     );
@@ -2554,7 +2627,9 @@ export class SaasStore {
       JSON.stringify({
         status: req.status,
         chainVerified: req.chainVerified,
-        entitlementType: 'lifetime',
+        verifiedAmountUsdt: verifiedAmount,
+        entitlementType: 'premium',
+        expiresAtUtc: sub.expiresAtUtc,
         adsEnabled: false,
       }),
     );
@@ -2682,7 +2757,7 @@ export class SaasStore {
       unlimitedGrantedAtUtc: row.unlimitedGrantedAtUtc,
       isAdFreeLifetime,
       adminAdsDisabled,
-      adsEnabled: !isAdFreeLifetime && !adminAdsDisabled && !isAdmin,
+      adsEnabled: !sub.isPremiumActive && !adminAdsDisabled && !isAdmin,
       lastResetAtUtc: row.lastResetAtUtc,
       lastResetBy: row.lastResetBy,
       updatedAtUtc: row.updatedAtUtc,
@@ -3004,9 +3079,9 @@ export class SaasStore {
       };
     }
 
-    // Enforce zero-ads policy for AD_FREE lifetime accounts AND admin-disabled ad accounts
+    // Enforce zero-ads policy for active PREMIUM subscribers, legacy lifetime accounts, AND admin-disabled ad accounts
     const sub = this.getSubscription(user.id, nowMs);
-    if (sub.isAdFreeLifetime || sub.adminAdsDisabled) {
+    if (sub.isPremiumActive || sub.isAdFreeLifetime || sub.adminAdsDisabled) {
       const blockedEvent: AdRewardEventDto = {
         id: txId,
         userId: user.id,

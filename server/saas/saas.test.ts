@@ -141,7 +141,7 @@ test('Scenario 11: Real on-chain TRC20 verifier confirms valid 15 USDT transfer 
               event_name: 'Transfer',
               contract_address: OFFICIAL_USDT_CONTRACTS.TRC20.tokenContract,
               block_number: 1000,
-              result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '15000000' },
+              result: { from: 'TFromAddr', to: VALID_TRC20_ADDR, value: '25000000' },
             },
           ],
         }),
@@ -230,7 +230,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
               {
                 address: OFFICIAL_USDT_CONTRACTS.BEP20.tokenContract,
                 topics: [ERC20_TRANSFER_TOPIC, padEvmTopic(OTHER_EVM_ADDR), padEvmTopic(VALID_EVM_ADDR)],
-                data: encodeUint256(15n * 10n ** 18n),
+                data: encodeUint256(25n * 10n ** 18n),
               },
             ],
           },
@@ -248,7 +248,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
     fetcher: bepOkFetch,
   });
   assert.equal(bepOk.status, 'CONFIRMED');
-  assert.equal(bepOk.amountUsdt, 15);
+  assert.equal(bepOk.amountUsdt, 25);
 
   // ERC20 wrong recipient
   const ercWrongRec = mkMockFetch((_url, init) => {
@@ -263,7 +263,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
               {
                 address: OFFICIAL_USDT_CONTRACTS.ERC20.tokenContract,
                 topics: [ERC20_TRANSFER_TOPIC, padEvmTopic(OTHER_EVM_ADDR), padEvmTopic(OTHER_EVM_ADDR)],
-                data: encodeUint256(15_000_000n),
+                data: encodeUint256(25_000_000n),
               },
             ],
           },
@@ -348,14 +348,14 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, lifetime AD-FREE per
   const inv2 = store.createInvoice(u2.user.id, 'TRC20', t0);
   assert.ok('invoice' in inv1 && 'invoice' in inv2);
 
-  // Confirm u1 for 15 USDT lifetime AD_FREE
+  // Confirm u1 for 25 USDT 30-day PREMIUM subscription
   const rec1 = store.recordPaymentVerification({
     invoiceId: inv1.invoice.id,
     network: 'TRC20',
     txHash: TRON_TX,
     fromAddress: 'TFrom',
     toAddress: VALID_TRC20_ADDR,
-    amountUsdt: 15,
+    amountUsdt: 25,
     confirmations: 25,
     blockNumber: 1000,
     status: 'CONFIRMED',
@@ -363,12 +363,11 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, lifetime AD-FREE per
     nowMs: t0,
   });
   assert.equal(rec1.ok, true);
-  assert.equal(rec1.subscription.status, 'AD_FREE');
-  assert.equal(rec1.subscription.isAdFreeLifetime, true);
-  assert.equal(rec1.subscription.entitlementType, 'lifetime');
+  assert.equal(rec1.subscription.status, 'PREMIUM');
+  assert.equal(rec1.subscription.isPremiumActive, true);
+  assert.equal(rec1.subscription.entitlementType, 'premium');
   assert.equal(rec1.subscription.adsEnabled, false);
-  assert.equal(rec1.subscription.expiresAtMs, null);
-  assert.equal(rec1.subscription.expiresAtUtc, null);
+  assert.ok(rec1.subscription.expiresAtMs !== null && rec1.subscription.expiresAtMs > t0);
 
   // Double-spend attempt by u2 with SAME txHash must be rejected!
   const dup = store.recordPaymentVerification({
@@ -377,7 +376,7 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, lifetime AD-FREE per
     txHash: TRON_TX,
     fromAddress: 'TFrom',
     toAddress: VALID_TRC20_ADDR,
-    amountUsdt: 15,
+    amountUsdt: 25,
     confirmations: 30,
     blockNumber: 1000,
     status: 'CONFIRMED',
@@ -386,34 +385,28 @@ test('Scenario 14–20: Duplicate txHash anti-double-spend, lifetime AD-FREE per
   });
   assert.equal(dup.ok, false);
   assert.equal(dup.duplicate, true);
-  assert.equal(store.hasAdFreeLifetime(u2.user.id), false);
+  assert.equal(store.hasActivePremium(u2.user.id, t0 + 20_000), false);
 
-  // Lifetime AD_FREE NEVER expires (check +10 years later) and persists across re-login
-  const tenYearsLater = t0 + 10 * 365 * 24 * 60 * 60 * 1000;
-  const subTenYears = store.getSubscription(u1.user.id, tenYearsLater);
-  assert.equal(subTenYears.status, 'AD_FREE');
-  assert.equal(subTenYears.isAdFreeLifetime, true);
-  assert.equal(subTenYears.adsEnabled, false);
-  assert.equal(subTenYears.expiresAtMs, null);
-  assert.equal(subTenYears.isExpiringSoon, false);
+  // After 30 days + 1s, PREMIUM expires and loses access until renewed
+  const expiredAt = t0 + 30 * 24 * 60 * 60 * 1000 + 1000;
+  const subExpired = store.getSubscription(u1.user.id, expiredAt);
+  assert.equal(subExpired.status, 'EXPIRED');
+  assert.equal(subExpired.isPremiumActive, false);
+  assert.equal(subExpired.adsEnabled, true);
 
-  const relogin = store.verifyCredentials('u1@example.com', 'Password123', tenYearsLater);
-  assert.ok('user' in relogin);
-  assert.equal(store.getSubscription(relogin.user.id, tenYearsLater).isAdFreeLifetime, true);
+  // Explicit admin grant & revoke (30-day PREMIUM)
+  const granted = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'GRANT_AD_FREE', days: 30, note: 'VIP' }, expiredAt);
+  assert.ok(granted && granted.isPremiumActive && !granted.adsEnabled && granted.expiresAtMs !== null);
 
-  // Explicit admin GRANT_AD_FREE and REVOKE_AD_FREE
-  const granted = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'GRANT_AD_FREE', note: 'VIP' }, tenYearsLater);
-  assert.ok(granted && granted.isAdFreeLifetime && !granted.adsEnabled && granted.expiresAtMs === null);
-
-  const stats = store.adminGetStats(tenYearsLater);
+  const stats = store.adminGetStats(expiredAt);
   assert.equal(stats.totalClients, 2);
-  assert.equal(stats.adFreeClients, 2);
-  assert.equal(stats.freeClients, 0);
+  assert.equal(stats.premiumClients, 1);
+  assert.equal(stats.freeClients, 1);
   assert.equal(stats.approvedPayments, 1);
-  assert.equal(stats.totalAdFreeRevenueUsdt, 15);
+  assert.equal(stats.totalPremiumRevenueUsdt, 25);
 
-  const revoked = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'REVOKE_AD_FREE', note: 'Reset' }, tenYearsLater);
-  assert.ok(revoked && !revoked.isAdFreeLifetime && revoked.adsEnabled && revoked.status === 'FREE');
+  const revoked = store.adminUpdateSubscription(admin.user, u2.user.id, { action: 'REVOKE_AD_FREE', note: 'Reset' }, expiredAt);
+  assert.ok(revoked && !revoked.isPremiumActive && revoked.adsEnabled && revoked.status === 'FREE');
 
   const logs = store.adminListAuditLogs();
   assert.ok(logs.some((l) => l.action === 'ADMIN_CLAIMED'));

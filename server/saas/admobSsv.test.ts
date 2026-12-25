@@ -169,7 +169,7 @@ describe('AdMob SSV cryptographic verification & atomic credits ledger', () => {
     store.adminUpdateSubscription(admin.user, uid, { action: 'GRANT_AD_FREE' }, day2);
 
     const adFreeCreds = store.getSignalCredits(uid, day2);
-    assert.equal(adFreeCreds.isAdFreeLifetime, true);
+    assert.equal(adFreeCreds.adsEnabled, false);
     assert.equal(adFreeCreds.adsEnabled, false);
     assert.equal(adFreeCreds.isUnlimited, false);
     assert.equal(adFreeCreds.dailyFreeAvailable, 10);

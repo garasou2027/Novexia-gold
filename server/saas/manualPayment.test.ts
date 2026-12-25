@@ -141,34 +141,72 @@ describe('Manual payment proof system & notifications', () => {
     assert.ok(audits.some((a) => a.action === 'MANUAL_PAYMENT_REJECTED' && a.targetId === created.request.id));
   });
 
-  it('approves payment, activates lifetime AD_FREE (no expiry), blocks double-spend, and persists forever', () => {
+  it('enforces 25 USDT minimum, blocks unverified approval, activates 30-day PREMIUM on verified approval, blocks double-spend, and revokes on expiry', () => {
     const { store, admin, client } = makeStoreWithAdminAndClient();
     store.updateWallet('TRC20', { address: VALID_TRC20_ADDR, enabled: true }, admin);
     const t0 = Date.UTC(2026, 5, 1, 10, 0, 0);
+
+    // Underpayment (< 25 USDT) rejected immediately
+    const underpay = store.createManualPaymentRequest({
+      userId: client.id,
+      network: 'TRC20',
+      txId: VALID_TRC20_TX_3,
+      senderWalletAddress: VALID_TRC20_ADDR,
+      submittedAmountUsdt: 15,
+      nowMs: t0,
+    });
+    assert.deepEqual(underpay, { error: 'UNDERPAYMENT' });
+
     const created = store.createManualPaymentRequest({
       userId: client.id,
       network: 'TRC20',
       txId: VALID_TRC20_TX_3,
+      senderWalletAddress: VALID_TRC20_ADDR,
+      submittedAmountUsdt: 25,
       nowMs: t0,
     });
     assert.ok('request' in created);
+    assert.equal(created.request.amountUsdt, 25);
+    assert.equal(created.request.submittedAmountUsdt, 25);
+    assert.equal(created.request.senderWalletAddress, VALID_TRC20_ADDR);
 
-    const approved = store.adminReviewManualRequest(admin, created.request.id, 'APPROVE', 'Vérifié sur TronScan', t0);
+    // Approval without on-chain verification MUST fail!
+    const blocked = store.adminReviewManualRequest(admin, created.request.id, 'APPROVE', 'Trying early', t0);
+    assert.deepEqual(blocked, { error: 'CHAIN_VERIFICATION_REQUIRED' });
+
+    // Verified underpayment (< 25 USDT on-chain) MUST fail!
+    store.recordManualRequestChainCheck(created.request.id, {
+      status: 'UNDERPAID',
+      summary: 'Only 15 USDT found',
+      confirmations: 25,
+      amountUsdt: 15,
+    });
+    const blockedUnder = store.adminReviewManualRequest(admin, created.request.id, 'APPROVE', 'Underpaid', t0);
+    assert.deepEqual(blockedUnder, { error: 'CHAIN_VERIFICATION_REQUIRED' });
+
+    // Record genuine confirmed 25 USDT on-chain verification
+    store.recordManualRequestChainCheck(created.request.id, {
+      status: 'CONFIRMED',
+      summary: '25 USDT confirmed on-chain',
+      confirmations: 25,
+      amountUsdt: 25,
+    });
+
+    const approved = store.adminReviewManualRequest(admin, created.request.id, 'APPROVE', 'Verified on TronScan', t0);
     assert.ok('request' in approved);
     assert.equal(approved.request.status, 'APPROVED');
-    assert.equal(approved.subscription.status, 'AD_FREE');
-    assert.equal(approved.subscription.isAdFreeLifetime, true);
-    assert.equal(approved.subscription.entitlementType, 'lifetime');
+    assert.equal(approved.subscription.status, 'PREMIUM');
+    assert.equal(approved.subscription.isPremiumActive, true);
+    assert.equal(approved.subscription.entitlementType, 'premium');
     assert.equal(approved.subscription.adsEnabled, false);
-    assert.equal(approved.subscription.expiresAtMs, null);
-    assert.equal(approved.subscription.expiresAtUtc, null);
-    assert.equal(approved.request.subscriptionExpiresAtUtc, null);
+    assert.ok(approved.subscription.expiresAtMs !== null && approved.subscription.expiresAtMs > t0);
     assert.ok(approved.request.subscriptionStartAtUtc);
-    assert.equal(store.hasAdFreeLifetime(client.id), true);
+    assert.ok(approved.request.subscriptionExpiresAtUtc);
+    assert.equal(store.hasActivePremium(client.id, t0), true);
 
     const clientNotifs = store.listNotifications(client.id);
     assert.ok(clientNotifs.some((n) => n.kind === 'PAYMENT_APPROVED'));
-    assert.ok(clientNotifs.some((n) => n.kind === 'AD_FREE_ACTIVATED'));
+    assert.ok(clientNotifs.some((n) => n.kind === 'SUBSCRIPTION_ACTIVATED'));
     assert.ok(store.adminListAuditLogs().some((a) => a.action === 'MANUAL_PAYMENT_APPROVED'));
 
     // Re-approving same request rejected
@@ -180,17 +218,19 @@ describe('Manual payment proof system & notifications', () => {
       userId: client.id,
       network: 'TRC20',
       txId: VALID_TRC20_TX_3,
+      senderWalletAddress: VALID_TRC20_ADDR,
+      submittedAmountUsdt: 25,
       nowMs: t0 + 2000,
     });
     assert.deepEqual(reuse, { error: 'TX_ALREADY_USED' });
 
-    // Even +10 years later, lifetime AD_FREE NEVER expires!
-    const tenYearsLater = t0 + 10 * 365 * 24 * 60 * 60 * 1000;
-    const stillActive = store.getSubscription(client.id, tenYearsLater);
-    assert.equal(stillActive.status, 'AD_FREE');
-    assert.equal(stillActive.isAdFreeLifetime, true);
-    assert.equal(stillActive.adsEnabled, false);
-    assert.equal(stillActive.expiresAtMs, null);
+    // After 30 days + 1 second, PREMIUM automatically expires and loses access until renewed!
+    const afterExpiry = t0 + 30 * 24 * 60 * 60 * 1000 + 1000;
+    const expiredSub = store.getSubscription(client.id, afterExpiry);
+    assert.equal(expiredSub.status, 'EXPIRED');
+    assert.equal(expiredSub.isPremiumActive, false);
+    assert.equal(expiredSub.adsEnabled, true);
+    assert.equal(store.hasActivePremium(client.id, afterExpiry), false);
   });
 
   it('isolates manual payment requests between clients', () => {

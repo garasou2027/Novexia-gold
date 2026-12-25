@@ -4,13 +4,14 @@ export type AccountStatus = 'ACTIVE' | 'SUSPENDED';
 export type SubscriptionStatus =
   | 'FREE'
   | 'PENDING_PAYMENT'
-  | 'AD_FREE'
-  | 'ACTIVE' // Legacy migrated read-only status (never auto-converted to AD_FREE)
-  | 'EXPIRED' // Legacy migrated read-only status
+  | 'PREMIUM'
+  | 'AD_FREE' // Legacy migrated read-only status (never granted for new purchases)
+  | 'ACTIVE' // Active 30-day PREMIUM or legacy active subscription
+  | 'EXPIRED'
   | 'SUSPENDED'
   | 'PAYMENT_REVIEW';
 
-export type EntitlementType = 'free' | 'lifetime' | 'legacy_subscription';
+export type EntitlementType = 'free' | 'premium' | 'lifetime' | 'legacy_subscription';
 
 export type UsdtNetwork = 'TRC20' | 'BEP20' | 'ERC20';
 
@@ -29,7 +30,8 @@ export type TxVerificationStatus =
   | 'REJECTED'
   | 'PENDING_VERIFICATION';
 
-export const AD_FREE_PRICE_USD = 15;
+export const PREMIUM_PRICE_USD = 25;
+export const AD_FREE_PRICE_USD = PREMIUM_PRICE_USD;
 export const SUBSCRIPTION_PRICE_USD = AD_FREE_PRICE_USD; // Alias kept for compatibility with existing modules
 export const SUBSCRIPTION_DURATION_DAYS = 30; // Legacy only (never applied to AD_FREE lifetime)
 export const SUBSCRIPTION_DURATION_MS = SUBSCRIPTION_DURATION_DAYS * 24 * 60 * 60 * 1000;
@@ -230,6 +232,8 @@ export interface ManualPaymentRequestDto {
   network: UsdtNetwork;
   chainName: string;
   walletAddress: string;
+  senderWalletAddress?: string | null;
+  submittedAmountUsdt?: number | null;
   amountUsdt: number;
   txId: string;
   explorerTxUrl: string;

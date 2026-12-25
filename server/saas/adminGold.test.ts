@@ -206,10 +206,10 @@ describe('Admin GOLD Coins Management (CLIENT GOLD MANAGEMENT)', () => {
       t0 + 7500,
     );
     assert.equal(bobBonus.ok, true);
-    assert.equal(bobBonus.client?.isAdFreeLifetime, true);
+    assert.equal(store.getSubscription(c2.user.id, t0 + 7000).isPremiumActive, true);
     assert.equal(bobBonus.client?.bonusBalance, 10);
     assert.equal(bobBonus.credits?.totalAvailableToday, 10); // 10 daily free attempts (GOLD kept separate!)
-    assert.equal(store.getSubscription(c2.user.id, t0 + 7500).status, 'AD_FREE');
+    assert.equal(store.getSubscription(c2.user.id, t0 + 7500).status, 'PREMIUM');
 
     // 12. Summary & audit logs
     const summary = store.getAdminGoldSummary(t0 + 8000);
