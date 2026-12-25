@@ -1,6 +1,7 @@
 import { el } from './dom.ts';
 import { mountWalletAdminMonitorPanel } from './walletView.ts';
 import { mountAdminUpdatesPanel } from './updateUi.ts';
+import { QuantDashboardController } from './quantDashboard.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import {
@@ -34,7 +35,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -313,6 +314,7 @@ export class AdminPanelController {
       { id: 'payments', label: t('adm.tabPayments'), badge: this.pendingManualCount },
       { id: 'wallets', label: t('adm.tabWallets') },
       { id: 'walletMonitor', label: 'TRON WALLET MONITOR' },
+      { id: 'quant', label: 'QUANT INTELLIGENCE V2' },
       { id: 'updates', label: 'UPDATES MANAGER' },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: t('adm.tabAdMob') },
@@ -2184,6 +2186,11 @@ export class AdminPanelController {
       const host = el('div', 'w-full');
       wrap.appendChild(host);
       void mountWalletAdminMonitorPanel(host);
+    } else if (this.subTab === 'quant') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      const quantCtrl = new QuantDashboardController(host, { initialSubTab: 'history' });
+      void quantCtrl.load();
     } else if (this.subTab === 'updates') {
       const host = el('div', 'w-full');
       wrap.appendChild(host);

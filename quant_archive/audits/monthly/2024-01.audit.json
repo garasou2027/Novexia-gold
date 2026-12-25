@@ -1,0 +1,156 @@
+{
+  "instrument": "XAUUSD",
+  "year": 2024,
+  "month": 1,
+  "source": "dukascopy_bi5_m1",
+  "status": "FAILED",
+  "bar_count": 0,
+  "bid_bar_count": 0,
+  "ask_bar_count": 0,
+  "paired_bid_ask_count": 0,
+  "spread_available_pct": 0.0,
+  "duplicate_timestamps": 0,
+  "corrupted_records": 0,
+  "ohlc_violations": 0,
+  "bid_ask_inversions": 0,
+  "spread_anomaly_count": 0,
+  "spread_stats": {
+    "mean": null,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+  },
+  "expected_closure_minutes": 14280,
+  "unexpected_missing_minutes": 30360,
+  "unexpected_gaps": [
+    {
+      "start_utc": "2024-01-02T00:00:00Z",
+      "end_utc": "2024-01-02T21:59:00Z",
+      "missing_minutes": 1320
+    },
+    {
+      "start_utc": "2024-01-02T23:00:00Z",
+      "end_utc": "2024-01-03T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-03T23:00:00Z",
+      "end_utc": "2024-01-04T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-04T23:00:00Z",
+      "end_utc": "2024-01-05T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-07T23:00:00Z",
+      "end_utc": "2024-01-08T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-08T23:00:00Z",
+      "end_utc": "2024-01-09T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-09T23:00:00Z",
+      "end_utc": "2024-01-10T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-10T23:00:00Z",
+      "end_utc": "2024-01-11T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-11T23:00:00Z",
+      "end_utc": "2024-01-12T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-14T23:00:00Z",
+      "end_utc": "2024-01-15T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-15T23:00:00Z",
+      "end_utc": "2024-01-16T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-16T23:00:00Z",
+      "end_utc": "2024-01-17T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-17T23:00:00Z",
+      "end_utc": "2024-01-18T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-18T23:00:00Z",
+      "end_utc": "2024-01-19T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-21T23:00:00Z",
+      "end_utc": "2024-01-22T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-22T23:00:00Z",
+      "end_utc": "2024-01-23T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-23T23:00:00Z",
+      "end_utc": "2024-01-24T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-24T23:00:00Z",
+      "end_utc": "2024-01-25T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-25T23:00:00Z",
+      "end_utc": "2024-01-26T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-28T23:00:00Z",
+      "end_utc": "2024-01-29T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-29T23:00:00Z",
+      "end_utc": "2024-01-30T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-30T23:00:00Z",
+      "end_utc": "2024-01-31T21:59:00Z",
+      "missing_minutes": 1380
+    },
+    {
+      "start_utc": "2024-01-31T23:00:00Z",
+      "end_utc": "2024-01-31T23:59:00Z",
+      "missing_minutes": 60
+    }
+  ],
+  "first_bar_utc": null,
+  "last_bar_utc": null,
+  "sha256_checksum": null,
+  "storage_format": null,
+  "file_path": null,
+  "notes": [
+    "HTTP 0 on 2024-01-01 BID",
+    "HTTP 0 on 2024-01-01 ASK",
+    "HTTP 0 on 2024-01-02 BID",
+    "Circuit breaker opened after 3 consecutive upstream errors/timeouts.",
+    "No bars retrieved due to 3 upstream HTTP/timeout error(s)."
+  ],
+  "generated_at_utc": "2026-12-25T21:06:18.015066Z"
+}

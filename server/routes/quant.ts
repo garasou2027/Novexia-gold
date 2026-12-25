@@ -11,6 +11,7 @@ import type { MarketDataRegistry } from '../market/providerRegistry.ts';
 import { EconomicNewsService } from '../news/newsService.ts';
 import { getReqAuth, requireAdmin, requireAuth } from '../saas/authMiddleware.ts';
 import { DEFAULT_QUANT_BT_CONFIG, runQuantBacktestV2 } from '../quant/backtestV2.ts';
+import { listEvImportReports, processEvJsonGzUpload } from '../quant/evImporter.ts';
 import {
   computeSeasonalityReport,
   parseHistoricalCsv,
@@ -296,6 +297,77 @@ export function createQuantRouter(registry: MarketDataRegistry): { router: Route
       });
     },
   );
+
+  // Admin: Manual EV Trading Labs .json.gz historical XAUUSD M1 upload (preview or commit; pilot locked to Q1 2024)
+  router.post(
+    '/ev-import',
+    requireAdmin,
+    express.raw({
+      type: ['application/gzip', 'application/x-gzip', 'application/octet-stream', 'application/json'],
+      limit: '25mb',
+    }),
+    (req: Request, res: Response) => {
+      const rawBuf = Buffer.isBuffer(req.body)
+        ? req.body
+        : req.body && typeof req.body === 'object'
+          ? Buffer.from(JSON.stringify(req.body), 'utf8')
+          : Buffer.alloc(0);
+      if (rawBuf.length === 0) {
+        res.status(400).json({ error: 'Uploaded file is empty.' });
+        return;
+      }
+
+      const Q1_2024_PILOT = ['2024-01', '2024-02', '2024-03'];
+      const mode: 'preview' | 'commit' = req.query.mode === 'preview' ? 'preview' : 'commit';
+      const allowOtherMonths = req.query.allowOtherMonths === 'true';
+      const filename = String(req.query.filename ?? 'XAUUSD_2024.json.gz').slice(0, 128);
+      const monthsParam = String(req.query.months ?? Q1_2024_PILOT.join(','));
+      const requestedMonths = monthsParam
+        .split(',')
+        .map((m) => m.trim())
+        .filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m));
+
+      const pilotSet = new Set(Q1_2024_PILOT);
+      if (!allowOtherMonths && requestedMonths.some((m) => !pilotSet.has(m))) {
+        res.status(400).json({
+          error: 'First pilot import is strictly locked to 2024-01, 2024-02, and 2024-03. Additional months/years require explicit approval.',
+        });
+        return;
+      }
+
+      const pilotMonths = allowOtherMonths && requestedMonths.length > 0 ? requestedMonths : Q1_2024_PILOT;
+      const expBarsRaw = req.query.expectedBars !== undefined ? Number(req.query.expectedBars) : null;
+      const expSizeRaw = req.query.expectedSizeBytes !== undefined ? Number(req.query.expectedSizeBytes) : null;
+      const expSha = typeof req.query.expectedSha256 === 'string' ? req.query.expectedSha256.trim() : null;
+
+      const { report, bars } = processEvJsonGzUpload({
+        rawBytes: rawBuf,
+        filename,
+        mode,
+        pilotMonths,
+        expectedBars: expBarsRaw !== null && Number.isFinite(expBarsRaw) ? expBarsRaw : null,
+        expectedSizeBytes: expSizeRaw !== null && Number.isFinite(expSizeRaw) ? expSizeRaw : null,
+        expectedSha256: expSha || null,
+      });
+
+      if (mode === 'commit' && report.status === 'COMMITTED' && bars.length > 0) {
+        quantHistoricalStore.ingestBars('M1', bars);
+      }
+
+      const statusCode =
+        report.status === 'COMMITTED' ||
+        report.status === 'PREVIEW_READY' ||
+        report.status === 'EMPTY_PILOT_SLICE'
+          ? 200
+          : 422;
+      res.status(statusCode).json(report);
+    },
+  );
+
+  // Admin: List recent EV Trading Labs manual import audit reports
+  router.get('/ev-imports', requireAdmin, (_req: Request, res: Response) => {
+    res.json({ reports: listEvImportReports() });
+  });
 
   // Admin: Validation-gated promotion of candidate model weights
   router.post('/models/evaluate', requireAdmin, (req: Request, res: Response) => {

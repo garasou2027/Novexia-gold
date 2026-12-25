@@ -6,7 +6,7 @@ import {
   type QuantV2OverviewDto,
   type SeasonalityReportDto,
 } from '../quant/types.ts';
-import { quantApi, type ModelsRegistrySnapshot } from '../services/quantApi.ts';
+import { quantApi, type EvImportReportDto, type ModelsRegistrySnapshot } from '../services/quantApi.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { el, formatNumber } from './dom.ts';
 
@@ -29,11 +29,26 @@ export class QuantDashboardController {
   private adminActionMsg: string | null = null;
   private importTf: QuantTimeframe = 'H1';
   private importSource = 'Dukascopy XAUUSD CSV';
+  private evSelectedFile: File | null = null;
+  private evExpectedBars = '';
+  private evExpectedSizeBytes = '';
+  private evExpectedSha256 = '';
+  private evBusyMode: 'preview' | 'commit' | null = null;
+  private evError: string | null = null;
+  private evPreview: EvImportReportDto | null = null;
+  private evReport: EvImportReportDto | null = null;
+  private evRecentReports: EvImportReportDto[] = [];
   private btSpread = 0.35;
   private btSlippage = 0.1;
 
-  constructor(host: HTMLElement) {
+  private readonly Q1_2024_PILOT = '2024-01,2024-02,2024-03';
+  private readonly MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+  constructor(host: HTMLElement, options?: { initialSubTab?: QuantSubTab }) {
     this.host = host;
+    if (options?.initialSubTab) {
+      this.subTab = options.initialSubTab;
+    }
   }
 
   async load(): Promise<void> {
@@ -53,6 +68,10 @@ export class QuantDashboardController {
       this.coverage = cov;
       this.seasonality = sea;
       this.models = mod;
+      if (this.isAdmin) {
+        const evList = await quantApi.listEvImports().catch(() => null);
+        if (evList) this.evRecentReports = evList.reports;
+      }
     } catch (err) {
       this.error = err instanceof Error ? err.message : 'Unable to load Quant Intelligence V2.';
     } finally {
@@ -488,8 +507,43 @@ export class QuantDashboardController {
     const card = el('div', 'rounded-xl border border-white/10 bg-[#0D1017] p-4 sm:p-5 space-y-4');
     const hdr = el('div', 'flex flex-wrap items-center justify-between gap-2');
     hdr.appendChild(el('div', 'text-sm font-bold text-[#F3F6FA]', '10-Year Historical XAUUSD Coverage (2016-01-01 → 2025-12-31)'));
-    hdr.appendChild(el('span', 'text-xs font-bold text-[#F3D574]', `Overall: ${cov.overallCompletenessPct}%`));
+    hdr.appendChild(
+      el(
+        'span',
+        `text-xs font-bold px-2 py-0.5 rounded border ${cov.overallCompletenessPct >= 100 ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300' : 'border-amber-500/35 bg-amber-500/15 text-amber-300'}`,
+        cov.overallCompletenessPct >= 100 ? 'Complete: 100%' : `Incomplete: ${cov.overallCompletenessPct}%`,
+      ),
+    );
     card.appendChild(hdr);
+
+    // Honest completion banner — never claim completeness before real upload & validation
+    const m1Cov = cov.timeframes.find((t) => t.timeframe === 'M1');
+    const isComplete = cov.overallCompletenessPct >= 100;
+    const honestyBanner = el(
+      'div',
+      isComplete
+        ? 'rounded-lg border border-emerald-500/30 bg-emerald-500/[0.07] p-3 text-xs text-emerald-200'
+        : 'rounded-lg border border-amber-500/30 bg-amber-500/[0.07] p-3 text-xs text-amber-100/95 space-y-1',
+    );
+    if (isComplete) {
+      honestyBanner.appendChild(el('div', 'font-bold', 'Validated 2016–2025 archive coverage reached 100%.'));
+    } else {
+      honestyBanner.appendChild(
+        el(
+          'div',
+          'font-bold text-amber-300',
+          'Dataset NOT complete — awaiting real uploaded & validated historical files',
+        ),
+      );
+      honestyBanner.appendChild(
+        el(
+          'div',
+          'text-[11px] text-amber-100/85',
+          `Current M1 archived bars: ${(m1Cov?.barCount ?? 0).toLocaleString()} (${m1Cov?.coveredMonths ?? 0}/120 months). No synthetic candles, Ask prices, or spreads are ever generated.`,
+        ),
+      );
+    }
+    card.appendChild(honestyBanner);
 
     const grid = el('div', 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5');
     for (const tf of cov.timeframes) {
@@ -562,8 +616,477 @@ export class QuantDashboardController {
         imp.appendChild(el('div', 'text-xs text-emerald-300', this.adminActionMsg));
       }
       card.appendChild(imp);
+
+      this.renderEvImporter(card);
     }
     wrap.appendChild(card);
+  }
+
+  private renderEvImporter(parent: HTMLElement): void {
+    const box = el(
+      'div',
+      'mt-4 pt-5 border-t border-[#D4AF37]/30 space-y-4',
+    );
+
+    const hdr = el('div', 'flex flex-wrap items-start justify-between gap-2');
+    const titleGrp = el('div', 'space-y-1 min-w-0');
+    titleGrp.appendChild(
+      el(
+        'div',
+        'text-sm font-bold uppercase tracking-wider text-[#F3D574]',
+        'EV Trading Labs Manual Importer (.json.gz)',
+      ),
+    );
+    titleGrp.appendChild(
+      el(
+        'p',
+        'text-xs text-[#A7B1C2]',
+        'Upload XAUUSD_2024.json.gz directly from your Android phone or computer. Workflow strictly requires preview & validation before committing.',
+      ),
+    );
+    hdr.appendChild(titleGrp);
+    hdr.appendChild(
+      el(
+        'span',
+        'px-2.5 py-1 text-[10px] font-bold rounded border border-[#D4AF37]/40 bg-[#D4AF37]/15 text-[#F3D574] whitespace-nowrap',
+        'Pilot Locked: Jan–Mar 2024 Only',
+      ),
+    );
+    box.appendChild(hdr);
+
+    // 3-Step progress strip
+    const stepStrip = el('div', 'grid grid-cols-3 gap-2 text-[10px] sm:text-xs');
+    const stepBadge = (num: string, label: string, state: 'done' | 'active' | 'idle') => {
+      const cls =
+        state === 'done'
+          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+          : state === 'active'
+            ? 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F3D574]'
+            : 'border-white/10 bg-white/[0.02] text-[#8C96A8]';
+      const s = el('div', `rounded-lg border px-2 py-2 text-center font-semibold leading-tight ${cls}`);
+      s.appendChild(el('div', 'font-bold', `${num}. ${label}`));
+      return s;
+    };
+    const s1Done = this.evSelectedFile !== null;
+    const s2Done = this.evPreview !== null && this.evPreview.status === 'PREVIEW_READY';
+    const s3Done = this.evReport !== null && this.evReport.status === 'COMMITTED';
+    stepStrip.append(
+      stepBadge('1', 'Select File', s1Done ? 'done' : 'active'),
+      stepBadge('2', 'Preview & Validate', s2Done ? 'done' : s1Done ? 'active' : 'idle'),
+      stepBadge('3', 'Commit Pilot', s3Done ? 'done' : s2Done ? 'active' : 'idle'),
+    );
+    box.appendChild(stepStrip);
+
+    // Locked Pilot Months display (cannot accidentally import extra months/years)
+    const pilotBar = el(
+      'div',
+      'rounded-lg border border-white/10 bg-[#090B10] p-3 flex flex-wrap items-center justify-between gap-2 text-xs',
+    );
+    const chips = el('div', 'flex flex-wrap items-center gap-1.5');
+    chips.appendChild(el('span', 'text-[10px] uppercase tracking-wider text-[#8C96A8] mr-1', 'Active Pilot Months (UTC):'));
+    for (const m of ['2024-01 (Jan)', '2024-02 (Feb)', '2024-03 (Mar)']) {
+      chips.appendChild(
+        el(
+          'span',
+          'px-2 py-0.5 rounded border border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#F3D574] text-[11px] font-bold',
+          m,
+        ),
+      );
+    }
+    pilotBar.appendChild(chips);
+    pilotBar.appendChild(
+      el(
+        'span',
+        'text-[10px] text-[#9CA6B8]',
+        '2024-04 onward & other years are ignored automatically.',
+      ),
+    );
+    box.appendChild(pilotBar);
+
+    // Step 1: Android-compatible touch-friendly file picker
+    const uploadZone = el(
+      'label',
+      'block rounded-xl border-2 border-dashed border-[#D4AF37]/35 bg-[#090B10]/90 hover:border-[#D4AF37]/65 active:border-[#D4AF37] p-4 sm:p-5 cursor-pointer transition',
+    );
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    // Android Chrome / WebView / Files app compatibility: include MIME types + wildcard so .json.gz is never greyed out
+    fileInput.accept = '.gz,.json,application/gzip,application/x-gzip,application/octet-stream,application/json,*/*';
+    fileInput.className = 'sr-only';
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files?.[0] ?? null;
+      this.evError = null;
+      this.evPreview = null;
+      if (f && f.size > this.MAX_UPLOAD_BYTES) {
+        this.evSelectedFile = null;
+        this.evError = `File size (${(f.size / (1024 * 1024)).toFixed(2)} MB) exceeds the 25 MB upload limit. Please upload a compressed .json.gz file.`;
+      } else {
+        this.evSelectedFile = f;
+      }
+      this.render();
+    });
+    uploadZone.appendChild(fileInput);
+
+    const uzBody = el('div', 'text-center space-y-1.5 min-h-[56px] flex flex-col items-center justify-center');
+    if (this.evSelectedFile) {
+      const sizeMb = this.evSelectedFile.size >= 1024 * 1024
+        ? `${(this.evSelectedFile.size / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(this.evSelectedFile.size / 1024))} KB`;
+      uzBody.appendChild(el('div', 'text-sm font-bold text-emerald-300 break-all', `Selected: ${this.evSelectedFile.name}`));
+      uzBody.appendChild(
+        el(
+          'div',
+          'text-[11px] text-[#9CA6B8]',
+          `${sizeMb} · ${this.evSelectedFile.name.toLowerCase().endsWith('.gz') ? 'GZIP archive (.gz)' : 'JSON / raw upload'} · Tap to choose a different file`,
+        ),
+      );
+    } else {
+      uzBody.appendChild(el('div', 'text-sm font-bold text-[#F3D574]', 'Tap to Select XAUUSD_2024.json.gz'));
+      uzBody.appendChild(
+        el(
+          'div',
+          'text-[11px] text-[#9CA6B8]',
+          'Android & desktop supported (up to 25 MB compressed .json.gz). GZIP header & schema are verified strictly on the server.',
+        ),
+      );
+      uzBody.appendChild(
+        el(
+          'div',
+          'text-[10px] text-[#788296]',
+          'Android tip: If the file looks greyed out in your picker, choose "All files" or open Downloads via the Files app.',
+        ),
+      );
+    }
+    uploadZone.appendChild(uzBody);
+    box.appendChild(uploadZone);
+
+    // Optional provider metadata comparison inputs
+    const formGrid = el('div', 'grid grid-cols-1 sm:grid-cols-3 gap-2.5');
+    const makeField = (label: string, value: string, placeholder: string, onInput: (v: string) => void) => {
+      const f = el('label', 'block space-y-1 min-w-0');
+      f.appendChild(el('span', 'block text-[10px] uppercase tracking-wider text-[#8C96A8]', label));
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = value;
+      input.placeholder = placeholder;
+      input.className = 'w-full min-h-[42px] px-3 py-2 rounded-lg bg-[#090B10] border border-white/15 text-xs text-white focus:outline-none focus:border-[#D4AF37]';
+      input.addEventListener('input', () => onInput(input.value));
+      f.appendChild(input);
+      return f;
+    };
+    formGrid.append(
+      makeField('Expected Bars (Optional)', this.evExpectedBars, 'e.g. 371000', (v) => {
+        this.evExpectedBars = v;
+      }),
+      makeField('Expected Size Bytes (Opt.)', this.evExpectedSizeBytes, 'e.g. 8451234', (v) => {
+        this.evExpectedSizeBytes = v;
+      }),
+      makeField('Expected SHA-256 (Optional)', this.evExpectedSha256, '64-hex checksum', (v) => {
+        this.evExpectedSha256 = v;
+      }),
+    );
+    box.appendChild(formGrid);
+
+    // Action Buttons (touch-friendly 44px height)
+    const runUpload = (mode: 'preview' | 'commit') => {
+      const file = this.evSelectedFile;
+      if (!file) {
+        this.evError = 'Select XAUUSD_2024.json.gz first.';
+        this.render();
+        return;
+      }
+      this.evBusyMode = mode;
+      this.evError = null;
+      this.render();
+      void (async () => {
+        try {
+          const expBars = this.evExpectedBars.trim() ? Number(this.evExpectedBars.trim()) : undefined;
+          const expSize = this.evExpectedSizeBytes.trim() ? Number(this.evExpectedSizeBytes.trim()) : undefined;
+          const { report } = await quantApi.importEvJsonGz(file, {
+            mode,
+            months: this.Q1_2024_PILOT,
+            expectedBars: expBars,
+            expectedSizeBytes: expSize,
+            expectedSha256: this.evExpectedSha256,
+          });
+          if (mode === 'preview') {
+            this.evPreview = report;
+            this.render();
+          } else {
+            this.evReport = report;
+            this.evPreview = null;
+            if (report.status === 'COMMITTED') {
+              await this.load();
+            } else {
+              this.render();
+            }
+          }
+        } catch (err) {
+          this.evError = err instanceof Error ? err.message : String(err);
+          this.render();
+        } finally {
+          this.evBusyMode = null;
+          this.render();
+        }
+      })();
+    };
+
+    const actionRow = el('div', 'flex flex-col sm:flex-row flex-wrap gap-2.5');
+    const previewBtn = el(
+      'button',
+      'min-h-[44px] flex-1 sm:flex-none px-4 py-2.5 rounded-lg bg-[#D4AF37] text-[#090B10] text-xs font-extrabold hover:bg-[#E5C454] transition cursor-pointer disabled:opacity-45',
+      this.evBusyMode === 'preview' ? 'Inspecting & Validating…' : 'Step 2: Preview & Validate Dataset',
+    );
+    previewBtn.type = 'button';
+    previewBtn.disabled = !this.evSelectedFile || this.evBusyMode !== null;
+    previewBtn.addEventListener('click', () => runUpload('preview'));
+    actionRow.appendChild(previewBtn);
+
+    if (this.evSelectedFile) {
+      const clearBtn = el(
+        'button',
+        'min-h-[44px] px-4 py-2.5 rounded-lg border border-white/15 bg-white/[0.04] text-xs font-semibold text-[#C9D1DF] hover:text-white cursor-pointer',
+        'Clear File',
+      );
+      clearBtn.type = 'button';
+      clearBtn.disabled = this.evBusyMode !== null;
+      clearBtn.addEventListener('click', () => {
+        this.evSelectedFile = null;
+        this.evPreview = null;
+        this.evError = null;
+        this.render();
+      });
+      actionRow.appendChild(clearBtn);
+    }
+    box.appendChild(actionRow);
+
+    if (this.evError) {
+      box.appendChild(el('div', 'p-3 rounded-lg border border-red-500/35 bg-red-500/10 text-xs text-red-200', this.evError));
+    }
+
+    // Step 2: Pre-commit Dataset Preview Card
+    if (this.evPreview) {
+      const pvCard = el('div', 'rounded-xl border border-[#D4AF37]/40 bg-[#0D1017] p-3.5 sm:p-4 space-y-3');
+      const pvTop = el('div', 'flex flex-wrap items-center justify-between gap-2');
+      pvTop.appendChild(
+        el(
+          'div',
+          'text-xs font-bold uppercase tracking-wider text-[#F3D574]',
+          'Pre-Commit Dataset Preview (Nothing Committed Yet)',
+        ),
+      );
+      pvTop.appendChild(
+        el(
+          'span',
+          'text-[10px] text-[#9CA6B8]',
+          'Inspect schema, monthly counts, sample candles & spread integrity before committing.',
+        ),
+      );
+      pvCard.appendChild(pvTop);
+      pvCard.appendChild(this.renderEvReportCard(this.evPreview, true));
+
+      const commitRow = el('div', 'flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-white/10');
+      const canCommit = this.evPreview.status === 'PREVIEW_READY' && this.evSelectedFile !== null && this.evBusyMode === null;
+      const commitBtn = el(
+        'button',
+        'min-h-[44px] flex-1 px-4 py-2.5 rounded-lg bg-emerald-500 text-[#06120B] text-xs font-extrabold hover:bg-emerald-400 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
+        this.evBusyMode === 'commit'
+          ? 'Committing Q1 2024 Pilot…'
+          : `Step 3: Confirm & Commit Q1 2024 Pilot (${this.evPreview.previewReadyRecords.toLocaleString()} bars)`,
+      );
+      commitBtn.type = 'button';
+      commitBtn.disabled = !canCommit;
+      commitBtn.addEventListener('click', () => runUpload('commit'));
+
+      const cancelBtn = el(
+        'button',
+        'min-h-[44px] px-4 py-2.5 rounded-lg border border-white/15 text-xs font-semibold text-[#C9D1DF] hover:text-white cursor-pointer',
+        'Cancel Preview',
+      );
+      cancelBtn.type = 'button';
+      cancelBtn.disabled = this.evBusyMode !== null;
+      cancelBtn.addEventListener('click', () => {
+        this.evPreview = null;
+        this.render();
+      });
+
+      commitRow.append(commitBtn, cancelBtn);
+      pvCard.appendChild(commitRow);
+      box.appendChild(pvCard);
+    }
+
+    // Step 3: Post-Import Complete Audit Report
+    if (this.evReport) {
+      const wrapRep = el('div', 'space-y-1.5');
+      wrapRep.appendChild(
+        el(
+          'div',
+          'text-xs font-bold uppercase tracking-wider text-emerald-300',
+          'Complete Post-Import Audit Report',
+        ),
+      );
+      wrapRep.appendChild(this.renderEvReportCard(this.evReport, false));
+      box.appendChild(wrapRep);
+    } else if (this.evRecentReports.length > 0) {
+      const hist = el('div', 'space-y-1.5 pt-1');
+      hist.appendChild(el('div', 'text-[10px] uppercase tracking-wider text-[#8C96A8]', 'Most Recent Stored EV Import Audit'));
+      hist.appendChild(this.renderEvReportCard(this.evRecentReports[0]!, false));
+      box.appendChild(hist);
+    }
+
+    parent.appendChild(box);
+  }
+
+  private renderEvReportCard(r: EvImportReportDto, isPreview: boolean): HTMLElement {
+    const ok = r.status === 'COMMITTED' || r.status === 'PREVIEW_READY';
+    const badgeCls =
+      r.status === 'COMMITTED'
+        ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+        : r.status === 'PREVIEW_READY'
+          ? 'border-[#D4AF37]/40 bg-[#D4AF37]/15 text-[#F3D574]'
+          : r.status === 'EMPTY_PILOT_SLICE'
+            ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+            : 'border-red-500/35 bg-red-500/15 text-red-300';
+
+    const card = el('div', 'rounded-lg border border-white/10 bg-[#090B10] p-3.5 space-y-3 text-xs');
+    const top = el('div', 'flex flex-wrap items-center justify-between gap-2');
+    const left = el('div', 'flex flex-wrap items-center gap-2 min-w-0');
+    left.appendChild(el('span', `px-2 py-0.5 text-[10px] font-bold rounded border ${badgeCls}`, r.status));
+    left.appendChild(el('span', 'font-semibold text-[#F3F6FA] break-all', r.originalFilename));
+    top.appendChild(left);
+    top.appendChild(el('span', 'text-[10px] text-[#8C96A8] tabular-nums', r.importTimestampUtc.replace('T', ' ').slice(0, 19) + ' UTC'));
+    card.appendChild(top);
+
+    if (r.reason) {
+      card.appendChild(el('div', 'text-xs text-amber-200/90', r.reason));
+    }
+
+    const stats = el('div', 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2');
+    const stat = (l: string, v: string) => {
+      const s = el('div', 'rounded border border-white/[0.08] bg-white/[0.025] p-2 min-w-0');
+      s.appendChild(el('div', 'text-[10px] text-[#8C96A8]', l));
+      s.appendChild(el('div', 'font-bold text-[#F3F6FA] tabular-nums truncate mt-0.5', v));
+      return s;
+    };
+    const sp = r.spreadStatistics;
+    stats.append(
+      stat(isPreview ? 'Pilot Bars Ready' : 'Imported Bars', (isPreview ? r.previewReadyRecords : r.importedRecords).toLocaleString()),
+      stat('Missing (Open Min)', r.missingCandlesUnexpectedMinutes.toLocaleString()),
+      stat('Duplicates', String(r.duplicateRecords)),
+      stat('Bid/Ask Paired', `${r.bidAskConsistency.pairedPct}%`),
+      stat('Spread Mean / P50', sp.available ? `$${sp.mean} / $${sp.p50}` : 'Unavailable'),
+      stat('Spread P95 / Max', sp.available ? `$${sp.p95} / $${sp.max}` : 'Unavailable'),
+    );
+    card.appendChild(stats);
+
+    // Monthly Q1 2024 breakdown
+    if (r.monthlyBreakdown && r.monthlyBreakdown.length > 0) {
+      const mWrap = el('div', 'space-y-1');
+      mWrap.appendChild(el('div', 'text-[10px] font-bold uppercase tracking-wider text-[#F3D574]', 'Q1 2024 Pilot Monthly Breakdown'));
+      const tw = el('div', 'overflow-x-auto');
+      const tbl = el('table', 'w-full text-[11px] text-left');
+      const th = el('thead', 'text-[10px] uppercase text-[#8C96A8] border-b border-white/10');
+      const hr = el('tr');
+      for (const h of ['Month', 'Bars', 'Paired Bid/Ask', 'Missing Open Min', 'First UTC', 'Last UTC']) {
+        hr.appendChild(el('th', 'py-1.5 pr-3 whitespace-nowrap', h));
+      }
+      th.appendChild(hr);
+      tbl.appendChild(th);
+      const tb = el('tbody', 'divide-y divide-white/[0.06]');
+      for (const mb of r.monthlyBreakdown) {
+        const tr = el('tr');
+        tr.appendChild(el('td', 'py-1.5 pr-3 font-bold text-white whitespace-nowrap', mb.month));
+        tr.appendChild(el('td', 'py-1.5 pr-3 tabular-nums text-[#E8ECF4]', mb.barCount.toLocaleString()));
+        tr.appendChild(el('td', 'py-1.5 pr-3 tabular-nums text-[#A7B1C2]', mb.pairedBidAskCount.toLocaleString()));
+        tr.appendChild(el('td', 'py-1.5 pr-3 tabular-nums text-[#A7B1C2]', mb.unexpectedMissingMinutes.toLocaleString()));
+        tr.appendChild(el('td', 'py-1.5 pr-3 text-[#8C96A8] whitespace-nowrap', mb.firstTimestampUtc?.slice(0, 19).replace('T', ' ') ?? '—'));
+        tr.appendChild(el('td', 'py-1.5 text-[#8C96A8] whitespace-nowrap', mb.lastTimestampUtc?.slice(0, 19).replace('T', ' ') ?? '—'));
+        tb.appendChild(tr);
+      }
+      tbl.appendChild(tb);
+      tw.appendChild(tbl);
+      mWrap.appendChild(tw);
+      card.appendChild(mWrap);
+    }
+
+    // Sample preview candles (first 3 & last 3 real bars)
+    if (isPreview && r.samplePreviewRows && (r.samplePreviewRows.first.length > 0 || r.samplePreviewRows.last.length > 0)) {
+      const sWrap = el('div', 'space-y-1');
+      sWrap.appendChild(el('div', 'text-[10px] font-bold uppercase tracking-wider text-[#F3D574]', 'Sample Candles Preview (First & Last Bars)'));
+      const tw = el('div', 'overflow-x-auto');
+      const tbl = el('table', 'w-full text-[11px] text-left');
+      const th = el('thead', 'text-[10px] uppercase text-[#8C96A8] border-b border-white/10');
+      const hr = el('tr');
+      for (const h of ['UTC Timestamp', 'Bid O/H/L/C', 'Ask O/H/L/C', 'Spread', 'Vol']) {
+        hr.appendChild(el('th', 'py-1.5 pr-3 whitespace-nowrap', h));
+      }
+      th.appendChild(hr);
+      tbl.appendChild(th);
+      const tb = el('tbody', 'divide-y divide-white/[0.06]');
+      const rowsToShow = [...r.samplePreviewRows.first, ...r.samplePreviewRows.last];
+      for (const row of rowsToShow) {
+        const tr = el('tr');
+        tr.appendChild(el('td', 'py-1.5 pr-3 text-[#C9D1DF] whitespace-nowrap tabular-nums', row.tsUtc.slice(0, 19).replace('T', ' ')));
+        tr.appendChild(el('td', 'py-1.5 pr-3 text-white whitespace-nowrap tabular-nums', `${row.bidOpen}/${row.bidHigh}/${row.bidLow}/${row.bidClose}`));
+        tr.appendChild(
+          el(
+            'td',
+            'py-1.5 pr-3 text-[#A7B1C2] whitespace-nowrap tabular-nums',
+            row.askClose !== null ? `${row.askOpen}/${row.askHigh}/${row.askLow}/${row.askClose}` : 'Unavailable',
+          ),
+        );
+        tr.appendChild(el('td', 'py-1.5 pr-3 text-[#F3D574] whitespace-nowrap tabular-nums', row.spread !== null ? `$${row.spread}` : 'N/A'));
+        tr.appendChild(el('td', 'py-1.5 text-[#8C96A8] whitespace-nowrap tabular-nums', row.volume !== null ? String(row.volume) : '—'));
+        tb.appendChild(tr);
+      }
+      tbl.appendChild(tb);
+      tw.appendChild(tbl);
+      sWrap.appendChild(tw);
+      card.appendChild(sWrap);
+    }
+
+    const details = el('div', 'grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] text-[#A7B1C2]');
+    details.append(
+      el('div', '', `Range UTC: ${r.firstTimestampUtc ?? '—'} → ${r.lastTimestampUtc ?? '—'}`),
+      el('div', '', `In file: ${r.totalRecordsInFile.toLocaleString()} · Ignored outside Q1 2024: ${r.outOfPilotRecordsIgnored.toLocaleString()} · Remaining years imported: NO`),
+      el('div', '', `Bid/Ask integrity: inversions=${r.bidAskConsistency.inversionsDetected} · out-of-order=${r.bidAskConsistency.outOfOrderTimestamps} · invalid OHLC=${r.invalidOhlcRecords} · invalid ts=${r.invalidTimestampRecords}`),
+      el('div', '', `Spread P99: ${sp.available && sp.p99 !== null ? `$${sp.p99}` : 'Unavailable'} · File size: ${(r.compressedSizeBytes / (1024 * 1024)).toFixed(2)} MB compressed / ${(r.uncompressedSizeBytes / (1024 * 1024)).toFixed(2)} MB raw`),
+      el('div', 'break-all', `SHA-256: ${r.fileSha256}`),
+      el('div', '', `Schema (${r.schemaInspection.containerKind}): ${r.schemaInspection.observedKeys.join(', ') || 'none'} (${r.schemaInspection.detectedTsUnits.join(', ') || 'unknown ts'})`),
+      el('div', '', `Export status: ${r.parquetExportStatus}`),
+      el(
+        'div',
+        '',
+        `Metadata Δ: bars=${r.providerMetadataComparison.barsDelta ?? 'n/a'} · bytes=${r.providerMetadataComparison.sizeDeltaBytes ?? 'n/a'} · shaMatch=${r.providerMetadataComparison.sha256Match ?? 'n/a'}`,
+      ),
+    );
+    card.appendChild(details);
+
+    if (r.duplicateSamplesUtc.length > 0) {
+      card.appendChild(
+        el(
+          'div',
+          'text-[11px] text-amber-200/85 break-all',
+          `Duplicate timestamp samples (UTC): ${r.duplicateSamplesUtc.slice(0, 5).join(', ')}`,
+        ),
+      );
+    }
+
+    if (r.invalidSamples.length > 0) {
+      const errBox = el('div', 'p-2.5 rounded border border-red-500/25 bg-red-500/[0.06] space-y-1');
+      errBox.appendChild(el('div', 'text-[10px] font-bold uppercase text-red-300', `Validation Errors (${r.invalidOhlcRecords} OHLC, ${r.invalidTimestampRecords} timestamp)`));
+      const sampleTxt = r.invalidSamples.map((s) => `#${s.index}: ${s.reason}`).join(' · ');
+      errBox.appendChild(el('div', 'text-[11px] text-red-200/90', sampleTxt));
+      card.appendChild(errBox);
+    }
+
+    if (!ok && isPreview) {
+      card.appendChild(
+        el('div', 'text-[11px] text-red-300 font-semibold', 'Commit is blocked until all validation checks pass.'),
+      );
+    }
+
+    return card;
   }
 
   private renderSeasonality(wrap: HTMLElement): void {

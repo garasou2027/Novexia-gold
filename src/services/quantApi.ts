@@ -40,6 +40,106 @@ async function quantFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return json as T;
 }
 
+export interface EvSamplePreviewRowDto {
+  tsUtc: string;
+  bidOpen: number;
+  bidHigh: number;
+  bidLow: number;
+  bidClose: number;
+  askOpen: number | null;
+  askHigh: number | null;
+  askLow: number | null;
+  askClose: number | null;
+  spread: number | null;
+  volume: number | null;
+}
+
+export interface EvMonthlyBreakdownRowDto {
+  month: string;
+  barCount: number;
+  pairedBidAskCount: number;
+  unexpectedMissingMinutes: number;
+  firstTimestampUtc: string | null;
+  lastTimestampUtc: string | null;
+}
+
+export interface EvImportReportDto {
+  status:
+    | 'COMMITTED'
+    | 'PREVIEW_READY'
+    | 'EMPTY_PILOT_SLICE'
+    | 'REJECTED_INVALID_OHLC'
+    | 'REJECTED_INVALID_SCHEMA'
+    | 'REJECTED_CHECKSUM_MISMATCH';
+  mode: 'preview' | 'commit';
+  pilotLockedToQ1_2024: boolean;
+  source: 'ev_trading_labs_json_gz';
+  providerUrl: string;
+  originalFilename: string;
+  fileSha256: string;
+  importTimestampUtc: string;
+  wasGzip: boolean;
+  compressedSizeBytes: number;
+  uncompressedSizeBytes: number;
+  pilotMonthsRequested: string[];
+  totalRecordsInFile: number;
+  outOfPilotRecordsIgnored: number;
+  previewReadyRecords: number;
+  importedRecords: number;
+  pairedBidAskRecords: number;
+  duplicateRecords: number;
+  duplicateSamplesUtc: string[];
+  invalidOhlcRecords: number;
+  invalidTimestampRecords: number;
+  invalidSamples: Array<{ index: number; reason: string }>;
+  firstTimestampUtc: string | null;
+  lastTimestampUtc: string | null;
+  missingCandlesUnexpectedMinutes: number;
+  bidAskConsistency: {
+    pairedPct: number;
+    inversionsDetected: number;
+    outOfOrderTimestamps: number;
+  };
+  spreadStatistics: {
+    available: boolean;
+    mean: number | null;
+    p50: number | null;
+    p95: number | null;
+    p99: number | null;
+    max: number | null;
+  };
+  parquetExportStatus: string;
+  schemaInspection: {
+    containerKind: string;
+    observedKeys: string[];
+    missingExpectedKeys: string[];
+    extraKeys: string[];
+    detectedTsUnits: string[];
+    hasBidOhlc: boolean;
+    hasAskOhlc: boolean;
+    hasVolume: boolean;
+    schemaMatchesEvSpec: boolean;
+    sampleFirstRecord: Record<string, unknown> | null;
+  };
+  providerMetadataComparison: {
+    expectedBarsAnnual: number | null;
+    actualBarsInFile: number;
+    barsDelta: number | null;
+    expectedSizeBytes: number | null;
+    actualSizeBytes: number;
+    sizeDeltaBytes: number | null;
+    expectedSha256: string | null;
+    sha256Match: boolean | null;
+  };
+  monthlyBreakdown: EvMonthlyBreakdownRowDto[];
+  samplePreviewRows: {
+    first: EvSamplePreviewRowDto[];
+    last: EvSamplePreviewRowDto[];
+  };
+  remainingYearsImported: false;
+  reason?: string;
+}
+
 export interface ModelsRegistrySnapshot {
   activeModel: QuantModelVersionDto;
   versions: QuantModelVersionDto[];
@@ -93,6 +193,68 @@ export const quantApi = {
         body: csvText,
       },
     );
+  },
+
+  async importEvJsonGz(
+    file: File,
+    opts: {
+      mode?: 'preview' | 'commit';
+      months?: string;
+      expectedBars?: number;
+      expectedSizeBytes?: number;
+      expectedSha256?: string;
+    } = {},
+  ): Promise<{ httpStatus: number; report: EvImportReportDto }> {
+    const qs = new URLSearchParams({
+      filename: file.name,
+      mode: opts.mode === 'preview' ? 'preview' : 'commit',
+    });
+    if (opts.months?.trim()) qs.set('months', opts.months.trim());
+    if (opts.expectedBars !== undefined && Number.isFinite(opts.expectedBars)) {
+      qs.set('expectedBars', String(Math.trunc(opts.expectedBars)));
+    }
+    if (opts.expectedSizeBytes !== undefined && Number.isFinite(opts.expectedSizeBytes)) {
+      qs.set('expectedSizeBytes', String(Math.trunc(opts.expectedSizeBytes)));
+    }
+    if (opts.expectedSha256?.trim()) {
+      qs.set('expectedSha256', opts.expectedSha256.trim());
+    }
+
+    const buf = await file.arrayBuffer();
+    const isGz = file.name.toLowerCase().endsWith('.gz');
+    const resp = await fetch(apiUrl(`/api/quant/ev-import?${qs.toString()}`), {
+      method: 'POST',
+      credentials: getFetchCredentials(),
+      headers: {
+        ...getAuthHeaders(),
+        // Use octet-stream for .json to bypass global express.json() 64kb limit
+        'Content-Type': isGz ? 'application/gzip' : 'application/octet-stream',
+      },
+      body: buf,
+    });
+    const text = await resp.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    if (resp.status === 200 || resp.status === 422) {
+      if (json && typeof json === 'object' && 'status' in json) {
+        return { httpStatus: resp.status, report: json as EvImportReportDto };
+      }
+    }
+    const errMsg =
+      json && typeof json === 'object' && 'error' in json && typeof (json as { error: unknown }).error === 'string'
+        ? (json as { error: string }).error
+        : json && typeof json === 'object' && 'reason' in json && typeof (json as { reason: unknown }).reason === 'string'
+          ? (json as { reason: string }).reason
+          : `HTTP ${resp.status}`;
+    throw new Error(errMsg);
+  },
+
+  listEvImports(): Promise<{ reports: EvImportReportDto[] }> {
+    return quantFetch('/api/quant/ev-imports');
   },
 
   evaluateModelPromotion(weights: QuantModelWeights, candidateBrierScore: number, note: string): Promise<{

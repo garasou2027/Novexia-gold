@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://novexia.local/schemas/quant-to-gemini-v2.json",
+  "title": "QuantToGeminiPayloadV2",
+  "description": "Read-only structured JSON contract between NOVEXIA Quant Engine V2 (XAUUSD only) and Gemini AI. Gemini must never modify computed numbers, direction, or fabricate spreads/probabilities.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "provenance",
+    "computed_indicators",
+    "market_structure",
+    "historical_context",
+    "macro_context",
+    "risk_and_decision",
+    "missing_data_notes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "2.0.0" },
+    "provenance": {
+      "type": "object",
+      "required": ["instrument", "mode", "data_status", "utc_timestamp", "spread_status", "is_live_signal_eligible"],
+      "properties": {
+        "instrument": { "const": "XAUUSD" },
+        "mode": { "enum": ["LIVE", "HISTORICAL_RESEARCH"] },
+        "data_status": { "type": "string" },
+        "utc_timestamp": { "type": "string" },
+        "algiers_timestamp": { "type": ["string", "null"] },
+        "spread": { "type": ["number", "null"] },
+        "spread_status": { "enum": ["AVAILABLE", "UNAVAILABLE_NO_ASK", "UNAVAILABLE_NO_BID", "UNAVAILABLE_BOTH"] },
+        "is_live_signal_eligible": { "type": "boolean" }
+      }
+    },
+    "computed_indicators": { "type": "object" },
+    "market_structure": { "type": "object" },
+    "historical_context": { "type": "object" },
+    "macro_context": { "type": "object" },
+    "risk_and_decision": {
+      "type": "object",
+      "required": ["direction", "entry_price", "stop_loss", "tp1", "tp2", "tp3", "raw_score", "calibrated_probability", "protection_gate_status"],
+      "properties": {
+        "direction": { "enum": ["BUY", "SELL", "WAIT"] },
+        "entry_price": { "type": ["number", "null"] },
+        "stop_loss": { "type": ["number", "null"] },
+        "tp1": { "type": ["number", "null"] },
+        "tp2": { "type": ["number", "null"] },
+        "tp3": { "type": ["number", "null"] },
+        "raw_score": { "type": ["number", "null"] },
+        "calibrated_probability": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "protection_gate_status": { "type": "string" }
+      }
+    },
+    "missing_data_notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
