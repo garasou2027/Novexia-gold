@@ -1,7 +1,7 @@
 import type { TranslationDict } from './fr.ts';
 
 export const en: TranslationDict = {
-  'meta.title': 'NOVEXIA GOLD IA — Premium XAUUSD Analysis',
+  'meta.title': 'NOVEXIA | AI Finance',
   'lang.label': 'Language',
   'common.copy': 'Copy',
   'common.copied': 'Copied ✓',
@@ -29,7 +29,7 @@ export const en: TranslationDict = {
   'hero.badge': '● Quantitative XAUUSD Intelligence',
   'hero.title': 'Analyze XAUUSD Gold with institutional precision.',
   'hero.subtitle':
-    'NOVEXIA GOLD IA combines multi-timeframe analysis (D1 to M1), market structure, a BUY / SELL / WAIT signal generator, and exact Entry, Stop Loss, and Take Profit 1–3 calculation.',
+    'NOVEXIA combines multi-timeframe analysis (D1 to M1), market structure, a BUY / SELL / WAIT signal generator, and exact Entry, Stop Loss, and Take Profit 1–3 calculation.',
   'hero.ctaSubscribe': 'REMOVE ADS — $15 USD',
   'hero.ctaRegister': 'CREATE FREE ACCOUNT',
   'hero.ctaLogin': 'Already a member? Sign in →',
@@ -46,13 +46,13 @@ export const en: TranslationDict = {
     'Free signup (1 daily attempt). Optional AD-FREE: $15 USD one-time lifetime payment.',
 
   'dl.eyebrow': 'Official Multi-Device Access',
-  'dl.title': 'DOWNLOAD NOVEXIA GOLD IA',
+  'dl.title': 'DOWNLOAD NOVEXIA',
   'dl.subtitle':
     'Install the official Android app or open the official web platform directly in your browser.',
   'dl.apkEyebrow': 'Android Application',
   'dl.apkAvailable': 'OFFICIAL · AVAILABLE',
   'dl.apkDesc':
-    'Download our official Android application and access NOVEXIA GOLD IA right from your phone.',
+    'Download our official Android application and access NOVEXIA right from your phone.',
   'dl.version': 'Version',
   'dl.size': 'Size',
   'dl.updated': 'Updated',
@@ -63,7 +63,7 @@ export const en: TranslationDict = {
   'dl.apkNote':
     'Free public download · 1 daily attempt included · Optional AD-FREE: $15 USD one-time lifetime.',
   'dl.siteEyebrow': 'Web Platform',
-  'dl.siteTitle': 'NOVEXIA GOLD IA OFFICIAL SITE',
+  'dl.siteTitle': 'NOVEXIA OFFICIAL SITE',
   'dl.siteBadgeOk': 'HTTPS · OFFICIAL',
   'dl.siteDesc': 'Access our official platform directly from your browser.',
   'dl.siteAddrLabel': 'Official address',
@@ -100,7 +100,7 @@ export const en: TranslationDict = {
   'ai.eyebrow': 'Deterministic Pipeline + AI Explanation',
   'ai.title': 'Zero fake prices. Zero auto-execution.',
   'ai.desc':
-    'NOVEXIA GOLD IA is an analysis and decision-support platform. You keep full control of your orders on your own broker.',
+    'NOVEXIA is an analysis and decision-support platform. You keep full control of your orders on your own broker.',
   'ai.step1': '1. XAUUSD feed & candle close checks',
   'ai.step2': '2. Institutional structure & S/R',
   'ai.step3': '3. Macroeconomic news filter',
@@ -119,10 +119,10 @@ export const en: TranslationDict = {
   'price.cta': 'REMOVE ADS',
 
   'footer.copy':
-    '© NOVEXIA GOLD IA — XAUUSD analysis tool only. Not financial advice or trade execution.',
+    '© NOVEXIA — XAUUSD analysis tool only. Not financial advice or trade execution.',
 
   'auth.loginTitle': 'Member Sign In',
-  'auth.loginSub': 'Access your NOVEXIA GOLD IA workspace.',
+  'auth.loginSub': 'Access your NOVEXIA workspace.',
   'auth.registerTitle': 'Create Account',
   'auth.registerSub': 'Join the Premium XAUUSD analysis platform.',
   'auth.forgotTitle': 'Forgot Password',
@@ -279,7 +279,7 @@ export const en: TranslationDict = {
     'No server administrator password is set yet. This one-time step permanently locks the ADMIN role after creation.',
   'adm.claimSubmit': 'ACTIVATE ADMINISTRATOR',
   'adm.eyebrow': 'Secure Administration',
-  'adm.title': 'NOVEXIA GOLD IA Admin Panel',
+  'adm.title': 'NOVEXIA Admin Panel',
   'adm.exportJson': 'Export JSON backup',
   'adm.pendingAlert': '● {count} manual payment request(s) awaiting validation',
   'adm.processNow': 'Review now →',
@@ -379,14 +379,14 @@ export const en: TranslationDict = {
   'privacy.playStatusBadge': 'Google Play Readiness — Verification in progress (not yet certified compliant)',
   'privacy.title': 'Privacy Policy & Google Play Readiness',
   'del.title': 'Delete my account',
-  'del.subtitle': 'Permanent deletion of your NOVEXIA GOLD IA account and associated personal data.',
+  'del.subtitle': 'Permanent deletion of your NOVEXIA account and associated personal data.',
   'del.openBtn': 'Permanently delete my account',
   'del.confirmWord': 'DELETE',
   'del.confirmLabel': 'Type DELETE to confirm this irreversible action:',
   'del.reasonPh': 'Reason (optional)…',
   'del.submitBtn': 'Confirm permanent deletion',
   'del.webTitle': 'Account & Data Deletion Request',
-  'del.webSub': 'Public web form accessible without signing in to request deletion of your NOVEXIA GOLD IA account and associated data.',
+  'del.webSub': 'Public web form accessible without signing in to request deletion of your NOVEXIA account and associated data.',
   'del.webAck': 'I understand that deleting my account is permanent and removes my saved history and settings.',
   'del.webSubmit': 'Submit deletion request',
   'asst.title': '24/7 Trading AI Assistant',
@@ -405,9 +405,9 @@ export const en: TranslationDict = {
   'asst.errGeneric': 'Could not reach the AI assistant right now. Please try again.',
   'chart.aiVisuals': 'AI Visuals',
   'net.titleOffline': 'Internet connection lost',
-  'net.descOffline': 'Check your Wi-Fi or mobile data. NOVEXIA GOLD IA will reconnect automatically as soon as your network returns.',
+  'net.descOffline': 'Check your Wi-Fi or mobile data. NOVEXIA will reconnect automatically as soon as your network returns.',
   'net.titleUnreachable': 'Server temporarily unavailable',
-  'net.descUnreachable': 'Could not reach the NOVEXIA GOLD IA server right now. Automatic reconnection is in progress.',
+  'net.descUnreachable': 'Could not reach the NOVEXIA server right now. Automatic reconnection is in progress.',
   'net.titleTimeout': 'Connection timed out',
   'net.descTimeout': 'The server is taking longer than expected to respond. Please try again shortly.',
   'net.titleAuthGate': 'Incompatible server gateway',

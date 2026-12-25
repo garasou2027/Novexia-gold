@@ -2,6 +2,7 @@ import { el } from './dom.ts';
 import { t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { adMobService } from '../services/adMobService.ts';
+import { updateManager } from '../services/updateManager.ts';
 import { TIMEFRAMES, type Timeframe } from '../xauusd/types.ts';
 import { openDeleteAccountModal } from './privacyAndDeletion.ts';
 import {
@@ -256,7 +257,59 @@ export function renderProfileView(options: {
     dBtns.appendChild(privBtn);
   }
   dangerCard.appendChild(dBtns);
-  wrap.appendChild(dangerCard);
+
+  // App Version & APK Update Status Card
+  const updCard = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-[#0D1119] p-6 space-y-3');
+  const st = updateManager.getState();
+  const webLatest = st.webCheck?.latestVersion ?? st.installedVersion;
+  const apkLatest = st.apkCheck?.latestVersion ?? st.installedVersion;
+  const apkSig = st.manifest?.activeApk.sha256Signature || '';
+  const apkUrl = st.manifest?.activeApk.downloadUrl || '';
+  updCard.append(
+    el('h3', 'font-[Manrope] text-sm font-bold text-[#F0D98A]', 'NOVEXIA Version & Updates'),
+    kv('Installed Version', `v${st.installedVersion}`, 'text-white'),
+    kv('Latest Web Version', `v${webLatest}${st.webCheck?.updateAvailable ? ' (Update available)' : ' (Up to date)'}`, st.webCheck?.updateAvailable ? 'text-[#FCD34D]' : 'text-[#6EE7B7]'),
+    kv('Latest Android APK', `v${apkLatest}${st.apkCheck?.updateAvailable ? ' (Update available)' : ' (Up to date)'}`, st.apkCheck?.updateAvailable ? 'text-[#FCD34D]' : 'text-[#6EE7B7]'),
+  );
+  if (st.manifest?.activeWeb.releaseNotes) {
+    updCard.append(el('p', 'text-xs text-[#94A3B8] leading-relaxed', `Notes: ${st.manifest.activeWeb.releaseNotes}`));
+  }
+  if (apkSig) {
+    updCard.append(el('p', 'text-[10px] font-mono text-[#94A3B8] break-all', `APK SHA-256: ${apkSig}`));
+  }
+  updCard.append(
+    el(
+      'p',
+      'text-[11px] text-[#94A3B8]',
+      'Native Android APK updates always require official user-approved installation and verified package signatures.',
+    ),
+  );
+  const uBtns = el('div', 'flex flex-wrap gap-2 pt-1');
+  const checkBtn = el('button', 'px-3.5 py-2 rounded-lg nx-gold-btn text-xs font-bold cursor-pointer', 'Check for Updates');
+  checkBtn.type = 'button';
+  checkBtn.addEventListener('click', async () => {
+    checkBtn.disabled = true;
+    await updateManager.checkForUpdates();
+    checkBtn.disabled = false;
+  });
+  const recoverBtn = el('button', 'px-3.5 py-2 rounded-lg border border-white/[0.14] text-xs font-semibold text-[#CBD5E1] hover:bg-white/[0.06] cursor-pointer', 'Safe Cache Recovery');
+  recoverBtn.type = 'button';
+  recoverBtn.addEventListener('click', () => {
+    void updateManager.clearStaticCachesAndRecover();
+  });
+  uBtns.append(checkBtn, recoverBtn);
+  if (apkUrl) {
+    const dl = document.createElement('a');
+    dl.href = apkUrl;
+    dl.target = '_blank';
+    dl.rel = 'noopener noreferrer';
+    dl.className = 'px-3.5 py-2 rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 text-[#6EE7B7] text-xs font-bold';
+    dl.textContent = 'Download Official APK';
+    uBtns.appendChild(dl);
+  }
+  updCard.appendChild(uBtns);
+
+  wrap.append(updCard, dangerCard);
 
   return wrap;
 }

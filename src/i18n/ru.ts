@@ -1,7 +1,7 @@
 import type { TranslationDict } from './fr.ts';
 
 export const ru: TranslationDict = {
-  'meta.title': 'NOVEXIA GOLD IA — Премиум анализ XAUUSD',
+  'meta.title': 'NOVEXIA | AI Finance',
   'lang.label': 'Язык',
   'common.copy': 'Копировать',
   'common.copied': 'Скопировано ✓',
@@ -29,7 +29,7 @@ export const ru: TranslationDict = {
   'hero.badge': '● Количественный ИИ XAUUSD',
   'hero.title': 'Анализируйте золото XAUUSD с институциональной точностью.',
   'hero.subtitle':
-    'NOVEXIA GOLD IA объединяет мультитаймфрейм-анализ (D1–M1), структуру рынка, генератор сигналов BUY / SELL / ОЖИДАНИЕ и точный расчёт Entry, Stop Loss и Take Profit 1–3.',
+    'NOVEXIA объединяет мультитаймфрейм-анализ (D1–M1), структуру рынка, генератор сигналов BUY / SELL / ОЖИДАНИЕ и точный расчёт Entry, Stop Loss и Take Profit 1–3.',
   'hero.ctaSubscribe': 'УБРАТЬ РЕКЛАМУ — 15 USD',
   'hero.ctaRegister': 'СОЗДАТЬ БЕСПЛАТНЫЙ АККАУНТ',
   'hero.ctaLogin': 'Уже есть аккаунт? Войти →',
@@ -46,13 +46,13 @@ export const ru: TranslationDict = {
     'Бесплатная регистрация (1 попытка/день). Опция AD-FREE: разовый платёж 15 USD навсегда.',
 
   'dl.eyebrow': 'Официальный доступ на всех устройствах',
-  'dl.title': 'СКАЧАТЬ NOVEXIA GOLD IA',
+  'dl.title': 'СКАЧАТЬ NOVEXIA',
   'dl.subtitle':
     'Установите официальное приложение Android или откройте официальный сайт прямо в браузере.',
   'dl.apkEyebrow': 'Приложение Android',
   'dl.apkAvailable': 'ОФИЦИАЛЬНО · ДОСТУПНО',
   'dl.apkDesc':
-    'Скачайте наше официальное приложение Android и пользуйтесь NOVEXIA GOLD IA со смартфона.',
+    'Скачайте наше официальное приложение Android и пользуйтесь NOVEXIA со смартфона.',
   'dl.version': 'Версия',
   'dl.size': 'Размер',
   'dl.updated': 'Обновлено',
@@ -63,7 +63,7 @@ export const ru: TranslationDict = {
   'dl.apkNote':
     'Бесплатная загрузка · 1 ежедневная попытка включена · Опция AD-FREE: 15 USD разовый платёж навсегда.',
   'dl.siteEyebrow': 'Веб-платформа',
-  'dl.siteTitle': 'ОФИЦИАЛЬНЫЙ САЙТ NOVEXIA GOLD IA',
+  'dl.siteTitle': 'ОФИЦИАЛЬНЫЙ САЙТ NOVEXIA',
   'dl.siteBadgeOk': 'HTTPS · ОФИЦИАЛЬНО',
   'dl.siteDesc': 'Откройте нашу официальную платформу прямо в браузере.',
   'dl.siteAddrLabel': 'Официальный адрес',
@@ -100,7 +100,7 @@ export const ru: TranslationDict = {
   'ai.eyebrow': 'Детерминированный анализ + ИИ-пояснение',
   'ai.title': 'Ноль фиктивных цен. Ноль автоторговли.',
   'ai.desc':
-    'NOVEXIA GOLD IA — платформа анализа и поддержки решений. Вы полностью контролируете сделки у своего брокера.',
+    'NOVEXIA — платформа анализа и поддержки решений. Вы полностью контролируете сделки у своего брокера.',
   'ai.step1': '1. Проверка потока XAUUSD и закрытий свечей',
   'ai.step2': '2. Институциональная структура и S/R',
   'ai.step3': '3. Фильтр макроэкономических новостей',
@@ -120,10 +120,10 @@ export const ru: TranslationDict = {
   'price.cta': 'УБРАТЬ РЕКЛАМУ',
 
   'footer.copy':
-    '© NOVEXIA GOLD IA — Только аналитический инструмент XAUUSD. Не финансовый совет.',
+    '© NOVEXIA — Только аналитический инструмент XAUUSD. Не финансовый совет.',
 
   'auth.loginTitle': 'Вход для участников',
-  'auth.loginSub': 'Войдите в свой кабинет NOVEXIA GOLD IA.',
+  'auth.loginSub': 'Войдите в свой кабинет NOVEXIA.',
   'auth.registerTitle': 'Создать аккаунт',
   'auth.registerSub': 'Присоединяйтесь к премиум-платформе анализа XAUUSD.',
   'auth.forgotTitle': 'Забыли пароль',
@@ -280,7 +280,7 @@ export const ru: TranslationDict = {
     'Пароль администратора ещё не задан. Этот шаг навсегда закрепляет роль ADMIN после создания.',
   'adm.claimSubmit': 'АКТИВИРОВАТЬ АДМИНИСТРАТОРА',
   'adm.eyebrow': 'Защищённое администрирование',
-  'adm.title': 'Панель администратора NOVEXIA GOLD IA',
+  'adm.title': 'Панель администратора NOVEXIA',
   'adm.exportJson': 'Экспорт JSON-копии',
   'adm.pendingAlert': '● {count} заявка(ок) на ручную оплату ожидает проверки',
   'adm.processNow': 'Обработать →',
@@ -381,14 +381,14 @@ export const ru: TranslationDict = {
   'privacy.playStatusBadge': 'Подготовка к Google Play — проверка (еще не сертифицировано)',
   'privacy.title': 'Политика конфиденциальности и статус Google Play',
   'del.title': 'Удалить мой аккаунт',
-  'del.subtitle': 'Безвозвратное удаление аккаунта NOVEXIA GOLD IA и связанных личных данных.',
+  'del.subtitle': 'Безвозвратное удаление аккаунта NOVEXIA и связанных личных данных.',
   'del.openBtn': 'Удалить аккаунт навсегда',
   'del.confirmWord': 'DELETE',
   'del.confirmLabel': 'Введите DELETE для подтверждения необратимого действия:',
   'del.reasonPh': 'Причина (необязательно)…',
   'del.submitBtn': 'Подтвердить удаление',
   'del.webTitle': 'Запрос на удаление аккаунта и данных',
-  'del.webSub': 'Публичная веб-форма без входа в систему для запроса удаления аккаунта NOVEXIA GOLD IA и связанных данных.',
+  'del.webSub': 'Публичная веб-форма без входа в систему для запроса удаления аккаунта NOVEXIA и связанных данных.',
   'del.webAck': 'Я понимаю, что удаление необратимо и удалит историю и настройки.',
   'del.webSubmit': 'Отправить запрос на удаление',
   'asst.title': 'ИИ-ассистент трейдинга 24/7',
@@ -407,9 +407,9 @@ export const ru: TranslationDict = {
   'asst.errGeneric': 'Не удалось получить ответ ИИ. Попробуйте снова.',
   'chart.aiVisuals': 'ИИ-визуал',
   'net.titleOffline': 'Нет подключения к Интернету',
-  'net.descOffline': 'Проверьте Wi-Fi или мобильную сеть. NOVEXIA GOLD IA подключится автоматически после восстановления связи.',
+  'net.descOffline': 'Проверьте Wi-Fi или мобильную сеть. NOVEXIA подключится автоматически после восстановления связи.',
   'net.titleUnreachable': 'Сервер временно недоступен',
-  'net.descUnreachable': 'Сейчас не удается связаться с сервером NOVEXIA GOLD IA. Выполняется автоматическое переподключение.',
+  'net.descUnreachable': 'Сейчас не удается связаться с сервером NOVEXIA. Выполняется автоматическое переподключение.',
   'net.titleTimeout': 'Превышено время ожидания',
   'net.descTimeout': 'Сервер отвечает дольше обычного. Повторите попытку через несколько секунд.',
   'net.titleAuthGate': 'Несовместимый шлюз сервера',

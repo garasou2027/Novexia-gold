@@ -1,0 +1,65 @@
+{
+  "activeWeb": {
+    "version": "2.0.0",
+    "buildNumber": 20261225,
+    "releaseNotes": "NOVEXIA v2.0.0 — Complete international fintech brand redesign, animated obsidian-and-gold login experience, welcome screen, versioned PWA auto-updates, and non-custodial TRON Nile wallet.",
+    "minSupportedVersion": "1.0.0",
+    "status": "ACTIVE",
+    "mandatory": false,
+    "publishedAtUtc": "2026-12-25T14:51:39.273Z",
+    "publishedBy": "system-default",
+    "rollbackTargetVersion": null
+  },
+  "activeApk": {
+    "version": "2.0.0",
+    "versionCode": 200,
+    "releaseNotes": "NOVEXIA Android APK v2.0.0 — Updated display branding (\"NOVEXIA\"), icon, splash screen, and safe update check support. Native APK updates always require user approval.",
+    "minSupportedVersion": "1.0.0",
+    "downloadUrl": "",
+    "fileName": "NOVEXIA-v2.0.0-signed.apk",
+    "sha256Signature": "",
+    "packageNameHint": "Preserve existing Android applicationId and signing keystore",
+    "status": "ACTIVE",
+    "mandatory": false,
+    "publishedAtUtc": "2026-12-25T14:51:39.273Z",
+    "publishedBy": "system-default"
+  },
+  "webHistory": [
+    {
+      "version": "2.0.0",
+      "buildNumber": 20261225,
+      "releaseNotes": "NOVEXIA v2.0.0 — Complete international fintech brand redesign, animated obsidian-and-gold login experience, welcome screen, versioned PWA auto-updates, and non-custodial TRON Nile wallet.",
+      "minSupportedVersion": "1.0.0",
+      "status": "ACTIVE",
+      "mandatory": false,
+      "publishedAtUtc": "2026-12-25T14:51:39.273Z",
+      "publishedBy": "system-default",
+      "rollbackTargetVersion": null
+    }
+  ],
+  "apkHistory": [
+    {
+      "version": "2.0.0",
+      "versionCode": 200,
+      "releaseNotes": "NOVEXIA Android APK v2.0.0 — Updated display branding (\"NOVEXIA\"), icon, splash screen, and safe update check support. Native APK updates always require user approval.",
+      "minSupportedVersion": "1.0.0",
+      "downloadUrl": "",
+      "fileName": "NOVEXIA-v2.0.0-signed.apk",
+      "sha256Signature": "",
+      "packageNameHint": "Preserve existing Android applicationId and signing keystore",
+      "status": "ACTIVE",
+      "mandatory": false,
+      "publishedAtUtc": "2026-12-25T14:51:39.273Z",
+      "publishedBy": "system-default"
+    }
+  ],
+  "adoptionDevices": {
+    "web:2.0.0": {
+      "d5266426dea32ff7": 1798210356149,
+      "66b5d52538cd9c65": 1798210363238,
+      "1736f8105c6a3bff": 1798210387580,
+      "fe00bc3ce3d3e8c9": 1798210884889
+    }
+  },
+  "notifications": []
+}

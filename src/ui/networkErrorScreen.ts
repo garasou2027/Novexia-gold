@@ -150,7 +150,7 @@ export function renderNetworkErrorScreen(options: NetworkErrorScreenOptions): HT
   const footer = el(
     'footer',
     'w-full max-w-4xl mx-auto text-center text-[11px] text-[#475569]',
-    '© NOVEXIA GOLD IA — XAUUSD',
+    '© NOVEXIA — AI Trading & Digital Finance',
   );
   page.appendChild(footer);
 

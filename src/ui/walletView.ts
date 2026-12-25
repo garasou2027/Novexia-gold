@@ -2,6 +2,7 @@ import QRCode from 'qrcode';
 import { el } from './dom.ts';
 import { walletApi } from '../services/walletApi.ts';
 import { saasApi } from '../services/saasApi.ts';
+import { updateManager } from '../services/updateManager.ts';
 import {
   attachLocalSignatureToTransaction,
   clearSecretBuffer,
@@ -925,6 +926,7 @@ export class NovexiaWalletViewController {
       signBtn.addEventListener('click', async () => {
         if (!this.activeWallet) return;
         signBtn.disabled = true;
+        updateManager.setFinancialOperationActive(true);
         try {
           const signedTx = attachLocalSignatureToTransaction(p.unsignedTx, this.activeWallet.privateKeyBytes);
           const res = await walletApi.broadcastWithdrawal({
@@ -942,6 +944,8 @@ export class NovexiaWalletViewController {
         } catch (err) {
           this.statusMsg = { kind: 'err', text: err instanceof Error ? err.message : 'Signing or broadcast failed.' };
           this.render();
+        } finally {
+          updateManager.setFinancialOperationActive(false);
         }
       });
       const cancelBtn = el('button', 'px-4 py-2 rounded-lg border border-white/[0.14] text-[#CBD5E1] text-xs cursor-pointer', 'Cancel');

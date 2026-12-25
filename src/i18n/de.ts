@@ -1,7 +1,7 @@
 import type { TranslationDict } from './fr.ts';
 
 export const de: TranslationDict = {
-  'meta.title': 'NOVEXIA GOLD IA — Premium XAUUSD-Analyse',
+  'meta.title': 'NOVEXIA | AI Finance',
   'lang.label': 'Sprache',
   'common.copy': 'Kopieren',
   'common.copied': 'Kopiert ✓',
@@ -29,7 +29,7 @@ export const de: TranslationDict = {
   'hero.badge': '● Quantitative XAUUSD-Intelligenz',
   'hero.title': 'Analysieren Sie XAUUSD-Gold mit institutioneller Präzision.',
   'hero.subtitle':
-    'NOVEXIA GOLD IA vereint Multi-Timeframe-Analyse (D1 bis M1), Marktstruktur, BUY / SELL / WARTEN-Signale sowie exakte Entry-, Stop-Loss- und Take-Profit-1–3-Berechnung.',
+    'NOVEXIA vereint Multi-Timeframe-Analyse (D1 bis M1), Marktstruktur, BUY / SELL / WARTEN-Signale sowie exakte Entry-, Stop-Loss- und Take-Profit-1–3-Berechnung.',
   'hero.ctaSubscribe': 'WERBUNG ENTFERNEN — $15 USD',
   'hero.ctaRegister': 'KOSTENLOSES KONTO ERSTELLEN',
   'hero.ctaLogin': 'Bereits Mitglied? Anmelden →',
@@ -46,13 +46,13 @@ export const de: TranslationDict = {
     'Kostenlose Registrierung (1 Versuch/Tag). Option AD-FREE: $15 USD Einmalzahlung lebenslang.',
 
   'dl.eyebrow': 'Offizieller Multi-Device-Zugang',
-  'dl.title': 'NOVEXIA GOLD IA HERUNTERLADEN',
+  'dl.title': 'NOVEXIA HERUNTERLADEN',
   'dl.subtitle':
     'Installieren Sie die offizielle Android-App oder öffnen Sie die offizielle Plattform direkt im Browser.',
   'dl.apkEyebrow': 'Android-Anwendung',
   'dl.apkAvailable': 'OFFIZIELL · VERFÜGBAR',
   'dl.apkDesc':
-    'Laden Sie unsere offizielle Android-App herunter und nutzen Sie NOVEXIA GOLD IA direkt auf Ihrem Smartphone.',
+    'Laden Sie unsere offizielle Android-App herunter und nutzen Sie NOVEXIA direkt auf Ihrem Smartphone.',
   'dl.version': 'Version',
   'dl.size': 'Größe',
   'dl.updated': 'Aktualisiert',
@@ -63,7 +63,7 @@ export const de: TranslationDict = {
   'dl.apkNote':
     'Kostenloser öffentlicher Download · 1 täglicher Versuch inklusive · Option AD-FREE: $15 USD einmalig lebenslang.',
   'dl.siteEyebrow': 'Web-Plattform',
-  'dl.siteTitle': 'OFFIZIELLE WEBSITE NOVEXIA GOLD IA',
+  'dl.siteTitle': 'OFFIZIELLE WEBSITE NOVEXIA',
   'dl.siteBadgeOk': 'HTTPS · OFFIZIELL',
   'dl.siteDesc': 'Greifen Sie direkt über Ihren Browser auf unsere offizielle Plattform zu.',
   'dl.siteAddrLabel': 'Offizielle Adresse',
@@ -100,7 +100,7 @@ export const de: TranslationDict = {
   'ai.eyebrow': 'Deterministische Pipeline + KI-Erklärung',
   'ai.title': 'Keine Fake-Preise. Keine Auto-Ausführung.',
   'ai.desc':
-    'NOVEXIA GOLD IA ist eine Analyseplattform. Sie behalten die volle Kontrolle über Ihre Orders beim eigenen Broker.',
+    'NOVEXIA ist eine Analyseplattform. Sie behalten die volle Kontrolle über Ihre Orders beim eigenen Broker.',
   'ai.step1': '1. Prüfung des XAUUSD-Feeds & Kerzenschlüsse',
   'ai.step2': '2. Institutionelle Struktur & S/R',
   'ai.step3': '3. Makro-Nachrichtenfilter',
@@ -119,10 +119,10 @@ export const de: TranslationDict = {
   'price.cta': 'WERBUNG ENTFERNEN',
 
   'footer.copy':
-    '© NOVEXIA GOLD IA — Nur XAUUSD-Analysetool. Keine Finanzberatung oder Orderausführung.',
+    '© NOVEXIA — Nur XAUUSD-Analysetool. Keine Finanzberatung oder Orderausführung.',
 
   'auth.loginTitle': 'Mitglieder-Login',
-  'auth.loginSub': 'Zugang zu Ihrem NOVEXIA GOLD IA-Bereich.',
+  'auth.loginSub': 'Zugang zu Ihrem NOVEXIA-Bereich.',
   'auth.registerTitle': 'Konto erstellen',
   'auth.registerSub': 'Werden Sie Teil der Premium-XAUUSD-Analyseplattform.',
   'auth.forgotTitle': 'Passwort vergessen',
@@ -279,7 +279,7 @@ export const de: TranslationDict = {
     'Es ist noch kein Admin-Passwort festgelegt. Dieser einmalige Schritt sperrt die ADMIN-Rolle dauerhaft.',
   'adm.claimSubmit': 'ADMINISTRATOR AKTIVIEREN',
   'adm.eyebrow': 'Sichere Verwaltung',
-  'adm.title': 'NOVEXIA GOLD IA Admin-Bereich',
+  'adm.title': 'NOVEXIA Admin-Bereich',
   'adm.exportJson': 'JSON-Backup exportieren',
   'adm.pendingAlert': '● {count} manuelle Zahlungsanfrage(n) warten auf Prüfung',
   'adm.processNow': 'Jetzt prüfen →',
@@ -379,14 +379,14 @@ export const de: TranslationDict = {
   'privacy.playStatusBadge': 'Google Play-Vorbereitung — Prüfung läuft (noch nicht zertifiziert)',
   'privacy.title': 'Datenschutzerklärung & Google Play-Status',
   'del.title': 'Mein Konto löschen',
-  'del.subtitle': 'Endgültige Löschung Ihres NOVEXIA GOLD IA-Kontos und der zugehörigen personenbezogenen Daten.',
+  'del.subtitle': 'Endgültige Löschung Ihres NOVEXIA-Kontos und der zugehörigen personenbezogenen Daten.',
   'del.openBtn': 'Mein Konto endgültig löschen',
   'del.confirmWord': 'DELETE',
   'del.confirmLabel': 'Geben Sie DELETE ein, um diesen unwiderruflichen Vorgang zu bestätigen:',
   'del.reasonPh': 'Grund (optional)…',
   'del.submitBtn': 'Endgültige Löschung bestätigen',
   'del.webTitle': 'Antrag auf Konto- & Datenlöschung',
-  'del.webSub': 'Öffentliches Webformular ohne Anmeldung zur Beantragung der Löschung Ihres NOVEXIA GOLD IA-Kontos.',
+  'del.webSub': 'Öffentliches Webformular ohne Anmeldung zur Beantragung der Löschung Ihres NOVEXIA-Kontos.',
   'del.webAck': 'Mir ist bewusst, dass die Löschung endgültig ist und Verlauf sowie Einstellungen verloren gehen.',
   'del.webSubmit': 'Löschantrag absenden',
   'asst.title': '24/7 Trading-KI-Assistentin',
@@ -405,9 +405,9 @@ export const de: TranslationDict = {
   'asst.errGeneric': 'KI-Antwort derzeit nicht möglich. Bitte erneut versuchen.',
   'chart.aiVisuals': 'KI-Visuals',
   'net.titleOffline': 'Internetverbindung unterbrochen',
-  'net.descOffline': 'Prüfen Sie WLAN oder mobile Daten. NOVEXIA GOLD IA verbindet sich automatisch neu, sobald das Netz zurückkehrt.',
+  'net.descOffline': 'Prüfen Sie WLAN oder mobile Daten. NOVEXIA verbindet sich automatisch neu, sobald das Netz zurückkehrt.',
   'net.titleUnreachable': 'Server vorübergehend nicht erreichbar',
-  'net.descUnreachable': 'Der NOVEXIA GOLD IA-Server ist derzeit nicht erreichbar. Automatische Wiederverbindung läuft.',
+  'net.descUnreachable': 'Der NOVEXIA-Server ist derzeit nicht erreichbar. Automatische Wiederverbindung läuft.',
   'net.titleTimeout': 'Zeitüberschreitung der Verbindung',
   'net.descTimeout': 'Der Server antwortet langsamer als erwartet. Bitte versuchen Sie es gleich erneut.',
   'net.titleAuthGate': 'Inkompatibles Server-Gateway',

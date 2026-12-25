@@ -288,7 +288,7 @@ export function renderLandingPage(options: {
   const apkTitles = el('div', '');
   apkTitles.append(
     el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', t('dl.apkEyebrow')),
-    el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', 'NOVEXIA GOLD IA APK'),
+    el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', 'NOVEXIA APK'),
   );
   apkTitleWrap.appendChild(apkTitles);
 

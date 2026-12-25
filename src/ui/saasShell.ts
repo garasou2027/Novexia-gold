@@ -2,6 +2,8 @@ import { el } from './dom.ts';
 import { NovexiaTerminalApp } from './app.ts';
 import { renderLandingPage } from './landingPage.ts';
 import { renderAuthView, type AuthMode } from './authViews.ts';
+import { renderWelcomeScreen } from './welcomeScreen.ts';
+import { createPwaInstallButton } from './updateUi.ts';
 import { renderPaymentView } from './paymentView.ts';
 import { renderProfileView } from './profileView.ts';
 import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
@@ -55,6 +57,7 @@ import {
 type ShellRoute =
   | 'landing'
   | 'auth'
+  | 'welcome'
   | 'premium'
   | 'payment'
   | 'profile'
@@ -905,7 +908,7 @@ export class NovexiaSaasShell {
     await this.loadPaymentState();
     this.startRealtimeListeners();
     this.banner = notice ? { kind: 'ok', text: notice } : null;
-    this.route = this.canAccessPremium() ? 'premium' : 'payment';
+    this.route = 'welcome';
     this.render();
   }
 
@@ -1001,8 +1004,13 @@ export class NovexiaSaasShell {
     );
 
     const left = el('div', 'flex flex-wrap items-center gap-2.5 min-w-0');
+    const brandIcon = document.createElement('img');
+    brandIcon.src = '/icon.svg';
+    brandIcon.alt = 'NOVEXIA';
+    brandIcon.className = 'w-5 h-5 rounded-md border border-[#D4AF37]/30 shrink-0';
     left.append(
-      el('span', 'font-[Manrope] font-extrabold tracking-[0.06em] text-[#F0D98A] whitespace-nowrap', 'NOVEXIA GOLD IA'),
+      brandIcon,
+      el('span', 'font-[Manrope] font-extrabold tracking-[0.14em] nx-gold-text whitespace-nowrap', 'NOVEXIA'),
       el('span', 'hidden sm:inline text-white/[0.2]', '|'),
       el('span', 'text-[#E2E8F0] truncate max-w-[180px]', t('bar.welcome', { name: s.profile.displayName || s.user.fullName })),
     );
@@ -1118,7 +1126,8 @@ export class NovexiaSaasShell {
     );
     logoutBtn.type = 'button';
     logoutBtn.addEventListener('click', () => void this.handleLogout());
-    nav.appendChild(logoutBtn);
+    const pwaBtn = createPwaInstallButton();
+    nav.append(pwaBtn.element, logoutBtn);
 
     bar.append(left, nav);
     return bar;
@@ -1156,10 +1165,15 @@ export class NovexiaSaasShell {
 
     if (this.loading) {
       this.root.replaceChildren();
-      const loader = el('div', 'min-h-screen bg-[#06080D] flex flex-col items-center justify-center gap-3 text-[#F0D98A]');
+      const loader = el('div', 'min-h-screen bg-[#05070B] flex flex-col items-center justify-center gap-4 text-[#F0D98A]');
+      const lImg = document.createElement('img');
+      lImg.src = '/icon.svg';
+      lImg.alt = 'NOVEXIA';
+      lImg.className = 'w-14 h-14 rounded-2xl border border-[#D4AF37]/40 nx-anim-logo';
       loader.append(
-        el('div', 'w-12 h-12 rounded-full border-2 border-[#D4AF37]/30 border-t-[#D4AF37] animate-spin'),
-        el('p', 'font-[Manrope] text-xs font-bold tracking-[0.2em] uppercase', 'NOVEXIA GOLD IA'),
+        lImg,
+        el('div', 'w-10 h-10 rounded-full border-2 border-[#D4AF37]/25 border-t-[#D4AF37] animate-spin'),
+        el('p', 'font-[Manrope] text-xs font-extrabold tracking-[0.26em] uppercase nx-gold-text', 'NOVEXIA'),
       );
       this.root.appendChild(loader);
       return;
@@ -1284,6 +1298,27 @@ export class NovexiaSaasShell {
             this.render();
           },
           onSuccess: (payload, notice) => void this.handleAuthSuccess(payload, notice),
+        }),
+      );
+      return;
+    }
+
+    if (this.route === 'welcome' && this.session) {
+      this.root.replaceChildren(
+        renderWelcomeScreen({
+          session: this.session,
+          goldBalance: this.getTotalGoldBalance(),
+          onContinue: () => {
+            this.route = this.canAccessPremium() ? 'premium' : 'payment';
+            this.render();
+          },
+          onOpenAdmin:
+            this.session.user.role === 'ADMIN'
+              ? () => {
+                  this.route = 'admin';
+                  this.render();
+                }
+              : undefined,
         }),
       );
       return;

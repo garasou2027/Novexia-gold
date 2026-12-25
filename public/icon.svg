@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="NOVEXIA">
+  <defs>
+    <linearGradient id="nxGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF2C2" />
+      <stop offset="40%" stop-color="#E5C65C" />
+      <stop offset="75%" stop-color="#D4AF37" />
+      <stop offset="100%" stop-color="#9B7417" />
+    </linearGradient>
+    <radialGradient id="nxBg" cx="50%" cy="38%" r="70%">
+      <stop offset="0%" stop-color="#17140B" />
+      <stop offset="65%" stop-color="#090B10" />
+      <stop offset="100%" stop-color="#05070B" />
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#nxBg)" />
+  <circle cx="64" cy="64" r="46" fill="none" stroke="url(#nxGold)" stroke-width="1.6" stroke-opacity="0.55" />
+  <path
+    d="M42 90V38h10.5l23 36.2V38H86v52H75.5l-23-36.2V90H42Z"
+    fill="url(#nxGold)"
+  />
+</svg>

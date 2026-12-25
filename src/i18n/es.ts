@@ -1,7 +1,7 @@
 import type { TranslationDict } from './fr.ts';
 
 export const es: TranslationDict = {
-  'meta.title': 'NOVEXIA GOLD IA — Análisis Premium XAUUSD',
+  'meta.title': 'NOVEXIA | AI Finance',
   'lang.label': 'Idioma',
   'common.copy': 'Copiar',
   'common.copied': 'Copiado ✓',
@@ -29,7 +29,7 @@ export const es: TranslationDict = {
   'hero.badge': '● Inteligencia Cuantitativa XAUUSD',
   'hero.title': 'Analiza el oro XAUUSD con precisión institucional.',
   'hero.subtitle':
-    'NOVEXIA GOLD IA combina análisis multitemporal (D1 a M1), estructura de mercado, generador BUY / SELL / ESPERAR y cálculo exacto de Entry, Stop Loss y Take Profit 1–3.',
+    'NOVEXIA combina análisis multitemporal (D1 a M1), estructura de mercado, generador BUY / SELL / ESPERAR y cálculo exacto de Entry, Stop Loss y Take Profit 1–3.',
   'hero.ctaSubscribe': 'ELIMINAR ANUNCIOS — $15 USD',
   'hero.ctaRegister': 'CREAR CUENTA GRATIS',
   'hero.ctaLogin': '¿Ya eres miembro? Inicia sesión →',
@@ -46,13 +46,13 @@ export const es: TranslationDict = {
     'Registro gratuito (1 intento/día). Opción AD-FREE: pago único de $15 USD de por vida.',
 
   'dl.eyebrow': 'Acceso Oficial Multidispositivo',
-  'dl.title': 'DESCARGA NOVEXIA GOLD IA',
+  'dl.title': 'DESCARGA NOVEXIA',
   'dl.subtitle':
     'Instala la aplicación oficial Android o accede directamente al sitio oficial desde tu navegador.',
   'dl.apkEyebrow': 'Aplicación Android',
   'dl.apkAvailable': 'OFICIAL · DISPONIBLE',
   'dl.apkDesc':
-    'Descarga nuestra aplicación oficial Android y disfruta de NOVEXIA GOLD IA desde tu teléfono.',
+    'Descarga nuestra aplicación oficial Android y disfruta de NOVEXIA desde tu teléfono.',
   'dl.version': 'Versión',
   'dl.size': 'Tamaño',
   'dl.updated': 'Actualización',
@@ -63,7 +63,7 @@ export const es: TranslationDict = {
   'dl.apkNote':
     'Descarga pública gratuita · 1 intento diario incluido · Opción AD-FREE: $15 USD pago único de por vida.',
   'dl.siteEyebrow': 'Plataforma Web',
-  'dl.siteTitle': 'SITIO OFICIAL NOVEXIA GOLD IA',
+  'dl.siteTitle': 'SITIO OFICIAL NOVEXIA',
   'dl.siteBadgeOk': 'HTTPS · OFICIAL',
   'dl.siteDesc': 'Accede a nuestra plataforma oficial desde tu navegador.',
   'dl.siteAddrLabel': 'Dirección oficial',
@@ -100,7 +100,7 @@ export const es: TranslationDict = {
   'ai.eyebrow': 'Flujo Determinista + Explicación IA',
   'ai.title': 'Cero precios ficticios. Cero ejecución automática.',
   'ai.desc':
-    'NOVEXIA GOLD IA es una plataforma de análisis y apoyo a la decisión. Mantienes el control total en tu propio bróker.',
+    'NOVEXIA es una plataforma de análisis y apoyo a la decisión. Mantienes el control total en tu propio bróker.',
   'ai.step1': '1. Verificación del feed XAUUSD y cierres',
   'ai.step2': '2. Estructura institucional y S/R',
   'ai.step3': '3. Filtro de noticias macroeconómicas',
@@ -119,10 +119,10 @@ export const es: TranslationDict = {
   'price.cta': 'ELIMINAR ANUNCIOS',
 
   'footer.copy':
-    '© NOVEXIA GOLD IA — Solo herramienta de análisis XAUUSD. No es asesoría financiera ni ejecuta órdenes.',
+    '© NOVEXIA — Solo herramienta de análisis XAUUSD. No es asesoría financiera ni ejecuta órdenes.',
 
   'auth.loginTitle': 'Acceso de Miembros',
-  'auth.loginSub': 'Entra en tu espacio NOVEXIA GOLD IA.',
+  'auth.loginSub': 'Entra en tu espacio NOVEXIA.',
   'auth.registerTitle': 'Crear una cuenta',
   'auth.registerSub': 'Únete a la plataforma Premium de análisis XAUUSD.',
   'auth.forgotTitle': 'Contraseña olvidada',
@@ -279,7 +279,7 @@ export const es: TranslationDict = {
     'Aún no hay contraseña de administrador en el servidor. Este paso único bloquea el rol ADMIN tras crearlo.',
   'adm.claimSubmit': 'ACTIVAR ADMINISTRADOR',
   'adm.eyebrow': 'Administración Segura',
-  'adm.title': 'Panel de Administración NOVEXIA GOLD IA',
+  'adm.title': 'Panel de Administración NOVEXIA',
   'adm.exportJson': 'Exportar copia JSON',
   'adm.pendingAlert': '● {count} solicitud(es) de pago manual pendiente(s)',
   'adm.processNow': 'Revisar ahora →',
@@ -379,14 +379,14 @@ export const es: TranslationDict = {
   'privacy.playStatusBadge': 'Preparación Google Play — Verificación en curso (no certificado aún)',
   'privacy.title': 'Política de privacidad y preparación Google Play',
   'del.title': 'Eliminar mi cuenta',
-  'del.subtitle': 'Eliminación definitiva de tu cuenta NOVEXIA GOLD IA y datos personales asociados.',
+  'del.subtitle': 'Eliminación definitiva de tu cuenta NOVEXIA y datos personales asociados.',
   'del.openBtn': 'Eliminar mi cuenta definitivamente',
   'del.confirmWord': 'DELETE',
   'del.confirmLabel': 'Escribe DELETE para confirmar esta acción irreversible:',
   'del.reasonPh': 'Motivo (opcional)…',
   'del.submitBtn': 'Confirmar eliminación definitiva',
   'del.webTitle': 'Solicitud de eliminación de cuenta y datos',
-  'del.webSub': 'Formulario web público sin inicio de sesión para solicitar la eliminación de tu cuenta NOVEXIA GOLD IA y datos asociados.',
+  'del.webSub': 'Formulario web público sin inicio de sesión para solicitar la eliminación de tu cuenta NOVEXIA y datos asociados.',
   'del.webAck': 'Entiendo que la eliminación de mi cuenta es definitiva y perderé mi historial y ajustes.',
   'del.webSubmit': 'Enviar solicitud de eliminación',
   'asst.title': 'Asistente IA Trading 24/7',
@@ -405,9 +405,9 @@ export const es: TranslationDict = {
   'asst.errGeneric': 'No se pudo obtener respuesta de la IA. Inténtalo de nuevo.',
   'chart.aiVisuals': 'IA Visual',
   'net.titleOffline': 'Conexión a Internet interrumpida',
-  'net.descOffline': 'Verifica tu Wi-Fi o datos móviles. NOVEXIA GOLD IA se reconectará automáticamente al volver la red.',
+  'net.descOffline': 'Verifica tu Wi-Fi o datos móviles. NOVEXIA se reconectará automáticamente al volver la red.',
   'net.titleUnreachable': 'Servidor temporalmente inaccesible',
-  'net.descUnreachable': 'No se pudo contactar el servidor de NOVEXIA GOLD IA por ahora. Reintento automático en curso.',
+  'net.descUnreachable': 'No se pudo contactar el servidor de NOVEXIA por ahora. Reintento automático en curso.',
   'net.titleTimeout': 'Tiempo de espera agotado',
   'net.descTimeout': 'El servidor está tardando más de lo normal en responder. Inténtalo de nuevo en unos instantes.',
   'net.titleAuthGate': 'Pasarela de servidor incompatible',

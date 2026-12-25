@@ -1,4 +1,6 @@
 import { NovexiaSaasShell } from './ui/saasShell.ts';
+import { updateManager } from './services/updateManager.ts';
+import { createUpdateNotificationBanner } from './ui/updateUi.ts';
 import { startLegacyXrScene } from './xr/legacyScene.ts';
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -13,7 +15,15 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!root) {
     throw new Error('Root container #root not found.');
   }
+  updateManager.start();
+  const updateBanner = createUpdateNotificationBanner();
+  document.body.appendChild(updateBanner.element);
+
   const app = new NovexiaSaasShell(root);
   void app.mount();
-  window.addEventListener('beforeunload', () => app.dispose());
+  window.addEventListener('beforeunload', () => {
+    updateBanner.dispose();
+    updateManager.dispose();
+    app.dispose();
+  });
 });

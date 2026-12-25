@@ -1,6 +1,6 @@
 export const fr = {
   // Meta & Common
-  'meta.title': 'NOVEXIA GOLD IA — Analyse XAUUSD Premium',
+  'meta.title': 'NOVEXIA | AI Finance',
   'lang.label': 'Langue',
   'common.copy': 'Copier',
   'common.copied': 'Copié ✓',
@@ -30,7 +30,7 @@ export const fr = {
   'hero.badge': '● Intelligence Quantitative XAUUSD',
   'hero.title': 'Analysez l’or XAUUSD avec une précision institutionnelle.',
   'hero.subtitle':
-    'NOVEXIA GOLD IA combine analyse multi-timeframes (D1 à M1), structure de marché, générateur de signaux BUY / SELL / PATIENTER et calcul exact Entry, Stop Loss et Take Profit 1–3.',
+    'NOVEXIA combine analyse multi-timeframes (D1 à M1), structure de marché, générateur de signaux BUY / SELL / PATIENTER et calcul exact Entry, Stop Loss et Take Profit 1–3.',
   'hero.ctaSubscribe': 'SUPPRIMER LES PUBLICITÉS — 15 USD',
   'hero.ctaRegister': 'CRÉER UN COMPTE GRATUIT',
   'hero.ctaLogin': 'Déjà membre ? Connexion →',
@@ -48,13 +48,13 @@ export const fr = {
 
   // Download & Official Site
   'dl.eyebrow': 'Accès Officiel Multi-Supports',
-  'dl.title': 'TÉLÉCHARGEZ NOVEXIA GOLD IA',
+  'dl.title': 'TÉLÉCHARGEZ NOVEXIA',
   'dl.subtitle':
     'Installez l’application officielle Android ou accédez directement au site officiel depuis votre navigateur.',
   'dl.apkEyebrow': 'Application Android',
   'dl.apkAvailable': 'OFFICIEL · DISPONIBLE',
   'dl.apkDesc':
-    'Téléchargez notre application officielle Android et profitez de NOVEXIA GOLD IA depuis votre téléphone.',
+    'Téléchargez notre application officielle Android et profitez de NOVEXIA depuis votre téléphone.',
   'dl.version': 'Version',
   'dl.size': 'Taille',
   'dl.updated': 'Mise à jour',
@@ -65,7 +65,7 @@ export const fr = {
   'dl.apkNote':
     'Téléchargement public gratuit · 1 tentative quotidienne incluse · Option AD-FREE : 15 USD paiement unique à vie.',
   'dl.siteEyebrow': 'Plateforme Web',
-  'dl.siteTitle': 'SITE OFFICIEL NOVEXIA GOLD IA',
+  'dl.siteTitle': 'SITE OFFICIEL NOVEXIA',
   'dl.siteBadgeOk': 'HTTPS · OFFICIEL',
   'dl.siteDesc': 'Accédez à notre plateforme officielle depuis votre navigateur.',
   'dl.siteAddrLabel': 'Adresse officielle',
@@ -104,7 +104,7 @@ export const fr = {
   'ai.eyebrow': 'Pipeline Déterministe + Explication IA',
   'ai.title': 'Zéro prix fictif. Zéro exécution automatique.',
   'ai.desc':
-    'NOVEXIA GOLD IA est une plateforme d’analyse et d’aide à la décision. Vous conservez le contrôle total de vos ordres sur votre propre courtier.',
+    'NOVEXIA est une plateforme d’analyse et d’aide à la décision. Vous conservez le contrôle total de vos ordres sur votre propre courtier.',
   'ai.step1': '1. Vérification du flux XAUUSD & clôtures',
   'ai.step2': '2. Structure institutionnelle & S/R',
   'ai.step3': '3. Filtre actualités macroéconomiques',
@@ -126,11 +126,11 @@ export const fr = {
 
   // Footer
   'footer.copy':
-    '© NOVEXIA GOLD IA — Outil d’analyse XAUUSD uniquement. Aucun conseil financier ni exécution d’ordre.',
+    '© NOVEXIA — Outil d’analyse XAUUSD uniquement. Aucun conseil financier ni exécution d’ordre.',
 
   // Auth Views
   'auth.loginTitle': 'Connexion Membre',
-  'auth.loginSub': 'Accédez à votre espace NOVEXIA GOLD IA.',
+  'auth.loginSub': 'Accédez à votre espace NOVEXIA.',
   'auth.registerTitle': 'Créer un compte',
   'auth.registerSub': 'Rejoignez la plateforme d’analyse XAUUSD Premium.',
   'auth.forgotTitle': 'Mot de passe oublié',
@@ -292,7 +292,7 @@ export const fr = {
     'Aucun mot de passe administrateur serveur n’est encore configuré. Cette étape unique verrouille définitivement le rôle ADMIN après création.',
   'adm.claimSubmit': 'ACTIVER L’ADMINISTRATEUR',
   'adm.eyebrow': 'Administration Sécurisée',
-  'adm.title': 'Panneau Administrateur NOVEXIA GOLD IA',
+  'adm.title': 'Panneau Administrateur NOVEXIA',
   'adm.exportJson': 'Exporter sauvegarde JSON',
   'adm.pendingAlert': '● {count} demande(s) de paiement manuel en attente de validation',
   'adm.processNow': 'Traiter maintenant →',
@@ -394,14 +394,14 @@ export const fr = {
   'privacy.playStatusBadge': 'Préparation Google Play — Vérification en cours (non certifié conforme)',
   'privacy.title': 'Politique de confidentialité & Préparation Google Play',
   'del.title': 'Supprimer mon compte',
-  'del.subtitle': 'Suppression définitive de votre compte NOVEXIA GOLD IA et des données personnelles associées.',
+  'del.subtitle': 'Suppression définitive de votre compte NOVEXIA et des données personnelles associées.',
   'del.openBtn': 'Supprimer mon compte définitivement',
   'del.confirmWord': 'SUPPRIMER',
   'del.confirmLabel': 'Saisissez SUPPRIMER pour confirmer cette action irréversible :',
   'del.reasonPh': 'Motif (facultatif)…',
   'del.submitBtn': 'Confirmer la suppression définitive',
   'del.webTitle': 'Demande de suppression de compte & données',
-  'del.webSub': 'Formulaire web public accessible sans connexion pour demander la suppression de votre compte NOVEXIA GOLD IA et des données associées.',
+  'del.webSub': 'Formulaire web public accessible sans connexion pour demander la suppression de votre compte NOVEXIA et des données associées.',
   'del.webAck': 'Je comprends que la suppression de mon compte est définitive et entraîne la perte de mon historique et de mes paramètres.',
   'del.webSubmit': 'Envoyer ma demande de suppression',
   'asst.title': 'Assistante IA Trading 24/24',
@@ -420,9 +420,9 @@ export const fr = {
   'asst.errGeneric': 'Impossible d’obtenir une réponse IA pour le moment. Réessayez.',
   'chart.aiVisuals': 'IA Visuel',
   'net.titleOffline': 'Connexion Internet interrompue',
-  'net.descOffline': 'Vérifiez votre Wi-Fi ou vos données mobiles. NOVEXIA GOLD IA se reconnectera automatiquement dès le retour du réseau.',
+  'net.descOffline': 'Vérifiez votre Wi-Fi ou vos données mobiles. NOVEXIA se reconnectera automatiquement dès le retour du réseau.',
   'net.titleUnreachable': 'Serveur temporairement inaccessible',
-  'net.descUnreachable': 'La connexion au serveur NOVEXIA GOLD IA est momentanément indisponible. Nos systèmes tentent une reconnexion automatique.',
+  'net.descUnreachable': 'La connexion au serveur NOVEXIA est momentanément indisponible. Nos systèmes tentent une reconnexion automatique.',
   'net.titleTimeout': 'Temps de réponse dépassé',
   'net.descTimeout': 'Le serveur met plus de temps que prévu à répondre. Réessayez dans quelques instants.',
   'net.titleAuthGate': 'Passerelle serveur incompatible',

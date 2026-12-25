@@ -34,6 +34,7 @@ import {
 import { TradingAssistantWidget } from './tradingAssistantWidget.ts';
 import { MarketsViewController } from './marketsView.ts';
 import { NovexiaWalletViewController } from './walletView.ts';
+import { QuantDashboardController } from './quantDashboard.ts';
 import { AssetSelectorWidget, type AssetSelectorMode } from './assetSelector.ts';
 import { CryptoSignalPanelController } from './cryptoSignalPanel.ts';
 import {
@@ -77,7 +78,7 @@ import type {
   XauusdAnalysisResult,
 } from '../xauusd/analysisTypes.ts';
 
-type ActiveTab = 'terminal' | 'markets' | 'analysis' | 'wallet' | 'history' | 'calendar' | 'backtest' | 'providers' | 'settings' | 'journal';
+type ActiveTab = 'terminal' | 'markets' | 'analysis' | 'quant' | 'wallet' | 'history' | 'calendar' | 'backtest' | 'providers' | 'settings' | 'journal';
 type NewsFilter = 'all' | 'high' | 'usd_fed' | 'macro' | 'geopolitics';
 type JournalFilter = 'all' | 'PRICE_FETCH' | 'CANDLE_VALIDATION' | 'SYMBOL_REJECTED' | 'CONNECTION_TEST' | 'PROVIDER_ERROR';
 
@@ -140,6 +141,7 @@ export class NovexiaTerminalApp {
   private chartInstance: TradingViewXauusdChart | null = null;
   private marketsCtrl: MarketsViewController | null = null;
   private walletCtrl: NovexiaWalletViewController | null = null;
+  private quantCtrl: QuantDashboardController | null = null;
   private readonly goldStore = new GoldMarketStore();
   private readonly cryptoStore = new CryptoMarketStore();
   private selectedAssetMode: AssetSelectorMode = 'GOLD';
@@ -225,6 +227,7 @@ export class NovexiaTerminalApp {
     this.marketsCtrl = null;
     this.walletCtrl?.dispose();
     this.walletCtrl = null;
+    this.quantCtrl = null;
     this.assetSelectorWidget?.dispose();
     this.assetSelectorWidget = null;
     this.cryptoPanelCtrl?.dispose();
@@ -323,12 +326,13 @@ export class NovexiaTerminalApp {
       this.switchTab('terminal');
     });
 
-    const nav = el('nav', 'hidden md:flex items-center gap-4 lg:gap-5');
+    const nav = el('nav', 'hidden md:flex items-center gap-3 lg:gap-3.5 overflow-x-auto min-w-0');
     nav.setAttribute('aria-label', 'Primary');
     const tabs: Array<{ id: ActiveTab; label: string }> = [
       { id: 'terminal', label: t('term.dashboard') },
       { id: 'markets', label: 'Marchés' },
       { id: 'analysis', label: t('term.analysis') },
+      { id: 'quant', label: 'Quant AI v2' },
       { id: 'wallet', label: 'Wallet' },
       { id: 'history', label: t('term.history') },
       { id: 'calendar', label: t('term.calendar') },
@@ -340,7 +344,7 @@ export class NovexiaTerminalApp {
     for (const tab of tabs) {
       const btn = el(
         'button',
-        'relative py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#D4AF37]',
+        'relative py-4 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#D4AF37]',
         tab.label,
       );
       btn.type = 'button';
@@ -1063,6 +1067,9 @@ export class NovexiaTerminalApp {
       this.walletCtrl.dispose();
       this.walletCtrl = null;
     }
+    if (this.activeTab !== 'quant') {
+      this.quantCtrl = null;
+    }
     if (this.activeTab !== 'analysis') {
       this.assetSelectorWidget?.dispose();
       this.assetSelectorWidget = null;
@@ -1240,6 +1247,11 @@ export class NovexiaTerminalApp {
           })();
         });
         break;
+      case 'quant': {
+        this.quantCtrl = new QuantDashboardController(this.contentHost);
+        void this.quantCtrl.load();
+        break;
+      }
       case 'backtest':
         renderBacktestView(this.contentHost, this.backtestData, this.backtestParams, (next) => {
           this.backtestParams = next;
