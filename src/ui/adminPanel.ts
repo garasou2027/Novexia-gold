@@ -671,7 +671,7 @@ export class AdminPanelController {
           if (c.adminAdsDisabled) {
             statusCell.appendChild(el('span', 'ms-2 text-[10px] font-mono text-[#F0D98A]', 'Manual'));
           } else if (c.isAdFreeLifetime) {
-            statusCell.appendChild(el('span', 'ms-2 text-[10px] font-mono text-[#94A3B8]', 'Lifetime $15'));
+            statusCell.appendChild(el('span', 'ms-2 text-[10px] font-mono text-[#94A3B8]', 'Legacy Lifetime'));
           }
 
           const dateText = c.lastModifiedUtc ? c.lastModifiedUtc.replace('T', ' ').slice(0, 19) + ' UTC' : '—';

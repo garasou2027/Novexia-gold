@@ -167,7 +167,7 @@ export function renderProfileView(options: {
   }
   wrap.appendChild(notifCard);
 
-  // Advertising Consent Preferences (Android APK / UMP) — hidden for lifetime AD-FREE users
+  // Advertising Consent Preferences (Android APK / UMP) — hidden for active PREMIUM subscribers
   if (!isAdFree) {
     const consentCard = el('section', 'rounded-2xl border border-white/[0.08] bg-[#0D1119] p-6 space-y-3');
     consentCard.append(
