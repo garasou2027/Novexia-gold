@@ -46,8 +46,35 @@ export function renderPaymentView(options: {
   onManualRequestSubmitted: (req: ManualPaymentRequestDto, sub: SubscriptionDto) => void;
   onPaymentConfirmed: (sub: SubscriptionDto) => void;
   onBackDashboard?: () => void;
+  paymentsEnabled?: boolean;
 }): HTMLElement {
   const wrap = el('div', 'max-w-5xl mx-auto space-y-6');
+  const paymentsEnabled = options.paymentsEnabled !== false;
+
+  if (!paymentsEnabled) {
+    const freeBanner = el(
+      'section',
+      'rounded-2xl border border-[#10B981]/50 bg-gradient-to-r from-[#0D1E18] to-[#0B0E14] p-6 flex flex-wrap items-center justify-between gap-4',
+    );
+    const fbLeft = el('div', 'space-y-1');
+    fbLeft.append(
+      el('p', 'text-[11px] font-bold uppercase tracking-[0.16em] text-[#6EE7B7]', 'MODE GRATUIT ACTIF'),
+      el('h2', 'font-[Manrope] text-xl font-extrabold text-white', 'Les paiements sont actuellement désactivés — Tout est gratuit'),
+      el('p', 'text-xs text-[#A7F3D0]', 'Vous n’avez rien à payer pour utiliser NOVEXIA GOLD IA et générer des signaux XAUUSD. Vos abonnements précédents sont conservés.'),
+    );
+    freeBanner.appendChild(fbLeft);
+    if (options.onBackDashboard) {
+      const goDash = el(
+        'button',
+        'px-4 py-2.5 rounded-xl bg-[#10B981] text-[#06080D] text-xs font-extrabold hover:brightness-110 transition cursor-pointer whitespace-nowrap',
+        'Ouvrir le tableau de bord →',
+      );
+      goDash.type = 'button';
+      goDash.addEventListener('click', options.onBackDashboard);
+      freeBanner.appendChild(goDash);
+    }
+    wrap.appendChild(freeBanner);
+  }
 
   // Header
   const head = el('section', 'rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-r from-[#11151E] to-[#0B0E14] p-6 flex flex-wrap items-center justify-between gap-4');
@@ -146,7 +173,7 @@ export function renderPaymentView(options: {
       n.enabled && n.configured ? labels[n.network].cta : t('pay.waitingAdminCfg'),
     );
     btn.type = 'button';
-    btn.disabled = !n.enabled || !n.configured;
+    btn.disabled = !paymentsEnabled || !n.enabled || !n.configured;
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       btn.textContent = t('pay.generating');
@@ -280,7 +307,7 @@ export function renderPaymentView(options: {
     'Submit Payment Proof',
   );
   sendProofBtn.type = 'submit';
-  sendProofBtn.disabled = configuredNets.length === 0;
+  sendProofBtn.disabled = !paymentsEnabled || configuredNets.length === 0;
   txSubmitRow.append(txIdInput, sendProofBtn);
   txFld.appendChild(txSubmitRow);
 

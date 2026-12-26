@@ -41,6 +41,12 @@ export const QUOTA_TIMEZONE = 'Africa/Algiers';
 export const INVOICE_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const RESET_TOKEN_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 
+export interface PaymentSettingsDto {
+  paymentsEnabled: boolean;
+  updatedBy: string;
+  updatedAtUtc: string;
+}
+
 export const OFFICIAL_USDT_CONTRACTS: Record<
   UsdtNetwork,
   {

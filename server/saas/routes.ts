@@ -122,7 +122,18 @@ export function createSaasRouter(): Router {
       smtpConfigured: Boolean(process.env.SMTP_HOST?.trim()),
       appDistribution: saasStore.getPublicAppDistribution(),
       adMob: saasStore.getPublicAdMobConfig(),
+      paymentsEnabled: saasStore.isPaymentsEnabled(),
       playStoreReadiness: 'IN_REVIEW_NOT_CERTIFIED',
+    });
+  });
+
+  // Live public payment mode status (synced across all clients without reload/rebuild)
+  router.get('/payments/status', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const settings = saasStore.getPaymentSettings();
+    res.json({
+      paymentsEnabled: settings.paymentsEnabled,
+      updatedAtUtc: settings.updatedAtUtc,
     });
   });
 
@@ -526,6 +537,7 @@ export function createSaasRouter(): Router {
   router.get('/payments/networks', requireAuth, (_req: Request, res: Response) => {
     const wallets = saasStore.getWallets();
     res.json({
+      paymentsEnabled: saasStore.isPaymentsEnabled(),
       priceUsd: PREMIUM_PRICE_USD,
       billingType: 'subscription_30d',
       durationDays: SUBSCRIPTION_DURATION_DAYS,
@@ -547,6 +559,13 @@ export function createSaasRouter(): Router {
   });
 
   router.post('/payments/manual-requests', requireAuth, async (req: Request, res: Response) => {
+    if (!saasStore.isPaymentsEnabled()) {
+      res.status(409).json({
+        error: 'PAYMENTS_DISABLED',
+        message: 'Les paiements sont actuellement désactivés : tout l’accès est gratuit.',
+      });
+      return;
+    }
     const ctx = getReqAuth(req)!;
     const rl = verifyLimiter.check(`mpr:${ctx.user.id}`);
     if (!rl.allowed) {
@@ -670,6 +689,13 @@ export function createSaasRouter(): Router {
   });
 
   router.post('/payments/invoices', requireAuth, async (req: Request, res: Response) => {
+    if (!saasStore.isPaymentsEnabled()) {
+      res.status(409).json({
+        error: 'PAYMENTS_DISABLED',
+        message: 'Les paiements sont actuellement désactivés : tout l’accès est gratuit.',
+      });
+      return;
+    }
     const body = req.body as Record<string, unknown>;
     if (!isUsdtNetwork(body.network)) {
       res.status(400).json({ error: 'INVALID_NETWORK', message: 'Réseau invalide. Choisissez TRC20, BEP20 ou ERC20.' });
@@ -1337,6 +1363,27 @@ export function createSaasRouter(): Router {
     res.json({
       settings: updated,
       publicConfig: saasStore.getPublicAdMobConfig(),
+    });
+  });
+
+  // ── Admin Global Payment System Master Switch (Paid / Free Mode) ──
+  router.get('/admin/payment-settings', requireAdmin, (_req: Request, res: Response) => {
+    res.json({ settings: saasStore.getPaymentSettings() });
+  });
+
+  router.put('/admin/payment-settings', requireAdmin, (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof body.paymentsEnabled !== 'boolean') {
+      res.status(400).json({
+        error: 'INVALID_PAYMENTS_ENABLED',
+        message: 'Le champ paymentsEnabled doit être un booléen (true ou false).',
+      });
+      return;
+    }
+    const updated = saasStore.updatePaymentSettings(getReqAuth(req)!.user, body.paymentsEnabled);
+    res.json({
+      ok: true,
+      settings: updated,
     });
   });
 

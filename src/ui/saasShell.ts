@@ -284,10 +284,15 @@ export class NovexiaSaasShell {
     this.render();
   }
 
+  private isPaymentsEnabled(): boolean {
+    return this.overview?.paymentsEnabled !== false;
+  }
+
   private isAdFreeOrAdmin(): boolean {
     if (!this.session) return false;
     return (
       this.session.user.role === 'ADMIN' ||
+      !this.isPaymentsEnabled() ||
       Boolean(this.session.subscription.isPremiumActive) ||
       Boolean(this.session.subscription.isAdFreeLifetime) ||
       Boolean(this.session.subscription.adminAdsDisabled)
@@ -296,7 +301,11 @@ export class NovexiaSaasShell {
 
   private canAccessPremium(): boolean {
     if (!this.session) return false;
-    return this.session.user.role === 'ADMIN' || Boolean(this.session.subscription.isPremiumActive);
+    return (
+      this.session.user.role === 'ADMIN' ||
+      !this.isPaymentsEnabled() ||
+      Boolean(this.session.subscription.isPremiumActive)
+    );
   }
 
   private showAdFreeModal(): void {
@@ -408,6 +417,35 @@ export class NovexiaSaasShell {
           }
         } catch {
           // Keep last known server AdMob state if transient error
+        }
+        // Dynamically sync global Payment System master switch (Free / Paid mode) without reload
+        try {
+          const payRes = await saasApi.getPublicPaymentStatus();
+          const prevPayEnabled = this.isPaymentsEnabled();
+          if (this.overview) {
+            this.overview = { ...this.overview, paymentsEnabled: payRes.paymentsEnabled };
+          }
+          if (prevPayEnabled !== payRes.paymentsEnabled) {
+            this.syncAdPolicy();
+            await this.refreshQuotaLive();
+            if (!payRes.paymentsEnabled && this.route === 'payment') {
+              this.banner = { kind: 'ok', text: 'Le paiement a été désactivé : tout est désormais gratuit.' };
+              this.route = 'premium';
+              this.render();
+            } else if (payRes.paymentsEnabled && this.route === 'premium' && !this.canAccessPremium()) {
+              this.disposeTerminal();
+              this.banner = { kind: 'warn', text: 'Le paiement a été réactivé : un abonnement PREMIUM (25 USDT / 30 jours) est requis.' };
+              this.route = 'payment';
+              await this.loadPaymentState();
+              this.render();
+            } else if (this.route === 'payment') {
+              this.render();
+            } else {
+              this.syncMainBannerInPlace();
+            }
+          }
+        } catch {
+          // Keep last known payment status if transient error
         }
         if (this.session.user.role === 'ADMIN') {
           const pRes = await saasApi.getAdminPendingCount();
@@ -615,15 +653,16 @@ export class NovexiaSaasShell {
 
   private syncAdPolicy(): void {
     const isAdmin = this.session?.user.role === 'ADMIN';
+    const freeMode = !this.isPaymentsEnabled();
     const isPremium = Boolean(this.session?.subscription.isPremiumActive);
     const isAdFreeLifetime = Boolean(this.session?.subscription.isAdFreeLifetime);
     const adminAdsDisabled = Boolean(this.session?.subscription.adminAdsDisabled);
     adMobService.configure(this.overview?.adMob ?? null, {
-      isPremiumActive: isAdmin || isPremium,
+      isPremiumActive: isAdmin || freeMode || isPremium,
       isAdFreeLifetime,
       adminAdsDisabled,
     });
-    if (!this.overview?.adMob?.enabled || isAdmin || isPremium || isAdFreeLifetime || adminAdsDisabled) {
+    if (!this.overview?.adMob?.enabled || isAdmin || freeMode || isPremium || isAdFreeLifetime || adminAdsDisabled) {
       adMobService.hideBanner();
     }
   }
@@ -1027,10 +1066,12 @@ export class NovexiaSaasShell {
       el('span', 'text-[#E2E8F0] truncate max-w-[180px]', t('bar.welcome', { name: s.profile.displayName || s.user.fullName })),
     );
 
-    const badgeText = isAdmin ? 'ADMIN' : isAdFree ? t('bar.premiumActive') : t('bar.expired');
+    const freeMode = !this.isPaymentsEnabled();
+    const isPremium = Boolean(sub.isPremiumActive);
+    const badgeText = isAdmin ? 'ADMIN' : freeMode ? 'MODE GRATUIT' : isAdFree || isPremium ? t('bar.premiumActive') : t('bar.expired');
     const badgeCls = isAdmin
       ? 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F0D98A]'
-      : isAdFree
+      : freeMode || isAdFree || isPremium
         ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]'
         : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FCD34D]';
 
@@ -1467,6 +1508,14 @@ export class NovexiaSaasShell {
             this.route = 'premium';
             this.render();
           },
+          paymentsEnabled: this.isPaymentsEnabled(),
+          onBackDashboard: this.canAccessPremium()
+            ? () => {
+                this.banner = null;
+                this.route = 'premium';
+                this.render();
+              }
+            : undefined,
         }),
       );
       return;
@@ -1511,6 +1560,13 @@ export class NovexiaSaasShell {
       void this.adminCtrl.loadAndRender(host, {
         onPendingCountChanged: (count) => {
           this.pendingAdminCount = count;
+          this.updateMemberBarBadges();
+        },
+        onPaymentSettingsChanged: (paymentsEnabled) => {
+          if (this.overview) {
+            this.overview = { ...this.overview, paymentsEnabled };
+          }
+          this.syncAdPolicy();
           this.updateMemberBarBadges();
         },
       });

@@ -18,6 +18,7 @@ import type {
   ManualPaymentRequestDto,
   NotificationDto,
   PaymentInvoiceDto,
+  PaymentSettingsDto,
   PaymentTransactionDto,
   ProfileDto,
   PublicAdMobConfigDto,
@@ -141,6 +142,7 @@ export interface PublicOverviewDto {
   smtpConfigured: boolean;
   appDistribution: PublicAppDistributionDto;
   adMob?: PublicAdMobConfigDto;
+  paymentsEnabled?: boolean;
 }
 
 export interface AdminStatsDto {
@@ -259,8 +261,9 @@ export const saasApi = {
   },
 
   getPaymentNetworks(): Promise<{
+    paymentsEnabled?: boolean;
     priceUsd: number;
-    billingType?: 'one_time_lifetime';
+    billingType?: 'subscription_30d' | 'one_time_lifetime';
     durationDays: number | null;
     networks: Array<{
       network: UsdtNetwork;
@@ -580,6 +583,21 @@ export const saasApi = {
     return saasFetch('/api/saas/admin/admob', {
       method: 'PUT',
       body: JSON.stringify(patch),
+    });
+  },
+
+  getPublicPaymentStatus(): Promise<{ paymentsEnabled: boolean; updatedAtUtc: string }> {
+    return saasFetch('/api/saas/payments/status');
+  },
+
+  getAdminPaymentSettings(): Promise<{ settings: PaymentSettingsDto }> {
+    return saasFetch('/api/saas/admin/payment-settings');
+  },
+
+  updateAdminPaymentSettings(paymentsEnabled: boolean): Promise<{ ok: boolean; settings: PaymentSettingsDto }> {
+    return saasFetch('/api/saas/admin/payment-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ paymentsEnabled }),
     });
   },
 

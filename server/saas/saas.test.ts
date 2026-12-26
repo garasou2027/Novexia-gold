@@ -295,7 +295,7 @@ test('Scenario 12 & 13: Real on-chain BEP20 (18 dec) and ERC20 (6 dec) verificat
               {
                 address: OFFICIAL_USDT_CONTRACTS.ERC20.tokenContract,
                 topics: [ERC20_TRANSFER_TOPIC, padEvmTopic(OTHER_EVM_ADDR), padEvmTopic(VALID_EVM_ADDR)],
-                data: encodeUint256(15_000_000n),
+                data: encodeUint256(25_000_000n),
               },
             ],
           },

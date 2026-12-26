@@ -28,6 +28,7 @@ import {
   type GoldTransactionType,
   type ManualPaymentRequestDto,
   type PaymentInvoiceDto,
+  type PaymentSettingsDto,
   type PaymentTransactionDto,
   type PublicUserDto,
   type SubscriptionDto,
@@ -115,10 +116,12 @@ export class AdminPanelController {
   private manualRequests: ManualPaymentRequestDto[] = [];
   private pendingManualCount = 0;
   private onPendingCountChanged: ((count: number) => void) | null = null;
+  private onPaymentSettingsChanged: ((paymentsEnabled: boolean) => void) | null = null;
   private wallets: WalletSettingDto[] = [];
   private extraWallets: ExtraCryptoWalletDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
   private adMobSettings: AdMobSettingsDto | null = null;
+  private paymentSettings: PaymentSettingsDto | null = null;
   private clientAds: AdminClientAdsStatusDto[] = [];
   private clientAdsSearch = '';
   private selectedClientAdsUserId: string | null = null;
@@ -143,10 +146,14 @@ export class AdminPanelController {
 
   async loadAndRender(
     host: HTMLElement,
-    options?: { onPendingCountChanged?: (count: number) => void },
+    options?: {
+      onPendingCountChanged?: (count: number) => void;
+      onPaymentSettingsChanged?: (paymentsEnabled: boolean) => void;
+    },
   ): Promise<void> {
     this.host = host;
     this.onPendingCountChanged = options?.onPendingCountChanged ?? null;
+    this.onPaymentSettingsChanged = options?.onPaymentSettingsChanged ?? null;
     await this.refreshData();
     this.render();
   }
@@ -159,7 +166,7 @@ export class AdminPanelController {
 
   private async refreshData(): Promise<void> {
     try {
-      const [stats, usersRes, clientAdsRes, clientGoldRes, clientQuotasRes, payRes, mprRes, walRes, extraWalRes, appRes, adMobRes, delRes, logRes] = await Promise.all([
+      const [stats, usersRes, clientAdsRes, clientGoldRes, clientQuotasRes, payRes, mprRes, walRes, extraWalRes, appRes, adMobRes, paySetRes, delRes, logRes] = await Promise.all([
         saasApi.getAdminStats(),
         saasApi.getAdminUsers(this.search),
         saasApi.getAdminClientAds(this.clientAdsSearch),
@@ -175,6 +182,7 @@ export class AdminPanelController {
         saasApi.getAdminExtraWallets(),
         saasApi.getAdminAppSettings(),
         saasApi.getAdminAdMobSettings(),
+        saasApi.getAdminPaymentSettings(),
         saasApi.getAdminDeletionRequests(),
         saasApi.getAdminAuditLogs(),
       ]);
@@ -208,6 +216,7 @@ export class AdminPanelController {
       this.extraWallets = extraWalRes.wallets;
       this.appSettings = appRes.settings;
       this.adMobSettings = adMobRes.settings;
+      this.paymentSettings = paySetRes.settings;
       this.deletionRequests = delRes.requests;
       this.pendingDeletionCount = delRes.pendingCount;
       this.logs = logRes.logs;
@@ -1335,6 +1344,7 @@ export class AdminPanelController {
 
       wrap.appendChild(section);
     } else if (this.subTab === 'payments') {
+      wrap.appendChild(this.buildPaymentMasterCard());
       // 1. Manual TXID Proof Validation Queue
       const mprBox = el('section', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-4');
       const mprHead = el('div', 'flex flex-wrap items-center justify-between gap-2');
@@ -1933,6 +1943,7 @@ export class AdminPanelController {
       box.appendChild(uploadBox);
       wrap.appendChild(box);
     } else if (this.subTab === 'admob' && this.adMobSettings) {
+      wrap.appendChild(this.buildPaymentMasterCard());
       const s = this.adMobSettings;
       const box = el('section', 'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-5');
 
@@ -2302,5 +2313,107 @@ export class AdminPanelController {
     }
 
     this.host.appendChild(wrap);
+  }
+
+  private buildPaymentMasterCard(): HTMLElement {
+    const ps = this.paymentSettings ?? {
+      paymentsEnabled: true,
+      updatedBy: 'system',
+      updatedAtUtc: '',
+    };
+    const enabled = ps.paymentsEnabled !== false;
+    const card = el(
+      'section',
+      `rounded-xl border p-5 space-y-4 ${
+        enabled ? 'border-[#D4AF37]/40 bg-[#0D1119]' : 'border-[#10B981]/50 bg-[#0D1E18]/90'
+      }`,
+    );
+
+    const header = el('div', 'flex flex-wrap items-start justify-between gap-3');
+    const hLeft = el('div', 'space-y-1');
+    hLeft.append(
+      el('p', 'text-[10px] font-bold uppercase tracking-[0.18em] text-[#F0D98A]', 'CONTRÔLE DES PAIEMENTS'),
+      el('h3', 'font-[Manrope] text-lg font-extrabold text-white', 'MODE GRATUIT / PAYANT'),
+      el(
+        'p',
+        'text-[11px] text-[#94A3B8]',
+        ps.updatedAtUtc
+          ? `Dernière mise à jour par ${ps.updatedBy} · ${ps.updatedAtUtc}`
+          : 'Par défaut : paiement actif (25 USDT / 30 jours)',
+      ),
+    );
+    const badge = el(
+      'span',
+      `px-3.5 py-1.5 rounded-full text-xs font-extrabold border tracking-wider whitespace-nowrap ${
+        enabled
+          ? 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F0D98A]'
+          : 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]'
+      }`,
+      enabled ? 'PAIEMENT : ACTIF (25 USDT)' : 'PAIEMENT : DÉSACTIVÉ — GRATUIT',
+    );
+    header.append(hLeft, badge);
+    card.appendChild(header);
+
+    const row = el('div', 'rounded-xl border border-white/[0.08] bg-[#06080D]/80 p-4 flex flex-wrap items-center justify-between gap-4');
+    const copy = el(
+      'p',
+      'text-xs text-[#CBD5E1] leading-relaxed max-w-2xl',
+      enabled
+        ? 'Le paiement est actuellement ACTIF. Les utilisateurs doivent disposer d’un abonnement PREMIUM (25 USDT / 30 jours) pour accéder aux signaux IA XAUUSD. Cliquez sur « Désactiver » pour tout rendre immédiatement gratuit.'
+        : 'Le paiement est actuellement DÉSACTIVÉ. Tout est 100 % GRATUIT pour tous les utilisateurs (signaux illimités, tableau de bord ouvert, aucun mur de paiement). Les abonnements existants sont conservés et redeviendront normaux dès la réactivation.',
+    );
+
+    const btnWrap = el('div', 'flex flex-wrap items-center gap-2 shrink-0');
+    const enableBtn = el(
+      'button',
+      `px-4 py-2.5 rounded-lg text-xs font-extrabold tracking-wide cursor-pointer transition ${
+        enabled
+          ? 'bg-[#D4AF37] text-[#06080D]'
+          : 'bg-[#0D1119] border border-[#D4AF37]/50 text-[#F0D98A] hover:bg-[#D4AF37]/15'
+      }`,
+      'ACTIVER LE PAIEMENT',
+    );
+    enableBtn.type = 'button';
+    enableBtn.disabled = enabled;
+
+    const disableBtn = el(
+      'button',
+      `px-4 py-2.5 rounded-lg text-xs font-extrabold tracking-wide cursor-pointer transition ${
+        !enabled
+          ? 'bg-[#10B981] text-[#06080D]'
+          : 'bg-[#0D1119] border border-[#10B981]/50 text-[#6EE7B7] hover:bg-[#10B981]/15'
+      }`,
+      'DÉSACTIVER (TOUT GRATUIT)',
+    );
+    disableBtn.type = 'button';
+    disableBtn.disabled = !enabled;
+
+    const applyToggle = async (nextEnabled: boolean) => {
+      enableBtn.disabled = true;
+      disableBtn.disabled = true;
+      try {
+        const res = await saasApi.updateAdminPaymentSettings(nextEnabled);
+        this.paymentSettings = res.settings;
+        this.onPaymentSettingsChanged?.(res.settings.paymentsEnabled);
+        this.message = {
+          kind: 'ok',
+          text: nextEnabled
+            ? 'Paiement RÉACTIVÉ : tout est redevenu normal (abonnement 25 USDT / 30 jours requis).'
+            : 'Paiement DÉSACTIVÉ : tout est désormais GRATUIT pour tous les utilisateurs.',
+        };
+        await this.refreshData();
+        this.render();
+      } catch (err) {
+        this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };
+        this.render();
+      }
+    };
+    enableBtn.addEventListener('click', () => void applyToggle(true));
+    disableBtn.addEventListener('click', () => void applyToggle(false));
+    btnWrap.append(enableBtn, disableBtn);
+
+    row.append(copy, btnWrap);
+    card.appendChild(row);
+    return card;
   }
 }

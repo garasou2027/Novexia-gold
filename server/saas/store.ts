@@ -36,6 +36,7 @@ import {
   type ManualPaymentRequestDto,
   type NotificationDto,
   type PaymentInvoiceDto,
+  type PaymentSettingsDto,
   type PaymentTransactionDto,
   type ProfileDto,
   type PublicAdMobConfigDto,
@@ -190,6 +191,7 @@ interface SaasDatabase {
   bootstrapAdminHash: string | null;
   appSettings: AppDistributionSettingsDto;
   adMobSettings: AdMobSettingsDto;
+  paymentSettings: PaymentSettingsDto;
   manualPaymentRequests: ManualPaymentRequestDto[];
   signalCredits: Record<
     string,
@@ -350,6 +352,14 @@ function normalizeExtraWallets(raw: unknown): ExtraCryptoWalletDto[] {
   });
 }
 
+function defaultPaymentSettings(utc = nowUtc()): PaymentSettingsDto {
+  return {
+    paymentsEnabled: true,
+    updatedBy: 'system',
+    updatedAtUtc: utc,
+  };
+}
+
 function emptyDb(): SaasDatabase {
   return {
     version: 1,
@@ -369,6 +379,7 @@ function emptyDb(): SaasDatabase {
     bootstrapAdminHash: null,
     appSettings: defaultAppSettings(),
     adMobSettings: defaultAdMobSettings(nowUtc()),
+    paymentSettings: defaultPaymentSettings(nowUtc()),
     manualPaymentRequests: [],
     signalCredits: {},
     adRewardEvents: [],
@@ -465,6 +476,23 @@ export class SaasStore {
           parsed.adMobSettings && typeof parsed.adMobSettings === 'object'
             ? { ...defaultAdMobSettings(nowUtc()), ...parsed.adMobSettings }
             : defaultAdMobSettings(nowUtc()),
+        paymentSettings:
+          parsed.paymentSettings && typeof parsed.paymentSettings === 'object'
+            ? {
+                paymentsEnabled:
+                  typeof parsed.paymentSettings.paymentsEnabled === 'boolean'
+                    ? parsed.paymentSettings.paymentsEnabled
+                    : true,
+                updatedBy:
+                  typeof parsed.paymentSettings.updatedBy === 'string'
+                    ? parsed.paymentSettings.updatedBy
+                    : 'system',
+                updatedAtUtc:
+                  typeof parsed.paymentSettings.updatedAtUtc === 'string'
+                    ? parsed.paymentSettings.updatedAtUtc
+                    : nowUtc(),
+              }
+            : defaultPaymentSettings(nowUtc()),
         manualPaymentRequests: Array.isArray(parsed.manualPaymentRequests)
           ? parsed.manualPaymentRequests
           : [],
@@ -2689,6 +2717,40 @@ export class SaasStore {
     return { ...updated };
   }
 
+  // ── Global Payment System Master Switch (Paid / Free Mode) ────────
+  isPaymentsEnabled(): boolean {
+    return this.db.paymentSettings?.paymentsEnabled !== false;
+  }
+
+  getPaymentSettings(): PaymentSettingsDto {
+    const cur = this.db.paymentSettings ?? defaultPaymentSettings(nowUtc());
+    return {
+      paymentsEnabled: cur.paymentsEnabled !== false,
+      updatedBy: cur.updatedBy,
+      updatedAtUtc: cur.updatedAtUtc,
+    };
+  }
+
+  updatePaymentSettings(admin: PublicUserDto, paymentsEnabled: boolean): PaymentSettingsDto {
+    const current = this.getPaymentSettings();
+    const updated: PaymentSettingsDto = {
+      paymentsEnabled: Boolean(paymentsEnabled),
+      updatedBy: admin.email,
+      updatedAtUtc: nowUtc(),
+    };
+    this.db.paymentSettings = updated;
+    this.logAdminAction(
+      admin,
+      updated.paymentsEnabled ? 'PAYMENT_SYSTEM_ENABLED' : 'PAYMENT_SYSTEM_DISABLED',
+      'payment_settings',
+      'global',
+      JSON.stringify({ paymentsEnabled: current.paymentsEnabled }),
+      JSON.stringify({ paymentsEnabled: updated.paymentsEnabled }),
+    );
+    this.persist();
+    return { ...updated };
+  }
+
   // ── Daily Free Attempts (10/day Africa/Algiers) & Rewarded Ad Quotas ──
   private ensureDailyQuotaRow(userId: string, nowMs = Date.now()) {
     const today = algiersDateKey(nowMs);
@@ -2738,7 +2800,8 @@ export class SaasStore {
     const adsUsedToday = Math.min(MAX_DAILY_AD_REWARDS, Math.max(0, Math.floor(row.dailyRewardsEarned)));
     const adsRemainingToday = Math.max(0, MAX_DAILY_AD_REWARDS - adsUsedToday);
     const unlimitedGrantedByAdmin = Boolean(row.unlimitedAccess);
-    const isUnlimited = isAdmin || unlimitedGrantedByAdmin;
+    const paymentsEnabled = this.isPaymentsEnabled();
+    const isUnlimited = isAdmin || unlimitedGrantedByAdmin || !paymentsEnabled;
     return {
       userId,
       timezone: QUOTA_TIMEZONE,
@@ -2757,7 +2820,7 @@ export class SaasStore {
       unlimitedGrantedAtUtc: row.unlimitedGrantedAtUtc,
       isAdFreeLifetime,
       adminAdsDisabled,
-      adsEnabled: !sub.isPremiumActive && !adminAdsDisabled && !isAdmin,
+      adsEnabled: paymentsEnabled && !sub.isPremiumActive && !adminAdsDisabled && !isAdmin,
       lastResetAtUtc: row.lastResetAtUtc,
       lastResetBy: row.lastResetBy,
       updatedAtUtc: row.updatedAtUtc,

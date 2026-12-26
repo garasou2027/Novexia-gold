@@ -110,7 +110,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 export function requireActivePremium(req: Request, res: Response, next: NextFunction): void {
   requireAuth(req, res, () => {
     const ctx = getReqAuth(req)!;
-    if (ctx.user.role === 'ADMIN' || ctx.subscription.isPremiumActive) {
+    if (ctx.user.role === 'ADMIN' || !saasStore.isPaymentsEnabled() || ctx.subscription.isPremiumActive) {
       next();
       return;
     }
