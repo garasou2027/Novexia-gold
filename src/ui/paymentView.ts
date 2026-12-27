@@ -60,7 +60,7 @@ export function renderPaymentView(options: {
     fbLeft.append(
       el('p', 'text-[11px] font-bold uppercase tracking-[0.16em] text-[#6EE7B7]', 'MODE GRATUIT ACTIF'),
       el('h2', 'font-[Manrope] text-xl font-extrabold text-white', 'Les paiements sont actuellement désactivés — Tout est gratuit'),
-      el('p', 'text-xs text-[#A7F3D0]', 'Vous n’avez rien à payer pour utiliser NOVEXIA GOLD IA et générer des signaux XAUUSD. Vos abonnements précédents sont conservés.'),
+      el('p', 'text-xs text-[#A7F3D0]', 'Vous n’avez rien à payer pour utiliser CRYPTOSCAN IA SIGNAL TRADING et générer des signaux XAUUSD. Vos abonnements précédents sont conservés.'),
     );
     freeBanner.appendChild(fbLeft);
     if (options.onBackDashboard) {
@@ -82,7 +82,7 @@ export function renderPaymentView(options: {
   const isPremium = Boolean(options.subscription.isPremiumActive);
   const isExpired = options.subscription.status === 'EXPIRED';
   hLeft.append(
-    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'NOVEXIA GOLD IA PREMIUM'),
+    el('p', 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F0D98A]', 'CRYPTOSCAN IA SIGNAL TRADING PREMIUM'),
     el('h1', 'font-[Manrope] text-2xl font-extrabold text-white', `Subscribe · ${PREMIUM_PRICE_USD} USDT / 30 Days`),
     el('p', 'text-xs text-[#94A3B8]', 'Unlock professional XAUUSD AI signals (BUY / SELL / WAIT, Entry, SL, TP1–TP3, multi-timeframe analysis & dashboard).'),
   );
@@ -479,7 +479,7 @@ export function renderPaymentView(options: {
       `Send only official USDT on the ${inv.chainName} network.`,
       'Any other token, wrong network, or underpayment (< 25 USDT) will not activate access.',
       'Paste the unique transaction hash (txHash) below after sending.',
-      'Your 30-day NOVEXIA GOLD IA PREMIUM subscription unlocks once verified on-chain.',
+      'Your 30-day CRYPTOSCAN IA SIGNAL TRADING PREMIUM subscription unlocks once verified on-chain.',
     ]) {
       instr.appendChild(el('li', '', line));
     }

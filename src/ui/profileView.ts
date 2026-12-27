@@ -266,7 +266,7 @@ export function renderProfileView(options: {
   const apkSig = st.manifest?.activeApk.sha256Signature || '';
   const apkUrl = st.manifest?.activeApk.downloadUrl || '';
   updCard.append(
-    el('h3', 'font-[Manrope] text-sm font-bold text-[#F0D98A]', 'NOVEXIA Version & Updates'),
+    el('h3', 'font-[Manrope] text-sm font-bold text-[#F0D98A]', 'CRYPTOSCAN IA SIGNAL TRADING Version & Updates'),
     kv('Installed Version', `v${st.installedVersion}`, 'text-white'),
     kv('Latest Web Version', `v${webLatest}${st.webCheck?.updateAvailable ? ' (Update available)' : ' (Up to date)'}`, st.webCheck?.updateAvailable ? 'text-[#FCD34D]' : 'text-[#6EE7B7]'),
     kv('Latest Android APK', `v${apkLatest}${st.apkCheck?.updateAvailable ? ' (Update available)' : ' (Up to date)'}`, st.apkCheck?.updateAvailable ? 'text-[#FCD34D]' : 'text-[#6EE7B7]'),

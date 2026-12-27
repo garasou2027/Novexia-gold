@@ -68,7 +68,7 @@ export function renderSignalGeneratorView(options: {
       ? 100
       : 0;
 
-  // ── Giant Animated Centerpiece: NOVEXIA AI SIGNAL GENERATOR ────────
+  // ── Giant Animated Centerpiece: CRYPTOSCAN IA SIGNAL TRADING GENERATOR ────────
   const hero = el(
     'section',
     'relative overflow-hidden rounded-2xl bg-[#11161F] border border-[#D4AF37]/25 novexia-glow-gold p-5 sm:p-8',
@@ -113,7 +113,7 @@ export function renderSignalGeneratorView(options: {
     el(
       'h1',
       'font-[Manrope] text-2xl sm:text-4xl font-extrabold tracking-tight text-[#E6E9EF]',
-      'NOVEXIA AI SIGNAL GENERATOR',
+      'CRYPTOSCAN IA SIGNAL TRADING GENERATOR',
     ),
     el(
       'p',

@@ -468,7 +468,7 @@ export class CryptoSignalPanelController {
     );
 
     orbCard.append(
-      el('div', 'text-[10px] uppercase tracking-[0.2em] text-[#D4AF37] font-semibold', 'NOVEXIA MULTI-ASSET AI'),
+      el('div', 'text-[10px] uppercase tracking-[0.2em] text-[#D4AF37] font-semibold', 'CRYPTOSCAN IA SIGNAL TRADING MULTI-ASSET'),
       orbHost,
       actionWrap,
     );

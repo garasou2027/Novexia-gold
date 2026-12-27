@@ -336,7 +336,7 @@ export class NovexiaWalletViewController {
     this.host = container;
     this.disposed = false;
     container.replaceChildren(
-      el('div', 'rounded-xl border border-white/[0.08] bg-[#11161F] p-8 text-sm text-[#94A3B8]', 'Loading NOVEXIA Wallet (TRON Nile Testnet)...'),
+      el('div', 'rounded-xl border border-white/[0.08] bg-[#11161F] p-8 text-sm text-[#94A3B8]', 'Loading CRYPTOSCAN IA Wallet (TRON Nile Testnet)...'),
     );
     try {
       const [cfg, me] = await Promise.all([
@@ -712,7 +712,7 @@ export class NovexiaWalletViewController {
         el(
           'p',
           'text-xs text-[#FECACA]/90',
-          'Write these words offline or download an AES-256-GCM encrypted backup in "Backup & Security". NOVEXIA does NOT store this phrase anywhere.',
+          'Write these words offline or download an AES-256-GCM encrypted backup in "Backup & Security". CRYPTOSCAN IA SIGNAL TRADING does NOT store this phrase anywhere.',
         ),
       );
       const toggleBtn = el('button', 'px-3 py-1.5 rounded bg-white/[0.1] text-xs font-semibold text-white cursor-pointer', this.showMnemonic ? 'Hide Words' : 'Reveal Recovery Phrase');

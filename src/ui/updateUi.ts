@@ -125,7 +125,7 @@ export function createPwaInstallButton(): { element: HTMLElement; dispose: () =>
       const modal = el('div', 'fixed inset-0 z-[100] bg-black/70 flex items-center justify-center p-4');
       const box = el('div', 'w-full max-w-sm rounded-2xl p-6 nx-glass-panel space-y-3 text-xs');
       box.append(
-        el('h3', 'font-[Manrope] text-base font-extrabold text-[#F0D98A]', 'Install NOVEXIA on iPhone / iPad'),
+        el('h3', 'font-[Manrope] text-base font-extrabold text-[#F0D98A]', 'Install CRYPTOSCAN IA SIGNAL TRADING on iPhone / iPad'),
         el('p', 'text-[#CBD5E1] leading-relaxed', '1. Tap the Share button in Safari.'),
         el('p', 'text-[#CBD5E1] leading-relaxed', '2. Scroll down and select "Add to Home Screen".'),
       );
@@ -308,7 +308,7 @@ export async function mountAdminUpdatesPanel(container: HTMLElement): Promise<vo
   const opsGrid = el('div', 'grid grid-cols-1 lg:grid-cols-2 gap-4');
   const notifCard = el('section', 'rounded-xl border border-white/[0.1] bg-[#0D1119] p-4 space-y-3');
   notifCard.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white', 'Broadcast Update Notification to Users'));
-  const nTitle = mkInput('Title', 'NOVEXIA Update Available');
+  const nTitle = mkInput('Title', 'CRYPTOSCAN IA SIGNAL TRADING Update Available');
   const nMsg = mkInput('Message', 'A new update is ready with improvements.');
   const nBtn = el('button', 'px-4 py-2 rounded-lg border border-[#D4AF37]/40 text-[#F0D98A] text-xs font-bold hover:bg-[#D4AF37]/10 cursor-pointer', 'Notify All Users');
   nBtn.type = 'button';

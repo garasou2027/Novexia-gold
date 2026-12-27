@@ -1057,11 +1057,11 @@ export class NovexiaSaasShell {
     const left = el('div', 'flex flex-wrap items-center gap-2.5 min-w-0');
     const brandIcon = document.createElement('img');
     brandIcon.src = '/icon.svg';
-    brandIcon.alt = 'NOVEXIA';
+    brandIcon.alt = 'CRYPTOSCAN IA SIGNAL TRADING';
     brandIcon.className = 'w-5 h-5 rounded-md border border-[#D4AF37]/30 shrink-0';
     left.append(
       brandIcon,
-      el('span', 'font-[Manrope] font-extrabold tracking-[0.14em] nx-gold-text whitespace-nowrap', 'NOVEXIA'),
+      el('span', 'font-[Manrope] font-extrabold tracking-[0.14em] nx-gold-text whitespace-nowrap', 'CRYPTOSCAN IA SIGNAL TRADING'),
       el('span', 'hidden sm:inline text-white/[0.2]', '|'),
       el('span', 'text-[#E2E8F0] truncate max-w-[180px]', t('bar.welcome', { name: s.profile.displayName || s.user.fullName })),
     );
@@ -1221,12 +1221,12 @@ export class NovexiaSaasShell {
       const loader = el('div', 'min-h-screen bg-[#05070B] flex flex-col items-center justify-center gap-4 text-[#F0D98A]');
       const lImg = document.createElement('img');
       lImg.src = '/icon.svg';
-      lImg.alt = 'NOVEXIA';
+      lImg.alt = 'CRYPTOSCAN IA SIGNAL TRADING';
       lImg.className = 'w-14 h-14 rounded-2xl border border-[#D4AF37]/40 nx-anim-logo';
       loader.append(
         lImg,
         el('div', 'w-10 h-10 rounded-full border-2 border-[#D4AF37]/25 border-t-[#D4AF37] animate-spin'),
-        el('p', 'font-[Manrope] text-xs font-extrabold tracking-[0.26em] uppercase nx-gold-text', 'NOVEXIA'),
+        el('p', 'font-[Manrope] text-xs font-extrabold tracking-[0.26em] uppercase nx-gold-text', 'CRYPTOSCAN IA SIGNAL TRADING'),
       );
       this.root.appendChild(loader);
       return;
@@ -1503,7 +1503,7 @@ export class NovexiaSaasShell {
             this.syncAdPolicy();
             this.banner = {
               kind: 'ok',
-              text: 'USDT payment verified! NOVEXIA GOLD IA PREMIUM (30 days) is now active on your account.',
+              text: 'USDT payment verified! CRYPTOSCAN IA SIGNAL TRADING PREMIUM (30 days) is now active on your account.',
             };
             this.route = 'premium';
             this.render();

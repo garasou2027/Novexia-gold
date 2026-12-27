@@ -318,7 +318,7 @@ export class NovexiaTerminalApp {
     const brand = el(
       'a',
       'font-[Manrope] text-lg font-bold tracking-[0.06em] text-[#E6E9EF] whitespace-nowrap shrink-0 hover:text-[#F0D98A] transition-colors',
-      'NOVEXIA',
+      'CRYPTOSCAN IA SIGNAL TRADING',
     );
     brand.setAttribute('href', '#terminal');
     brand.addEventListener('click', (e) => {
@@ -786,7 +786,7 @@ export class NovexiaTerminalApp {
       }
       this.renderCurrentTab();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Impossible de joindre le backend NOVEXIA.';
+      const msg = err instanceof Error ? err.message : 'Impossible de joindre le backend CRYPTOSCAN IA SIGNAL TRADING.';
       const isAuthErr =
         (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'AUTH_REQUIRED') ||
         /connexion requise|session a expiré|auth_required/i.test(msg);
@@ -1635,7 +1635,7 @@ export class NovexiaTerminalApp {
 
     // Synchronized Signal / Watch Level card
     const mtfCard = el('section', 'bg-[#11161F] border border-[#D4AF37]/25 rounded-xl p-4');
-    mtfCard.append(el('h2', 'font-[Manrope] text-sm font-semibold text-[#F0D98A] mb-2', 'NOVEXIA AI Signal Generator'));
+    mtfCard.append(el('h2', 'font-[Manrope] text-sm font-semibold text-[#F0D98A] mb-2', 'CRYPTOSCAN IA SIGNAL TRADING Generator'));
     if (this.analysisData) {
       const a = this.analysisData;
       const badgeColor =

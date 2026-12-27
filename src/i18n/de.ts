@@ -1,7 +1,7 @@
 import type { TranslationDict } from './fr.ts';
 
 export const de: TranslationDict = {
-  'meta.title': 'NOVEXIA | AI Finance',
+  'meta.title': 'CRYPTOSCAN IA SIGNAL TRADING',
   'lang.label': 'Sprache',
   'common.copy': 'Kopieren',
   'common.copied': 'Kopiert ✓',
@@ -29,7 +29,7 @@ export const de: TranslationDict = {
   'hero.badge': '● Quantitative XAUUSD-Intelligenz',
   'hero.title': 'Analysieren Sie XAUUSD-Gold mit institutioneller Präzision.',
   'hero.subtitle':
-    'NOVEXIA vereint Multi-Timeframe-Analyse (D1 bis M1), Marktstruktur, BUY / SELL / WARTEN-Signale sowie exakte Entry-, Stop-Loss- und Take-Profit-1–3-Berechnung.',
+    'CRYPTOSCAN IA SIGNAL TRADING vereint Multi-Timeframe-Analyse (D1 bis M1), Marktstruktur, BUY / SELL / WARTEN-Signale sowie exakte Entry-, Stop-Loss- und Take-Profit-1–3-Berechnung.',
   'hero.ctaSubscribe': 'JETZT ABONNIEREN — 25 USDT',
   'hero.ctaRegister': 'KOSTENLOSES KONTO ERSTELLEN',
   'hero.ctaLogin': 'Bereits Mitglied? Anmelden →',
@@ -43,16 +43,16 @@ export const de: TranslationDict = {
   'hero.sampleAccess': 'PREMIUM-Zugang',
   'hero.sampleAccessVal': '25 USDT / 30 Tage',
   'hero.sampleDisclaimer':
-    'Schalten Sie professionelle XAUUSD KI-Signale mit NOVEXIA GOLD IA PREMIUM frei — 25 USDT / 30 Tage.',
+    'Schalten Sie professionelle XAUUSD KI-Signale mit CRYPTOSCAN IA SIGNAL TRADING PREMIUM frei — 25 USDT / 30 Tage.',
 
   'dl.eyebrow': 'Offizieller Multi-Device-Zugang',
-  'dl.title': 'NOVEXIA HERUNTERLADEN',
+  'dl.title': 'CRYPTOSCAN IA SIGNAL TRADING HERUNTERLADEN',
   'dl.subtitle':
     'Installieren Sie die offizielle Android-App oder öffnen Sie die offizielle Plattform direkt im Browser.',
   'dl.apkEyebrow': 'Android-Anwendung',
   'dl.apkAvailable': 'OFFIZIELL · VERFÜGBAR',
   'dl.apkDesc':
-    'Laden Sie unsere offizielle Android-App herunter und nutzen Sie NOVEXIA direkt auf Ihrem Smartphone.',
+    'Laden Sie unsere offizielle Android-App herunter und nutzen Sie CRYPTOSCAN IA SIGNAL TRADING direkt auf Ihrem Smartphone.',
   'dl.version': 'Version',
   'dl.size': 'Größe',
   'dl.updated': 'Aktualisiert',
@@ -61,9 +61,9 @@ export const de: TranslationDict = {
   'dl.apkBtn': 'APK-APP HERUNTERLADEN',
   'dl.apkPending': 'Offizielle APK wartet auf Veröffentlichung durch den Administrator.',
   'dl.apkNote':
-    'Offizielle Android-APK · NOVEXIA GOLD IA PREMIUM (25 USDT / 30 Tage) erforderlich für XAUUSD KI-Signale.',
+    'Offizielle Android-APK · CRYPTOSCAN IA SIGNAL TRADING PREMIUM (25 USDT / 30 Tage) erforderlich für XAUUSD KI-Signale.',
   'dl.siteEyebrow': 'Web-Plattform',
-  'dl.siteTitle': 'OFFIZIELLE WEBSITE NOVEXIA',
+  'dl.siteTitle': 'OFFIZIELLE WEBSITE CRYPTOSCAN IA SIGNAL TRADING',
   'dl.siteBadgeOk': 'HTTPS · OFFIZIELL',
   'dl.siteDesc': 'Greifen Sie direkt über Ihren Browser auf unsere offizielle Plattform zu.',
   'dl.siteAddrLabel': 'Offizielle Adresse',
@@ -100,14 +100,14 @@ export const de: TranslationDict = {
   'ai.eyebrow': 'Deterministische Pipeline + KI-Erklärung',
   'ai.title': 'Keine Fake-Preise. Keine Auto-Ausführung.',
   'ai.desc':
-    'NOVEXIA ist eine Analyseplattform. Sie behalten die volle Kontrolle über Ihre Orders beim eigenen Broker.',
+    'CRYPTOSCAN IA SIGNAL TRADING ist eine Analyseplattform. Sie behalten die volle Kontrolle über Ihre Orders beim eigenen Broker.',
   'ai.step1': '1. Prüfung des XAUUSD-Feeds & Kerzenschlüsse',
   'ai.step2': '2. Institutionelle Struktur & S/R',
   'ai.step3': '3. Makro-Nachrichtenfilter',
   'ai.step4': '4. CRV- & Invalidierungsprüfung',
 
   'price.eyebrow': 'PREMIUM-ABONNEMENT — 30 TAGE',
-  'price.title': 'NOVEXIA GOLD IA PREMIUM',
+  'price.title': 'CRYPTOSCAN IA SIGNAL TRADING PREMIUM',
   'price.unit': 'USDT · 30 TAGE',
   'price.note': 'Schalten Sie professionelle XAUUSD KI-Signale frei. Verlängerbarer 30-Tage-Zugang nach verifizierter On-Chain-USDT-Zahlung.',
   'price.f1': 'Voller Zugang zu XAUUSD KI-Handelssignalen',
@@ -119,10 +119,10 @@ export const de: TranslationDict = {
   'price.cta': 'JETZT ABONNIEREN',
 
   'footer.copy':
-    '© NOVEXIA — Nur XAUUSD-Analysetool. Keine Finanzberatung oder Orderausführung.',
+    '© CRYPTOSCAN IA SIGNAL TRADING — Nur XAUUSD-Analysetool. Keine Finanzberatung oder Orderausführung.',
 
   'auth.loginTitle': 'Mitglieder-Login',
-  'auth.loginSub': 'Zugang zu Ihrem NOVEXIA-Bereich.',
+  'auth.loginSub': 'Zugang zu Ihrem CRYPTOSCAN IA SIGNAL TRADING-Bereich.',
   'auth.registerTitle': 'Konto erstellen',
   'auth.registerSub': 'Werden Sie Teil der Premium-XAUUSD-Analyseplattform.',
   'auth.forgotTitle': 'Passwort vergessen',
@@ -174,10 +174,10 @@ export const de: TranslationDict = {
   'bar.expiringSoon': 'Ihr PREMIUM-Abo läuft bald ab. Verlängern für 25 USDT / 30 Tage.',
   'bar.renewNow': 'JETZT ABONNIEREN',
   'bar.expiredAlert':
-    'Schalten Sie professionelle XAUUSD KI-Signale mit NOVEXIA GOLD IA PREMIUM (25 USDT / 30 Tage) frei.',
+    'Schalten Sie professionelle XAUUSD KI-Signale mit CRYPTOSCAN IA SIGNAL TRADING PREMIUM (25 USDT / 30 Tage) frei.',
 
   'pay.eyebrow': 'PREMIUM-ABONNEMENT — 30 TAGE',
-  'pay.title': 'NOVEXIA GOLD IA PREMIUM — {price} USDT',
+  'pay.title': 'CRYPTOSCAN IA SIGNAL TRADING PREMIUM — {price} USDT',
   'pay.subtitle':
     'Schalten Sie professionelle XAUUSD KI-Signale für 30 Tage per USDT frei (TRC20, BEP20 oder ERC20). On-Chain geprüft vor Aktivierung.',
   'pay.activeDays': 'PREMIUM AKTIV · 30-Tage-Zyklus',
@@ -209,13 +209,13 @@ export const de: TranslationDict = {
   'pay.sending': 'Wird gesendet…',
   'pay.txRequired': 'Bitte geben Sie die Transaktions-TXID ein.',
   'pay.submittedPending':
-    'AUSSTEHEND — Ihr Nachweis wurde erfasst. NOVEXIA GOLD IA PREMIUM wird nach On-Chain-Prüfung und Admin-Freigabe für 30 Tage aktiviert.',
+    'AUSSTEHEND — Ihr Nachweis wurde erfasst. CRYPTOSCAN IA SIGNAL TRADING PREMIUM wird nach On-Chain-Prüfung und Admin-Freigabe für 30 Tage aktiviert.',
   'pay.myRequests': 'Meine PREMIUM-Zahlungsanträge',
   'pay.statusPending': 'AUSSTEHEND',
   'pay.statusApproved': 'GENEHMIGT — 30 TAGE',
   'pay.statusRejected': 'ABGELEHNT',
   'pay.sentOn': 'Gesendet am: {date}',
-  'pay.activeFromTo': 'NOVEXIA GOLD IA PREMIUM aktiv von {start} bis {end}',
+  'pay.activeFromTo': 'CRYPTOSCAN IA SIGNAL TRADING PREMIUM aktiv von {start} bis {end}',
   'pay.rejectReason': 'Ablehnungsgrund: {reason}',
   'pay.viewExplorer': 'Im Blockchain-Explorer ansehen ↗',
   'pay.step2Invoice': '2. Aktive Rechnung — {chain}',
@@ -279,7 +279,7 @@ export const de: TranslationDict = {
     'Es ist noch kein Admin-Passwort festgelegt. Dieser einmalige Schritt sperrt die ADMIN-Rolle dauerhaft.',
   'adm.claimSubmit': 'ADMINISTRATOR AKTIVIEREN',
   'adm.eyebrow': 'Sichere Verwaltung',
-  'adm.title': 'NOVEXIA Admin-Bereich',
+  'adm.title': 'CRYPTOSCAN IA SIGNAL TRADING Admin-Bereich',
   'adm.exportJson': 'JSON-Backup exportieren',
   'adm.pendingAlert': '● {count} manuelle Zahlungsanfrage(n) warten auf Prüfung',
   'adm.processNow': 'Jetzt prüfen →',
@@ -362,7 +362,7 @@ export const de: TranslationDict = {
   'credits.useAttemptBtn': 'Signal generieren (1 Versuch)',
   'credits.zeroBlocked': 'Täglicher Versuch genutzt und Bonus-Guthaben ist 0. Rewarded-Anzeige ansehen (FREE, max. 10/Tag) oder morgen wiederkommen (00:00 UTC).',
 
-  'adfree.title': 'NOVEXIA GOLD IA PREMIUM',
+  'adfree.title': 'CRYPTOSCAN IA SIGNAL TRADING PREMIUM',
   'adfree.price': '25 USDT',
   'adfree.badge': 'PREMIUM-ABONNEMENT — 30 TAGE',
   'adfree.desc': 'Schalten Sie professionelle XAUUSD KI-Signale für 30 Tage mit einer verifizierten 25-USDT-Zahlung frei.',
@@ -379,14 +379,14 @@ export const de: TranslationDict = {
   'privacy.playStatusBadge': 'Google Play-Vorbereitung — Prüfung läuft (noch nicht zertifiziert)',
   'privacy.title': 'Datenschutzerklärung & Google Play-Status',
   'del.title': 'Mein Konto löschen',
-  'del.subtitle': 'Endgültige Löschung Ihres NOVEXIA-Kontos und der zugehörigen personenbezogenen Daten.',
+  'del.subtitle': 'Endgültige Löschung Ihres CRYPTOSCAN IA SIGNAL TRADING-Kontos und der zugehörigen personenbezogenen Daten.',
   'del.openBtn': 'Mein Konto endgültig löschen',
   'del.confirmWord': 'DELETE',
   'del.confirmLabel': 'Geben Sie DELETE ein, um diesen unwiderruflichen Vorgang zu bestätigen:',
   'del.reasonPh': 'Grund (optional)…',
   'del.submitBtn': 'Endgültige Löschung bestätigen',
   'del.webTitle': 'Antrag auf Konto- & Datenlöschung',
-  'del.webSub': 'Öffentliches Webformular ohne Anmeldung zur Beantragung der Löschung Ihres NOVEXIA-Kontos.',
+  'del.webSub': 'Öffentliches Webformular ohne Anmeldung zur Beantragung der Löschung Ihres CRYPTOSCAN IA SIGNAL TRADING-Kontos.',
   'del.webAck': 'Mir ist bewusst, dass die Löschung endgültig ist und Verlauf sowie Einstellungen verloren gehen.',
   'del.webSubmit': 'Löschantrag absenden',
   'asst.title': '24/7 Trading-KI-Assistentin',
@@ -405,9 +405,9 @@ export const de: TranslationDict = {
   'asst.errGeneric': 'KI-Antwort derzeit nicht möglich. Bitte erneut versuchen.',
   'chart.aiVisuals': 'KI-Visuals',
   'net.titleOffline': 'Internetverbindung unterbrochen',
-  'net.descOffline': 'Prüfen Sie WLAN oder mobile Daten. NOVEXIA verbindet sich automatisch neu, sobald das Netz zurückkehrt.',
+  'net.descOffline': 'Prüfen Sie WLAN oder mobile Daten. CRYPTOSCAN IA SIGNAL TRADING verbindet sich automatisch neu, sobald das Netz zurückkehrt.',
   'net.titleUnreachable': 'Server vorübergehend nicht erreichbar',
-  'net.descUnreachable': 'Der NOVEXIA-Server ist derzeit nicht erreichbar. Automatische Wiederverbindung läuft.',
+  'net.descUnreachable': 'Der CRYPTOSCAN IA SIGNAL TRADING-Server ist derzeit nicht erreichbar. Automatische Wiederverbindung läuft.',
   'net.titleTimeout': 'Zeitüberschreitung der Verbindung',
   'net.descTimeout': 'Der Server antwortet langsamer als erwartet. Bitte versuchen Sie es gleich erneut.',
   'net.titleAuthGate': 'Inkompatibles Server-Gateway',

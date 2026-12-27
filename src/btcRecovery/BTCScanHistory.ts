@@ -124,7 +124,7 @@ export class BTCScanHistory {
     sheet.className = 'novexia-btc-print-sheet';
     sheet.innerHTML = `
       <div style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 24px; color: #052e16; background: #ffffff;">
-        <h1 style="margin: 0 0 4px; font-size: 20px;">NOVEXIA BTC RECOVERY AI — SCAN HISTORY</h1>
+        <h1 style="margin: 0 0 4px; font-size: 20px;">CRYPTOSCAN BTC RECOVERY AI — SCAN HISTORY</h1>
         <p style="margin: 0 0 16px; font-size: 11px; color: #475569;">Exporté le ${escapeHtml(new Date().toISOString())} · Données publiques uniquement (aucune clé privée).</p>
         <table style="width: 100%; border-collapse: collapse; font-size: 10px;">
           <thead>

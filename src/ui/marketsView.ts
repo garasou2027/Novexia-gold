@@ -254,7 +254,7 @@ export class MarketsViewController {
     const titleBox = el('div', 'space-y-1');
     titleBox.append(
       el('p', 'text-[10px] font-mono uppercase tracking-[0.18em] text-[#F0D98A]', 'Analyse Multi-Actifs · Données Réelles'),
-      el('h1', 'font-[Manrope] text-xl sm:text-2xl font-extrabold text-white', 'NOVEXIA MULTI-MARCHÉS'),
+      el('h1', 'font-[Manrope] text-xl sm:text-2xl font-extrabold text-white', 'CRYPTOSCAN IA SIGNAL TRADING MULTI-MARCHÉS'),
       el(
         'p',
         'text-xs text-[#94A3B8]',

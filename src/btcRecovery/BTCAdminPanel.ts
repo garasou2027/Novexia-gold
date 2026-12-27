@@ -61,7 +61,7 @@ export class BTCAdminPanel {
           <div class="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-500/20 pb-3">
             <div>
               <div class="text-xs font-black tracking-[0.2em] text-emerald-300 uppercase">BTC RECOVERY CONTROL CENTER</div>
-              <p class="mt-0.5 text-[11px] text-slate-400">Contrôle autonome du module NOVEXIA BTC RECOVERY AI (séparé du moteur XAUUSD).</p>
+              <p class="mt-0.5 text-[11px] text-slate-400">Contrôle autonome du module CRYPTOSCAN BTC RECOVERY AI (séparé du moteur XAUUSD).</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button type="button" data-action="test-apis" ${testing ? 'disabled' : ''} class="rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50">

@@ -102,7 +102,7 @@ export function renderNetworkErrorScreen(options: NetworkErrorScreenOptions): HT
   );
   brand.append(
     logo,
-    el('span', 'font-[Manrope] font-extrabold text-sm tracking-[0.06em] text-white', 'NOVEXIA GOLD IA'),
+    el('span', 'font-[Manrope] font-extrabold text-sm tracking-[0.06em] text-white', 'CRYPTOSCAN IA SIGNAL TRADING'),
   );
   header.append(brand, createLanguageSelector());
   page.appendChild(header);
@@ -150,7 +150,7 @@ export function renderNetworkErrorScreen(options: NetworkErrorScreenOptions): HT
   const footer = el(
     'footer',
     'w-full max-w-4xl mx-auto text-center text-[11px] text-[#475569]',
-    '© NOVEXIA — AI Trading & Digital Finance',
+    '© CRYPTOSCAN IA SIGNAL TRADING — AI Trading & Digital Finance',
   );
   page.appendChild(footer);
 

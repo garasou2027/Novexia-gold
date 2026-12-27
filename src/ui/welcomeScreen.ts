@@ -98,7 +98,7 @@ export function renderWelcomeScreen(options: {
   mods.append(
     modCard('XAUUSD AI Engine', 'Live Twelve Data feed & multi-timeframe analysis.'),
     modCard('Crypto Spot Scanner', 'Live Binance public pairs & BUY/SELL/WAIT signals.'),
-    modCard('NOVEXIA Wallet', 'Non-custodial TRON TRC20 (Nile testnet).'),
+    modCard('CRYPTOSCAN IA Wallet', 'Non-custodial TRON TRC20 (Nile testnet).'),
   );
 
   // Actions

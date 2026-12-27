@@ -27,16 +27,16 @@ export function renderLandingPage(options: {
   const mark = el(
     'div',
     'w-8 h-8 rounded-lg bg-gradient-to-br from-[#F4DF8F] via-[#D4AF37] to-[#8C6B14] flex items-center justify-center text-[#06080D] font-extrabold text-sm shadow-lg shadow-[#D4AF37]/25 shrink-0',
-    'N',
+    'C',
   );
   const brandText = el('div', 'flex flex-col leading-none min-w-0');
-  const brandTitle = el('span', 'font-[Manrope] font-extrabold tracking-[0.06em] sm:tracking-[0.08em] text-sm sm:text-base text-white whitespace-nowrap');
-  const titleFull = el('span', 'hidden sm:inline', 'NOVEXIA GOLD IA');
-  const titleShort = el('span', 'sm:hidden', 'NOVEXIA');
+  const brandTitle = el('span', 'font-[Manrope] font-extrabold tracking-[0.04em] sm:tracking-[0.06em] text-xs lg:text-sm text-white whitespace-nowrap');
+  const titleFull = el('span', 'hidden sm:inline', 'CRYPTOSCAN IA SIGNAL TRADING');
+  const titleShort = el('span', 'sm:hidden', 'CRYPTOSCAN IA');
   brandTitle.append(titleFull, titleShort);
   brandText.append(
     brandTitle,
-    el('span', 'text-[9px] sm:text-[10px] tracking-[0.14em] sm:tracking-[0.18em] uppercase text-[#F0D98A] whitespace-nowrap', 'XAUUSD'),
+    el('span', 'text-[9px] sm:text-[10px] tracking-[0.14em] sm:tracking-[0.18em] uppercase text-[#F0D98A] whitespace-nowrap', 'XAUUSD · BTC'),
   );
   brand.append(mark, brandText);
 
@@ -127,7 +127,7 @@ export function renderLandingPage(options: {
     el(
       'h1',
       'font-[Manrope] text-3xl sm:text-5xl xl:text-[56px] font-extrabold tracking-tight leading-[1.08] text-white',
-      'NOVEXIA GOLD IA PREMIUM',
+      'CRYPTOSCAN IA SIGNAL TRADING PREMIUM',
     ),
     el(
       'p',
@@ -315,7 +315,7 @@ export function renderLandingPage(options: {
   const apkTitles = el('div', '');
   apkTitles.append(
     el('p', 'text-[10px] font-semibold tracking-[0.16em] uppercase text-[#F0D98A]', t('dl.apkEyebrow')),
-    el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', 'NOVEXIA APK'),
+    el('h3', 'font-[Manrope] text-lg sm:text-xl font-extrabold text-white', 'CRYPTOSCAN IA APK'),
   );
   apkTitleWrap.appendChild(apkTitles);
 
@@ -586,7 +586,7 @@ export function renderLandingPage(options: {
   aiSec.appendChild(aiBox);
   root.appendChild(aiSec);
 
-  // ── Pricing Section (NOVEXIA GOLD IA PREMIUM · 25 USDT / 30 Days) ──
+  // ── Pricing Section (CRYPTOSCAN IA SIGNAL TRADING PREMIUM · 25 USDT / 30 Days) ──
   const pricing = el('section', 'px-4 sm:px-8 py-16 max-w-4xl w-full mx-auto border-t border-white/[0.06]');
   pricing.id = 'pricing';
   const priceCard = el(
@@ -596,7 +596,7 @@ export function renderLandingPage(options: {
   if (paymentsEnabled) {
     priceCard.append(
       el('p', 'text-xs font-semibold tracking-[0.2em] uppercase text-[#F0D98A] mb-3', 'PREMIUM SUBSCRIPTION'),
-      el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-extrabold text-white', 'NOVEXIA GOLD IA PREMIUM'),
+      el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-extrabold text-white', 'CRYPTOSCAN IA SIGNAL TRADING PREMIUM'),
       el('p', 'text-sm text-[#CBD5E1] mt-2', 'Unlock professional XAUUSD AI signals.'),
     );
     const priceLine = el('div', 'flex items-baseline justify-center gap-2.5 mt-6 mb-2');
@@ -657,7 +657,7 @@ export function renderLandingPage(options: {
     priceCard.className = 'rounded-3xl border border-[#10B981]/45 bg-gradient-to-b from-[#0D1A16] to-[#090B11] p-8 sm:p-10 text-center shadow-2xl shadow-[#10B981]/10';
     priceCard.append(
       el('p', 'text-xs font-semibold tracking-[0.2em] uppercase text-[#6EE7B7] mb-3', 'MODE GRATUIT ACTIF'),
-      el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-extrabold text-white', 'NOVEXIA GOLD IA — 100 % GRATUIT'),
+      el('h2', 'font-[Manrope] text-2xl sm:text-4xl font-extrabold text-white', 'CRYPTOSCAN IA SIGNAL TRADING — 100 % GRATUIT'),
       el('p', 'text-sm text-[#CBD5E1] mt-2', 'Le paiement est temporairement désactivé : profitez gratuitement de tous les signaux IA XAUUSD et du tableau de bord.'),
     );
     const freePriceLine = el('div', 'flex items-baseline justify-center gap-2.5 mt-6 mb-2');

@@ -1476,7 +1476,7 @@ export class AdminPanelController {
                 await saasApi.reviewAdminManualRequest(r.id, 'APPROVE', reasonIn.value.trim());
                 this.message = {
                   kind: 'ok',
-                  text: `Payment approved. NOVEXIA GOLD IA PREMIUM (30 days) activated for ${r.userEmail}.`,
+                  text: `Payment approved. CRYPTOSCAN IA SIGNAL TRADING PREMIUM (30 days) activated for ${r.userEmail}.`,
                 };
                 await this.refreshData();
                 this.render();

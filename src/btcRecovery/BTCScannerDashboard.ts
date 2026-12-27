@@ -152,7 +152,7 @@ export class BTCScannerDashboard {
       {
         step: '[00]',
         stage: 'init',
-        message: 'Initialisation du flux SSE réel vers NOVEXIA BTC Engine…',
+        message: 'Initialisation du flux SSE réel vers CRYPTOSCAN BTC Engine…',
         progress: 4,
         status: 'running',
         timestampUtc: new Date().toISOString(),
@@ -387,7 +387,7 @@ export class BTCScannerDashboard {
       <div class="space-y-3">
         <div class="text-center">
           <div class="text-xs sm:text-sm font-black tracking-[0.2em] text-emerald-300 drop-shadow-[0_0_8px_rgba(16,185,129,0.7)]">
-            NOVEXIA BTC BLOCKCHAIN SCANNER
+            CRYPTOSCAN BTC BLOCKCHAIN SCANNER
           </div>
           <div class="text-[10px] tracking-[0.12em] text-emerald-100/60">
             Advanced Bitcoin Intelligence &amp; Recovery Laboratory
@@ -491,7 +491,7 @@ export class BTCScannerDashboard {
     }
 
     const triggerHtml = `
-      <button type="button" data-action="open-lab" class="fixed top-[72px] right-3 sm:top-[76px] sm:right-4 z-[85] flex items-center gap-2 rounded-lg border border-emerald-300/85 bg-[#01140b]/95 px-3 py-2 text-[11px] font-black tracking-[0.14em] text-emerald-300 shadow-[0_0_20px_rgba(16,185,129,0.55)] hover:bg-[#022414] hover:text-emerald-100 transition cursor-pointer ${this.reducedAnimations ? '' : 'btc-btn-neon'}" aria-label="Ouvrir NOVEXIA BTC RECOVERY AI">
+      <button type="button" data-action="open-lab" class="fixed top-[106px] right-3 sm:top-[76px] sm:right-4 z-[85] flex items-center gap-2 rounded-lg border border-emerald-300/85 bg-[#01140b]/95 px-3 py-2 text-[11px] font-black tracking-[0.14em] text-emerald-300 shadow-[0_0_20px_rgba(16,185,129,0.55)] hover:bg-[#022414] hover:text-emerald-100 transition cursor-pointer ${this.reducedAnimations ? '' : 'btc-btn-neon'}" aria-label="Ouvrir CRYPTOSCAN BTC RECOVERY AI">
         <span class="h-2 w-2 rounded-full bg-emerald-300 ${this.reducedAnimations ? '' : 'animate-pulse'} shadow-[0_0_8px_#34d399]"></span>
         <span>BTC AI SCANNER</span>
       </button>
@@ -511,7 +511,7 @@ export class BTCScannerDashboard {
     if (this.isMinimized) {
       this.stopMatrix();
       this.root.innerHTML = `
-        <div class="fixed top-[72px] right-3 sm:top-[76px] sm:right-4 z-[90] flex items-center gap-2 rounded-lg border border-emerald-300 bg-[#01120a]/95 px-3 py-2 shadow-[0_0_20px_rgba(16,185,129,0.5)]">
+        <div class="fixed top-[106px] right-3 sm:top-[76px] sm:right-4 z-[90] flex items-center gap-2 rounded-lg border border-emerald-300 bg-[#01120a]/95 px-3 py-2 shadow-[0_0_20px_rgba(16,185,129,0.5)]">
           <span class="h-2 w-2 rounded-full bg-emerald-300 ${this.scanning ? 'animate-pulse' : ''}"></span>
           <button type="button" data-action="restore" class="text-[11px] font-black tracking-[0.14em] text-emerald-200 cursor-pointer">
             BTC AI SCANNER ${this.scanning ? `(${this.progress}%)` : ''}
@@ -543,7 +543,7 @@ export class BTCScannerDashboard {
           <div class="min-w-0">
             <div class="flex items-center gap-1.5">
               <span class="h-2 w-2 rounded-full bg-emerald-300 shadow-[0_0_8px_#34d399]"></span>
-              <span class="truncate text-[11px] font-black tracking-[0.16em] text-emerald-300">NOVEXIA BTC RECOVERY AI</span>
+              <span class="truncate text-[11px] font-black tracking-[0.16em] text-emerald-300">CRYPTOSCAN BTC RECOVERY AI</span>
             </div>
             <div class="text-[9px] font-mono text-emerald-200/55">Cybersecurity &amp; Public Blockchain Lab</div>
           </div>

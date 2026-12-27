@@ -127,7 +127,7 @@ export class QuantDashboardController {
       );
     }
     titleBox.appendChild(badgeRow);
-    titleBox.appendChild(el('h1', 'text-xl sm:text-2xl font-bold text-[#F6F0DC] tracking-tight', 'NOVEXIA Quant Intelligence V2.0'));
+    titleBox.appendChild(el('h1', 'text-xl sm:text-2xl font-bold text-[#F6F0DC] tracking-tight', 'CRYPTOSCAN IA SIGNAL TRADING Quant V2.0'));
     titleBox.appendChild(
       el('p', 'text-xs sm:text-sm text-[#9CA6B8]', 'Multi-timeframe quantitative analysis, non-repainting structure, macro risk shield & validated backtesting — zero fabricated data.'),
     );
