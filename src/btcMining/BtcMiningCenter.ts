@@ -3,6 +3,7 @@ import {
   computeAsicProfitability,
   type ProfitabilityCurrency,
 } from './profitabilityCalc.ts';
+import { MobileMinerDashboard } from './MobileMinerDashboard.ts';
 
 interface MinerRecord {
   id: string;
@@ -177,6 +178,7 @@ export class BtcMiningCenter {
   private walletInput = '';
   private editingWallet = false;
   private provingId: string | null = null;
+  private mobileMinerDash: MobileMinerDashboard | null = null;
 
   // Profitability calculator inputs (strictly user-provided — never faked!)
   private calcHashrateThs = '';
@@ -995,11 +997,18 @@ export class BtcMiningCenter {
 
         ${this.renderEngineCircle(connectedCount, totalHashrate)}
         ${this.renderFreePoolSection()}
+        <div data-role="mobile-miner-host"></div>
         ${this.renderPoolMonitor(connectedCount, minPayout)}
         ${this.renderProfitabilityCard()}
         ${this.isAdmin && this.adminConfig ? this.renderAdminSections() : ''}
       </div>
     `;
+
+    this.mobileMinerDash?.dispose();
+    const mmHost = this.host.querySelector('[data-role="mobile-miner-host"]') as HTMLElement | null;
+    if (mmHost) {
+      this.mobileMinerDash = new MobileMinerDashboard(mmHost, { isAdmin: this.isAdmin });
+    }
 
     this.host.querySelector('[data-action="close-panel"]')?.addEventListener('click', () => this.onClose?.());
     this.host.querySelector('[data-action="refresh-price"]')?.addEventListener('click', () => void this.refreshBtcPrice());
@@ -1165,6 +1174,8 @@ export class BtcMiningCenter {
 
   dispose(): void {
     this.disposed = true;
+    this.mobileMinerDash?.dispose();
+    this.mobileMinerDash = null;
     this.host.innerHTML = '';
   }
 }

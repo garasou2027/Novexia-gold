@@ -13,6 +13,7 @@ import {
 } from './freePoolService.ts';
 import { classifyPriceFreshness } from './btcPriceService.ts';
 import { computeAsicProfitability } from '../../src/btcMining/profitabilityCalc.ts';
+import { MobileMinerStore } from './mobileMinerStore.ts';
 
 const VALID_MAINNET_LEGACY = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
 const VALID_MAINNET_P2SH = '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy';
@@ -298,4 +299,69 @@ test('computeAsicProfitability auto-derives watts, detects unit inconsistency, a
     btcPriceStatus: 'LIVE',
   });
   assert.equal(neg.validationErrors.length, 4);
+});
+
+test('MobileMinerStore enforces hashed pairing tokens, hard safety locks, and ENGINE OFFLINE expiry', () => {
+  const store = new MobileMinerStore();
+  assert.equal(store.getView().engineState, 'ENGINE OFFLINE');
+  assert.equal(store.verifyToken('invalid'), false);
+
+  const created = store.generatePairingToken();
+  assert.ok(created.token.startsWith('nxm_'));
+  assert.equal(store.verifyToken(created.token), true);
+  assert.equal(store.verifyToken('nxm_wrong'), false);
+
+  // Hard safety clamping
+  const updated = store.updateSettings({
+    threads: 16,
+    dutyCyclePct: 100,
+    maxSessionSec: 99999,
+    maxBatteryTempC: 65,
+    minBatteryPct: 1,
+    workerName: 'phone 01!@#',
+  });
+  assert.equal(updated.threads, 2);
+  assert.equal(updated.dutyCyclePct, 70);
+  assert.equal(updated.maxSessionSec, 1800);
+  assert.equal(updated.maxBatteryTempC, 44);
+  assert.equal(updated.minBatteryPct, 15);
+  assert.equal(updated.autoStopOnThermalSevere, true);
+  assert.equal(updated.allowAutoStartOnBoot, false);
+  assert.equal(updated.workerName, 'phone01');
+
+  // Fresh telemetry shows RUNNING
+  const rec = store.recordTelemetry({
+    engineState: 'RUNNING',
+    stratumState: 'STRATUM_AUTHORIZED',
+    poolUrl: 'stratum+tls://public-pool.io:4333',
+    workerName: 'phone01',
+    hashrateHps: 12000,
+    hashesDone: 24000,
+    sharesSubmitted: 0,
+    sharesAccepted: 0,
+    sharesRejected: 0,
+    batteryTempC: 34.5,
+    batteryPct: 82,
+    thermalStatus: 'NONE',
+    cpuLoadPct: 25,
+    threads: 1,
+    dutyCyclePct: 25,
+    sessionSeconds: 2,
+    stopReason: null,
+  });
+  assert.equal(rec.stopRequested, false);
+  assert.equal(store.getView().engineState, 'RUNNING');
+
+  // Stale heartbeat (> 15s) strictly drops to ENGINE OFFLINE
+  assert.equal(store.getView(Date.now() + 20_000).engineState, 'ENGINE OFFLINE');
+
+  // Admin STOP marks offline immediately
+  store.requestStop();
+  assert.equal(store.getView().engineState, 'ENGINE OFFLINE');
+  assert.equal(store.getView().stopRequested, true);
+
+  // Revoke clears pairing
+  store.revokePairingToken();
+  assert.equal(store.verifyToken(created.token), false);
+  assert.equal(store.getView().pairingConfigured, false);
 });

@@ -1,3 +1,4 @@
+import tls from 'node:tls';
 import { Router } from 'express';
 import {
   BlockchainApiService,
@@ -14,6 +15,7 @@ import {
   type FreePoolId,
 } from '../btcMining/freePoolService.ts';
 import { fetchLiveBtcPriceSnapshot } from '../btcMining/btcPriceService.ts';
+import { mobileMinerStore } from '../btcMining/mobileMinerStore.ts';
 import { btcEarnStore } from '../btcEarn/btcEarnStore.ts';
 import {
   extractAuthContext,
@@ -41,6 +43,83 @@ function parseStratumTarget(poolServerUrl: string): { host: string; port: number
   const port = Number(match[2]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   return { host: match[1], port };
+}
+
+function probePublicPoolStratumTls(timeoutMs = 5000): Promise<{
+  ok: boolean;
+  host: string;
+  port: number;
+  tlsProtocol: string | null;
+  certAuthorized: boolean;
+  extranonce1Hex: string | null;
+  extranonce2Size: number | null;
+  latencyMs: number;
+  error: string | null;
+  checkedAtUtc: string;
+}> {
+  const host = 'public-pool.io';
+  const port = 4333;
+  const started = Date.now();
+  return new Promise((resolve) => {
+    let settled = false;
+    let buf = '';
+    const finish = (patch: Partial<{
+      ok: boolean;
+      tlsProtocol: string | null;
+      certAuthorized: boolean;
+      extranonce1Hex: string | null;
+      extranonce2Size: number | null;
+      error: string | null;
+    }>, sock?: tls.TLSSocket) => {
+      if (settled) return;
+      settled = true;
+      try { sock?.destroy(); } catch { /* ignore */ }
+      resolve({
+        ok: Boolean(patch.ok),
+        host,
+        port,
+        tlsProtocol: patch.tlsProtocol ?? null,
+        certAuthorized: Boolean(patch.certAuthorized),
+        extranonce1Hex: patch.extranonce1Hex ?? null,
+        extranonce2Size: patch.extranonce2Size ?? null,
+        latencyMs: Date.now() - started,
+        error: patch.error ?? null,
+        checkedAtUtc: new Date().toISOString(),
+      });
+    };
+
+    const sock = tls.connect({ host, port, servername: host, timeout: timeoutMs }, () => {
+      sock.write(
+        `${JSON.stringify({ id: 1, method: 'mining.subscribe', params: ['novexia-tls-probe/1.0'] })}\n`,
+      );
+    });
+    sock.setEncoding('utf8');
+    sock.on('data', (chunk) => {
+      buf += chunk;
+      const idx = buf.indexOf('\n');
+      if (idx === -1) return;
+      const line = buf.slice(0, idx).trim();
+      try {
+        const parsed = JSON.parse(line) as { result?: unknown[]; error?: unknown };
+        if (parsed.error || !Array.isArray(parsed.result) || parsed.result.length < 3) {
+          finish({ ok: false, tlsProtocol: sock.getProtocol(), certAuthorized: sock.authorized, error: 'Réponse Stratum mining.subscribe invalide.' }, sock);
+          return;
+        }
+        finish({
+          ok: true,
+          tlsProtocol: sock.getProtocol(),
+          certAuthorized: sock.authorized,
+          extranonce1Hex: typeof parsed.result[1] === 'string' ? parsed.result[1] : null,
+          extranonce2Size: typeof parsed.result[2] === 'number' ? parsed.result[2] : null,
+          error: null,
+        }, sock);
+      } catch {
+        finish({ ok: false, tlsProtocol: sock.getProtocol(), certAuthorized: sock.authorized, error: 'JSON Stratum illisible.' }, sock);
+      }
+    });
+    sock.on('timeout', () => finish({ ok: false, error: `Délai TLS dépassé (${timeoutMs}ms)` }, sock));
+    sock.on('error', (err) => finish({ ok: false, error: err.message || 'Erreur TLS Stratum' }, sock));
+  });
 }
 
 async function fetchPublicWalletSnapshot(api: BlockchainApiService, address: string) {
@@ -515,6 +594,96 @@ export function createBtcMiningRouter(options: { store?: BtcMiningStore; api?: B
         ? 'Port TCP pool joignable. Aucun worker/share n’est inventé sans API authentifiée du pool.'
         : 'Impossible de joindre le serveur configuré.',
     });
+  });
+
+  // --- NOVEXIA BTC MOBILE MINER (native Android companion telemetry bridge) ---
+  router.get('/mobile-miner/status', requireActivePremium, (req, res) => {
+    const auth = getReqAuth(req)!;
+    const isAdmin = auth.user.role === 'ADMIN';
+    const view = mobileMinerStore.getView();
+    if (!isAdmin) {
+      res.json({
+        engineState: view.engineState,
+        online: view.online,
+        poolEndpoint: view.poolEndpoint,
+        settings: view.settings,
+        telemetry: view.telemetry,
+        benchmarkReference: view.benchmarkReference,
+        pairingConfigured: view.pairingConfigured,
+      });
+      return;
+    }
+    res.json(view);
+  });
+
+  // Authenticated by revocable pairing token ONLY (never private keys or user password)
+  router.post('/mobile-miner/telemetry', (req, res) => {
+    const rawToken = String(req.headers['x-novexia-miner-token'] ?? '').trim();
+    if (!mobileMinerStore.verifyToken(rawToken)) {
+      res.status(401).json({
+        error: 'INVALID_MINER_TOKEN',
+        message: 'Jeton compagnon Android invalide ou révoqué.',
+      });
+      return;
+    }
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = mobileMinerStore.recordTelemetry({
+      engineState: b.engineState,
+      stratumState: b.stratumState,
+      poolUrl: b.poolUrl,
+      workerName: b.workerName,
+      hashrateHps: b.hashrateHps,
+      hashesDone: b.hashesDone,
+      sharesSubmitted: b.sharesSubmitted,
+      sharesAccepted: b.sharesAccepted,
+      sharesRejected: b.sharesRejected,
+      batteryTempC: b.batteryTempC,
+      batteryPct: b.batteryPct,
+      thermalStatus: b.thermalStatus,
+      cpuLoadPct: b.cpuLoadPct,
+      threads: b.threads,
+      dutyCyclePct: b.dutyCyclePct,
+      sessionSeconds: b.sessionSeconds,
+      stopReason: b.stopReason ?? null,
+    });
+    res.json({ ok: true, stopRequested: result.stopRequested });
+  });
+
+  router.post('/admin/mobile-miner/token', requireAdmin, (_req, res) => {
+    const created = mobileMinerStore.generatePairingToken();
+    res.status(201).json({
+      token: created.token,
+      createdAtUtc: created.createdAtUtc,
+      note: 'Copiez ce jeton une seule fois dans le compagnon Android. Aucun mot de passe ni clé privée n’est requis.',
+    });
+  });
+
+  router.delete('/admin/mobile-miner/token', requireAdmin, (_req, res) => {
+    mobileMinerStore.revokePairingToken();
+    res.json({ ok: true, view: mobileMinerStore.getView() });
+  });
+
+  router.put('/admin/mobile-miner/settings', requireAdmin, (req, res) => {
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const settings = mobileMinerStore.updateSettings({
+      threads: b.threads !== undefined ? Number(b.threads) : undefined,
+      dutyCyclePct: b.dutyCyclePct !== undefined ? Number(b.dutyCyclePct) : undefined,
+      maxSessionSec: b.maxSessionSec !== undefined ? Number(b.maxSessionSec) : undefined,
+      maxBatteryTempC: b.maxBatteryTempC !== undefined ? Number(b.maxBatteryTempC) : undefined,
+      minBatteryPct: b.minBatteryPct !== undefined ? Number(b.minBatteryPct) : undefined,
+      workerName: typeof b.workerName === 'string' ? b.workerName : undefined,
+    });
+    res.json({ settings, view: mobileMinerStore.getView() });
+  });
+
+  router.post('/admin/mobile-miner/stop', requireAdmin, (_req, res) => {
+    mobileMinerStore.requestStop();
+    res.json({ ok: true, view: mobileMinerStore.getView() });
+  });
+
+  router.get('/admin/mobile-miner/tls-probe', requireAdmin, async (_req, res) => {
+    const probe = await probePublicPoolStratumTls(5000);
+    res.json(probe);
   });
 
   return router;
