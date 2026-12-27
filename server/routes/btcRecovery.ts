@@ -23,7 +23,13 @@ import {
 import { btcConfigStore, type BtcConfigStore } from '../btcRecovery/btcConfigStore.ts';
 import { isValidTxid, validateBitcoinAddress } from '../btcRecovery/btcValidator.ts';
 import { explainBitcoinAnalysisWithGemini } from '../btcRecovery/geminiBlockchainAssistant.ts';
-import { getReqAuth, requireAdmin } from '../saas/authMiddleware.ts';
+import {
+  extractAuthContext,
+  getReqAuth,
+  requireActivePremium,
+  requireAdmin,
+} from '../saas/authMiddleware.ts';
+import { saasStore } from '../saas/store.ts';
 
 interface RateBucket {
   timestamps: number[];
@@ -385,18 +391,27 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
   const checkRateLimit = createRateLimiter(() => store.getConfig().rateLimitPerMinute);
 
   const ensureScannerAllowed = (req: Request, res: Response): boolean => {
+    const auth = getReqAuth(req);
+    const isAdmin = auth?.user.role === 'ADMIN';
     const cfg = store.getConfig();
     if (!cfg.moduleEnabled) {
       res.status(503).json({
         error: 'MODULE_DISABLED',
-        message: 'Le module NOVEXIA BTC RECOVERY AI est temporairement désactivé par l’administrateur.',
+        message: 'Le module BTC AI SCANNER est temporairement désactivé par l’administrateur.',
       });
       return false;
     }
-    if (!cfg.clientAccessEnabled || !cfg.scannerEnabled) {
+    if (!cfg.scannerEnabled) {
       res.status(503).json({
         error: 'SCANNER_DISABLED',
         message: 'Le scanner blockchain BTC est actuellement désactivé par l’administrateur.',
+      });
+      return false;
+    }
+    if (!isAdmin && !cfg.clientAccessEnabled) {
+      res.status(403).json({
+        error: 'CLIENT_ACCESS_DISABLED',
+        message: 'L’accès client au BTC AI SCANNER est désactivé par l’administrateur.',
       });
       return false;
     }
@@ -413,11 +428,22 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
     return true;
   };
 
-  // Public status endpoint
-  router.get('/status', (_req, res) => {
+  // Session-aware status endpoint (never leaks sensitive data; computes real access server-side)
+  router.get('/status', (req, res) => {
     const cfg = store.getConfig();
     const stats = store.getStats();
-    const dto: BtcPublicStatusDto = {
+    const auth = extractAuthContext(req);
+    const isAdmin = auth?.user.role === 'ADMIN';
+    const hasCommercialAccess =
+      Boolean(auth) &&
+      (isAdmin || !saasStore.isPaymentsEnabled() || Boolean(auth?.subscription.isPremiumActive));
+    const allowed =
+      hasCommercialAccess &&
+      cfg.moduleEnabled &&
+      cfg.scannerEnabled &&
+      (isAdmin || cfg.clientAccessEnabled);
+
+    const dto: BtcPublicStatusDto & { allowed: boolean; isAdmin: boolean } = {
       moduleEnabled: cfg.moduleEnabled,
       scannerEnabled: cfg.scannerEnabled,
       recoveryAssistantEnabled: cfg.recoveryAssistantEnabled,
@@ -426,12 +452,14 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
       primaryApi: BLOCKSTREAM_API_BASE,
       secondaryApi: MEMPOOL_API_BASE,
       apiHealth: stats.apiHealth,
+      allowed,
+      isAdmin: Boolean(isAdmin),
     };
     res.json(dto);
   });
 
-  // Live chain tip & BTC/USD price
-  router.get('/tip', async (req, res) => {
+  // Live chain tip & BTC/USD price (server-side protected)
+  router.get('/tip', requireActivePremium, async (req, res) => {
     if (!ensureScannerAllowed(req, res)) return;
     const [bs, mp, price] = await Promise.allSettled([
       api.getTipHeight('blockstream'),
@@ -455,8 +483,8 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
     });
   });
 
-  // SSE live scan endpoint
-  router.get('/scan/:address', async (req, res) => {
+  // SSE live scan endpoint (server-side protected)
+  router.get('/scan/:address', requireActivePremium, async (req, res) => {
     if (!ensureScannerAllowed(req, res)) return;
     const rawAddr = String(req.params.address ?? '').trim();
     const validation = validateBitcoinAddress(rawAddr);
@@ -504,8 +532,8 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
     }
   });
 
-  // JSON analyze endpoint
-  router.post('/analyze', async (req, res) => {
+  // JSON analyze endpoint (server-side protected)
+  router.post('/analyze', requireActivePremium, async (req, res) => {
     if (!ensureScannerAllowed(req, res)) return;
     const rawAddr = String(req.body?.address ?? '').trim();
     const validation = validateBitcoinAddress(rawAddr);
@@ -537,8 +565,8 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
     }
   });
 
-  // Single transaction lookup
-  router.get('/tx/:txid', async (req, res) => {
+  // Single transaction lookup (server-side protected)
+  router.get('/tx/:txid', requireActivePremium, async (req, res) => {
     if (!ensureScannerAllowed(req, res)) return;
     const txid = String(req.params.txid ?? '').trim().toLowerCase();
     if (!isValidTxid(txid)) {
@@ -568,8 +596,8 @@ export function createBtcRecoveryRouter(options: CreateBtcRecoveryRouterOptions 
     }
   });
 
-  // Gemini Blockchain AI Assistant (public context only, secrets blocked)
-  router.post('/ai-explain', async (req, res) => {
+  // Gemini Blockchain AI Assistant (server-side protected, public context only, secrets blocked)
+  router.post('/ai-explain', requireActivePremium, async (req, res) => {
     const cfg = store.getConfig();
     if (!cfg.moduleEnabled || !cfg.recoveryAssistantEnabled) {
       res.status(503).json({

@@ -39,10 +39,13 @@ function getAuthHeaders(): Record<string, string> {
 export class BlockchainAPIService {
   static readonly BASE = '/api/btc-recovery';
 
-  static async getStatus(): Promise<BtcPublicStatusDto> {
-    const res = await fetch(`${this.BASE}/status`, { credentials: 'include' });
+  static async getStatus(): Promise<BtcPublicStatusDto & { allowed?: boolean; isAdmin?: boolean }> {
+    const res = await fetch(`${this.BASE}/status`, {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as BtcPublicStatusDto;
+    return (await res.json()) as BtcPublicStatusDto & { allowed?: boolean; isAdmin?: boolean };
   }
 
   static async getTip(): Promise<{
@@ -51,7 +54,10 @@ export class BlockchainAPIService {
     usdPrice: number | null;
     checkedAtUtc: string;
   }> {
-    const res = await fetch(`${this.BASE}/tip`, { credentials: 'include' });
+    const res = await fetch(`${this.BASE}/tip`, {
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       throw new Error(typeof data.message === 'string' ? data.message : 'API CONNECTION ERROR');
@@ -80,11 +86,12 @@ export class BlockchainAPIService {
 
     (async () => {
       try {
+        const authHeaders = getAuthHeaders();
         const res = await fetch(url, {
           method: 'GET',
           signal: controller.signal,
           credentials: 'include',
-          headers: { Accept: 'text/event-stream' },
+          headers: { ...authHeaders, Accept: 'text/event-stream' },
         });
         if (!res.ok) {
           const errJson = (await res.json().catch(() => ({}))) as { message?: string };

@@ -12,6 +12,10 @@ import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
 import { createGoldCoinBadge, openUnlockSignalModal } from './goldCoin.ts';
 import { renderAccountDeletionRequestView, renderPrivacyPolicyView } from './privacyAndDeletion.ts';
 import { renderNetworkErrorScreen } from './networkErrorScreen.ts';
+import { EmbeddedBtcScannerPanel } from '../btcRecovery/EmbeddedBtcScannerPanel.ts';
+import { BtcMiningCenter } from '../btcMining/BtcMiningCenter.ts';
+import { BtcEarnCenter } from '../btcEarn/BtcEarnCenter.ts';
+import { BlockchainAPIService } from '../btcRecovery/BlockchainAPIService.ts';
 import {
   isBrowserOffline,
   isConnectivityError,
@@ -108,6 +112,22 @@ export class NovexiaSaasShell {
   private activeInvoice: PaymentInvoiceDto | null = null;
   private banner: { kind: 'ok' | 'warn' | 'err'; text: string } | null = null;
   private terminalApp: NovexiaTerminalApp | null = null;
+  private activeWorkspace: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn' = 'gold';
+  private btcScannerPanel: EmbeddedBtcScannerPanel | null = null;
+  private btcMiningPanel: BtcMiningCenter | null = null;
+  private btcEarnPanel: BtcEarnCenter | null = null;
+  private btcAccess: { scanner: boolean; mining: boolean; earn: boolean; loaded: boolean } = {
+    scanner: false,
+    mining: false,
+    earn: false,
+    loaded: false,
+  };
+  private btcAccessLoading = false;
+  private workspaceBarEl: HTMLElement | null = null;
+  private readonly handleBtcConfigChanged = () => {
+    this.btcAccess.loaded = false;
+    void this.syncBtcModuleAccess();
+  };
   private readonly adminCtrl = new AdminPanelController();
   private loading = true;
   private unsubLang: (() => void) | null = null;
@@ -167,6 +187,7 @@ export class NovexiaSaasShell {
     window.addEventListener('online', this.handleOnline);
     window.addEventListener('offline', this.handleOffline);
     window.addEventListener('novexia:quota-changed', this.handleQuotaChanged);
+    window.addEventListener('novexia:btc-config-changed', this.handleBtcConfigChanged);
 
     const params = new URLSearchParams(window.location.search);
     const verifyTok = params.get('verifyToken');
@@ -315,17 +336,155 @@ export class NovexiaSaasShell {
     void this.loadPaymentState().then(() => this.render());
   }
 
+  private disposeBtcPanels(): void {
+    if (this.btcScannerPanel) {
+      this.btcScannerPanel.dispose();
+      this.btcScannerPanel = null;
+    }
+    if (this.btcMiningPanel) {
+      this.btcMiningPanel.dispose();
+      this.btcMiningPanel = null;
+    }
+    if (this.btcEarnPanel) {
+      this.btcEarnPanel.dispose();
+      this.btcEarnPanel = null;
+    }
+  }
+
+  private async syncBtcModuleAccess(): Promise<void> {
+    if (!this.session || this.btcAccessLoading) return;
+    this.btcAccessLoading = true;
+    try {
+      const headers: Record<string, string> = {};
+      try {
+        const t = localStorage.getItem('novexia_session_token');
+        if (t) headers.Authorization = `Bearer ${t}`;
+      } catch {
+        // Ignore
+      }
+      const [scanRes, minRes, earnRes] = await Promise.allSettled([
+        BlockchainAPIService.getStatus(),
+        fetch('/api/btc-mining/status', { credentials: 'include', headers }).then((r) => r.json() as Promise<{ allowed?: boolean }>),
+        fetch('/api/btc-earn/status', { credentials: 'include', headers }).then((r) => r.json() as Promise<{ allowed?: boolean }>),
+      ]);
+      const isAdmin = this.session.user.role === 'ADMIN';
+      this.btcAccess = {
+        scanner: scanRes.status === 'fulfilled' ? Boolean(scanRes.value.allowed) : isAdmin,
+        mining: minRes.status === 'fulfilled' ? Boolean(minRes.value.allowed) : isAdmin,
+        earn: earnRes.status === 'fulfilled' ? Boolean(earnRes.value.allowed) : isAdmin,
+        loaded: true,
+      };
+      if (
+        (this.activeWorkspace === 'btcScanner' && !this.btcAccess.scanner) ||
+        (this.activeWorkspace === 'btcMining' && !this.btcAccess.mining) ||
+        (this.activeWorkspace === 'btcEarn' && !this.btcAccess.earn)
+      ) {
+        this.activeWorkspace = 'gold';
+        this.disposeTerminal();
+        this.render();
+        return;
+      }
+      if (this.workspaceBarEl && this.route === 'premium') {
+        const fresh = this.buildWorkspaceBar();
+        this.workspaceBarEl.replaceWith(fresh);
+        this.workspaceBarEl = fresh;
+      }
+    } finally {
+      this.btcAccessLoading = false;
+    }
+  }
+
+  private buildWorkspaceBar(): HTMLElement {
+    const bar = el(
+      'div',
+      'relative w-full max-w-full box-border bg-[#05080d] border-b border-emerald-500/20 px-3 sm:px-6 py-2 flex flex-wrap items-center gap-2 overflow-x-hidden',
+    );
+    bar.setAttribute('data-workspace-bar', '1');
+
+    const switchTo = (ws: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn') => {
+      if (this.activeWorkspace === ws) return;
+      this.activeWorkspace = ws;
+      this.disposeTerminal();
+      this.render();
+    };
+
+    const mkBtn = (label: string, ws: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn', clsActive: string, clsIdle: string, testId: string) => {
+      const b = el(
+        'button',
+        `max-w-full box-border inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-black tracking-[0.1em] border transition cursor-pointer whitespace-nowrap ${
+          this.activeWorkspace === ws ? clsActive : clsIdle
+        }`,
+        label,
+      );
+      b.type = 'button';
+      b.setAttribute('data-workspace-btn', testId);
+      b.addEventListener('click', () => switchTo(ws));
+      return b;
+    };
+
+    bar.appendChild(
+      mkBtn(
+        'GOLD AI SIGNALS',
+        'gold',
+        'border-[#D4AF37] bg-[#D4AF37]/20 text-[#F0D98A] shadow-[0_0_12px_rgba(212,175,55,0.28)]',
+        'border-white/[0.12] bg-black/50 text-[#CBD5E1] hover:border-[#D4AF37]/50 hover:text-[#F0D98A]',
+        'gold',
+      ),
+    );
+
+    if (this.btcAccess.scanner) {
+      bar.appendChild(
+        mkBtn(
+          '● BTC AI SCANNER',
+          'btcScanner',
+          'border-emerald-300 bg-emerald-500/25 text-emerald-100 shadow-[0_0_14px_rgba(16,185,129,0.45)] btc-btn-neon',
+          'border-emerald-400/60 bg-[#01140b]/90 text-emerald-300 hover:bg-[#022414] btc-btn-neon',
+          'btc-scanner',
+        ),
+      );
+    }
+
+    if (this.btcAccess.mining) {
+      bar.appendChild(
+        mkBtn(
+          'MINING CENTER',
+          'btcMining',
+          'border-[#D4AF37] bg-gradient-to-r from-emerald-500/25 to-[#D4AF37]/25 text-[#F0D98A] shadow-[0_0_12px_rgba(16,185,129,0.3)]',
+          'border-emerald-500/40 bg-[#030f0a] text-emerald-200 hover:border-[#D4AF37]/60 hover:text-[#F0D98A]',
+          'btc-mining',
+        ),
+      );
+    }
+
+    if (this.btcAccess.earn) {
+      bar.appendChild(
+        mkBtn(
+          'BTC EARN',
+          'btcEarn',
+          'border-emerald-300 bg-emerald-500/20 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.3)]',
+          'border-emerald-500/35 bg-black/60 text-emerald-300/90 hover:border-emerald-300',
+          'btc-earn',
+        ),
+      );
+    }
+
+    return bar;
+  }
+
   private disposeTerminal(): void {
+    this.disposeBtcPanels();
     if (this.terminalApp) {
       this.terminalApp.dispose();
       this.terminalApp = null;
     }
+    this.workspaceBarEl = null;
   }
 
   dispose(): void {
     window.removeEventListener('online', this.handleOnline);
     window.removeEventListener('offline', this.handleOffline);
     window.removeEventListener('novexia:quota-changed', this.handleQuotaChanged);
+    window.removeEventListener('novexia:btc-config-changed', this.handleBtcConfigChanged);
     this.clearReconnectTimer();
     if (this.goldBumpTimer !== null) {
       window.clearTimeout(this.goldBumpTimer);
@@ -955,6 +1114,8 @@ export class NovexiaSaasShell {
       setSessionToken(payload.token);
     }
     this.session = payload;
+    this.activeWorkspace = 'gold';
+    this.btcAccess = { scanner: false, mining: false, earn: false, loaded: false };
     this.activeInvoice = payload.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
     await this.loadPaymentState();
     this.startRealtimeListeners();
@@ -993,6 +1154,8 @@ export class NovexiaSaasShell {
     this.manualRequests = [];
     this.pendingAdminCount = 0;
     this.networks = [];
+    this.activeWorkspace = 'gold';
+    this.btcAccess = { scanner: false, mining: false, earn: false, loaded: false };
     this.banner = null;
     this.route = 'landing';
     adMobService.hideBanner();
@@ -1377,12 +1540,26 @@ export class NovexiaSaasShell {
       return;
     }
 
-    // Authenticated member shell (FREE, AD_FREE lifetime, ADMIN all access dashboard)
+    // Authenticated member shell (GOLD AI SIGNALS, BTC AI SCANNER, MINING CENTER, BTC EARN)
     if (this.route === 'premium' && this.canAccessPremium()) {
-      if (!this.terminalApp) {
+      if (!this.btcAccess.loaded) {
+        void this.syncBtcModuleAccess();
+      }
+      const needsMount =
+        (this.activeWorkspace === 'gold' && !this.terminalApp) ||
+        (this.activeWorkspace === 'btcScanner' && !this.btcScannerPanel) ||
+        (this.activeWorkspace === 'btcMining' && !this.btcMiningPanel) ||
+        (this.activeWorkspace === 'btcEarn' && !this.btcEarnPanel);
+
+      if (needsMount) {
+        this.disposeTerminal();
         this.root.replaceChildren();
-        const shell = el('div', 'min-h-screen flex flex-col bg-[#0B0E14]');
+        const shell = el('div', 'min-h-screen flex flex-col bg-[#0B0E14] w-full max-w-full box-border overflow-x-hidden');
         shell.appendChild(this.renderMemberBar('premium'));
+
+        const workspaceBar = this.buildWorkspaceBar();
+        this.workspaceBarEl = workspaceBar;
+        shell.appendChild(workspaceBar);
 
         const quotaBar = this.buildMainQuotaBar();
         this.quotaBarEl = quotaBar;
@@ -1394,12 +1571,34 @@ export class NovexiaSaasShell {
         if (b) bannerSlot.appendChild(b);
         shell.appendChild(bannerSlot);
 
-        const appHost = el('div', 'flex-1 min-h-0');
+        const appHost = el('div', 'flex-1 min-h-0 w-full max-w-full box-border overflow-x-hidden');
         shell.appendChild(appHost);
         this.root.appendChild(shell);
 
-        this.terminalApp = new NovexiaTerminalApp(appHost);
-        void this.terminalApp.mount();
+        const backToGold = () => {
+          this.activeWorkspace = 'gold';
+          this.disposeTerminal();
+          this.render();
+        };
+
+        if (this.activeWorkspace === 'btcScanner' && this.btcAccess.scanner) {
+          this.btcScannerPanel = new EmbeddedBtcScannerPanel(appHost, { onClose: backToGold });
+        } else if (this.activeWorkspace === 'btcMining' && this.btcAccess.mining) {
+          this.btcMiningPanel = new BtcMiningCenter(appHost, {
+            isAdmin: this.session!.user.role === 'ADMIN',
+            onClose: backToGold,
+          });
+        } else if (this.activeWorkspace === 'btcEarn' && this.btcAccess.earn) {
+          this.btcEarnPanel = new BtcEarnCenter(appHost, {
+            isAdmin: this.session!.user.role === 'ADMIN',
+            onClose: backToGold,
+          });
+        } else {
+          this.activeWorkspace = 'gold';
+          this.terminalApp = new NovexiaTerminalApp(appHost);
+          void this.terminalApp.mount();
+        }
+
         this.syncAdPolicy();
         if (!this.isAdFreeOrAdmin()) {
           adMobService.syncBanner('dashboard_bottom');

@@ -16,6 +16,8 @@ import { createUpdatesRouter } from './server/routes/updates.ts';
 import { createWalletRouter } from './server/routes/wallet.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
 import { createBtcRecoveryRouter } from './server/routes/btcRecovery.ts';
+import { createBtcMiningRouter } from './server/routes/btcMining.ts';
+import { createBtcEarnRouter } from './server/routes/btcEarn.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -40,6 +42,8 @@ app.use('/api/binance', binanceRouter);
 const { router: walletRouter } = createWalletRouter();
 app.use('/api/wallet', walletRouter);
 app.use('/api/btc-recovery', createBtcRecoveryRouter());
+app.use('/api/btc-mining', createBtcMiningRouter());
+app.use('/api/btc-earn', createBtcEarnRouter());
 app.use('/api/updates', createUpdatesRouter());
 app.use('/api/markets', createMarketsRouter(config, registry));
 app.use('/api', apiNotFoundHandler);

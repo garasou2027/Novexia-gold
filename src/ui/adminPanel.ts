@@ -3,6 +3,8 @@ import { mountWalletAdminMonitorPanel } from './walletView.ts';
 import { mountAdminUpdatesPanel } from './updateUi.ts';
 import { QuantDashboardController } from './quantDashboard.ts';
 import { BTCAdminPanel } from '../btcRecovery/BTCAdminPanel.ts';
+import { BtcMiningAdminTab } from '../btcMining/BtcMiningAdminTab.ts';
+import { BtcEarnAdminTab } from '../btcEarn/BtcEarnAdminTab.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import {
@@ -37,7 +39,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -326,6 +328,8 @@ export class AdminPanelController {
       { id: 'walletMonitor', label: 'TRON WALLET MONITOR' },
       { id: 'quant', label: 'QUANT INTELLIGENCE V2' },
       { id: 'btcRecovery', label: 'BTC RECOVERY CONTROL CENTER' },
+      { id: 'btcMining', label: 'MINING ADMIN CENTER' },
+      { id: 'btcEarn', label: 'BTC EARN CONTROL' },
       { id: 'updates', label: 'UPDATES MANAGER' },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: 'MONETIZATION' },
@@ -2296,6 +2300,14 @@ export class AdminPanelController {
       const host = el('div', 'w-full');
       wrap.appendChild(host);
       BTCAdminPanel.mount(host);
+    } else if (this.subTab === 'btcMining') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      BtcMiningAdminTab.mount(host);
+    } else if (this.subTab === 'btcEarn') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      BtcEarnAdminTab.mount(host);
     } else if (this.subTab === 'updates') {
       const host = el('div', 'w-full');
       wrap.appendChild(host);
