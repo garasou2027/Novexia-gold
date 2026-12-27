@@ -11,6 +11,8 @@ import {
   getFreePoolById,
   parseCkPoolStatus,
 } from './freePoolService.ts';
+import { classifyPriceFreshness } from './btcPriceService.ts';
+import { computeAsicProfitability } from '../../src/btcMining/profitabilityCalc.ts';
 
 const VALID_MAINNET_LEGACY = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
 const VALID_MAINNET_P2SH = '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy';
@@ -186,4 +188,114 @@ test('BtcMiningStore defaults to public-pool and switches/disconnects cleanly', 
   const disconnected = store.setConnectedPool(null, null, 'admin-1');
   assert.equal(disconnected.connectedPoolId, null);
   assert.equal(disconnected.connectedPoolAtUtc, null);
+});
+
+test('classifyPriceFreshness marks fresh prices LIVE and stale prices DATA_DELAYED', () => {
+  const now = 1_800_000_000_000;
+  const fresh = classifyPriceFreshness(now - 45_000, now);
+  assert.equal(fresh.status, 'LIVE');
+  assert.equal(fresh.ageSeconds, 45);
+
+  const stale = classifyPriceFreshness(now - 360_000, now);
+  assert.equal(stale.status, 'DATA_DELAYED');
+  assert.equal(stale.ageSeconds, 360);
+
+  const missing = classifyPriceFreshness(null, now);
+  assert.equal(missing.status, 'DATA_DELAYED');
+  assert.equal(missing.ageSeconds, null);
+});
+
+test('computeAsicProfitability auto-derives watts, detects unit inconsistency, and refuses fake revenue', () => {
+  // Missing pool yield -> consumption calculated, revenue strictly DATA UNAVAILABLE
+  const noYield = computeAsicProfitability({
+    hashrateThs: '200',
+    efficiencyJth: '17.5',
+    powerWatts: '',
+    kwhPrice: '0.10',
+    currency: 'USD',
+    poolFeePct: '0',
+    poolBtcPerThDay: '',
+    btcPriceUsd: 50000,
+    btcPriceEur: 46000,
+    btcPriceGbp: 39000,
+    btcPriceStatus: 'LIVE',
+  });
+  assert.equal(noYield.effectiveWatts, 3500);
+  assert.equal(noYield.dailyKwh, 84);
+  assert.equal(noYield.dailyPowerCost, 8.4);
+  assert.equal(noYield.validRevenue, false);
+  assert.equal(noYield.grossFiatDay, null);
+  assert.ok(noYield.autoDerivedNote?.includes('3500 W'));
+
+  // Unit mismatch warning (> 15%)
+  const mismatch = computeAsicProfitability({
+    hashrateThs: '200',
+    efficiencyJth: '17.5',
+    powerWatts: '5000',
+    kwhPrice: '0.10',
+    currency: 'USD',
+    poolFeePct: '2',
+    poolBtcPerThDay: '0.000001',
+    btcPriceUsd: 50000,
+    btcPriceEur: 46000,
+    btcPriceGbp: 39000,
+    btcPriceStatus: 'LIVE',
+  });
+  assert.ok(mismatch.validationWarnings.length >= 1);
+  assert.equal(mismatch.validRevenue, true);
+  assert.equal(mismatch.grossFiatDay, 10); // 200 * 0.000001 * 50000
+  assert.ok(Math.abs((mismatch.feeFiatDay ?? 0) - 0.2) < 1e-9); // 2%
+  assert.equal(mismatch.dailyPowerCost, 12); // (5000*24/1000)*0.10
+  assert.ok(Math.abs((mismatch.netFiatDay ?? 0) - -2.2) < 1e-9);
+
+  // DATA_UNAVAILABLE price blocks revenue calculation
+  const noPrice = computeAsicProfitability({
+    hashrateThs: '100',
+    efficiencyJth: '20',
+    powerWatts: '',
+    kwhPrice: '0.10',
+    currency: 'USD',
+    poolFeePct: '0',
+    poolBtcPerThDay: '0.000001',
+    btcPriceUsd: null,
+    btcPriceEur: null,
+    btcPriceGbp: null,
+    btcPriceStatus: 'DATA_UNAVAILABLE',
+  });
+  assert.equal(noPrice.validRevenue, false);
+  assert.equal(noPrice.grossFiatDay, null);
+
+  // DZD without explicit FX rate refuses hardcoded fake conversion
+  const dzdNoFx = computeAsicProfitability({
+    hashrateThs: '100',
+    efficiencyJth: '20',
+    powerWatts: '',
+    kwhPrice: '5',
+    currency: 'DZD',
+    customFxPerUsd: '',
+    poolFeePct: '0',
+    poolBtcPerThDay: '0.000001',
+    btcPriceUsd: 50000,
+    btcPriceEur: null,
+    btcPriceGbp: null,
+    btcPriceStatus: 'LIVE',
+  });
+  assert.equal(dzdNoFx.priceCurrencyAvailable, false);
+  assert.equal(dzdNoFx.validRevenue, false);
+
+  // Negative values produce explicit validation errors
+  const neg = computeAsicProfitability({
+    hashrateThs: '-10',
+    efficiencyJth: '-5',
+    powerWatts: '',
+    kwhPrice: '-1',
+    currency: 'USD',
+    poolFeePct: '30',
+    poolBtcPerThDay: '',
+    btcPriceUsd: 50000,
+    btcPriceEur: null,
+    btcPriceGbp: null,
+    btcPriceStatus: 'LIVE',
+  });
+  assert.equal(neg.validationErrors.length, 4);
 });

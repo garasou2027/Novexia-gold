@@ -13,6 +13,8 @@ import {
   probeTcpEndpoint,
   type FreePoolId,
 } from '../btcMining/freePoolService.ts';
+import { fetchLiveBtcPriceSnapshot } from '../btcMining/btcPriceService.ts';
+import { btcEarnStore } from '../btcEarn/btcEarnStore.ts';
 import {
   extractAuthContext,
   getReqAuth,
@@ -168,8 +170,8 @@ export function createBtcMiningRouter(options: { store?: BtcMiningStore; api?: B
       return;
     }
 
-    const [usdPrice, connectedPoolLive] = await Promise.all([
-      api.getBtcUsdPrice(),
+    const [btcPriceSnapshot, connectedPoolLive] = await Promise.all([
+      fetchLiveBtcPriceSnapshot(),
       clientView.connectedPoolId
         ? fetchFreePoolSnapshot(
             clientView.connectedPoolId,
@@ -179,7 +181,8 @@ export function createBtcMiningRouter(options: { store?: BtcMiningStore; api?: B
     ]);
     res.json({
       isAdmin,
-      btcUsdPrice: usdPrice,
+      btcUsdPrice: btcPriceSnapshot.usd,
+      btcPriceSnapshot,
       clientView,
       availablePools: FREE_PUBLIC_POOLS,
       connectedPoolLive,
@@ -204,6 +207,98 @@ export function createBtcMiningRouter(options: { store?: BtcMiningStore; api?: B
           : 'DATA UNAVAILABLE tant qu’un véritable pool API / ASIC n’est pas connecté.',
       },
       checkedAtUtc: new Date().toISOString(),
+    });
+  });
+
+  // Fresh public BTC price snapshot with LIVE / DATA_DELAYED / DATA_UNAVAILABLE indicator
+  router.get('/price', async (req, res) => {
+    const force = String(req.query.refresh ?? '') === '1';
+    const snapshot = await fetchLiveBtcPriceSnapshot(force);
+    res.json(snapshot);
+  });
+
+  // Real zero-deposit FREE BTC REWARDS summary (admin gets live on-chain received + pending claims; clients get source count only)
+  router.get('/earn-summary', requireActivePremium, async (req, res) => {
+    const auth = getReqAuth(req)!;
+    const isAdmin = auth.user.role === 'ADMIN';
+    const clientView = btcEarnStore.getClientView();
+    if (!isAdmin) {
+      res.json({
+        isAdmin: false,
+        enabledSourcesCount: clientView.sources.length,
+        hasWalletConfigured: false,
+        confirmedReceivedSats: null,
+        confirmedReceivedBtc: null,
+        mempoolPendingSats: null,
+        declaredPendingClaimsSats: null,
+        pendingClaimsCount: null,
+        checkedAtUtc: new Date().toISOString(),
+        note: 'Suivi personnel des paiements réservé au compte administrateur.',
+      });
+      return;
+    }
+
+    const earnCfg = btcEarnStore.getAdminConfig();
+    const declaredPendingSats = earnCfg.pendingClaims
+      .filter((c) => c.status === 'PENDING')
+      .reduce((acc, c) => acc + toSafeBigInt(c.expectedSats), 0n);
+
+    if (!earnCfg.adminBtcAddress) {
+      res.json({
+        isAdmin: true,
+        enabledSourcesCount: clientView.sources.length,
+        hasWalletConfigured: false,
+        confirmedReceivedSats: null,
+        confirmedReceivedBtc: null,
+        mempoolPendingSats: null,
+        declaredPendingClaimsSats: declaredPendingSats.toString(),
+        pendingClaimsCount: earnCfg.pendingClaims.filter((c) => c.status === 'PENDING').length,
+        checkedAtUtc: new Date().toISOString(),
+        note: 'Aucune adresse BTC Mainnet enregistrée dans BTC EARN CONTROL.',
+      });
+      return;
+    }
+
+    const [bsInfo, mpInfo] = await Promise.allSettled([
+      api.getAddressInfo('blockstream', earnCfg.adminBtcAddress),
+      api.getAddressInfo('mempool', earnCfg.adminBtcAddress),
+    ]);
+    const info =
+      bsInfo.status === 'fulfilled'
+        ? bsInfo.value.data
+        : mpInfo.status === 'fulfilled'
+          ? mpInfo.value.data
+          : null;
+
+    if (!info) {
+      res.json({
+        isAdmin: true,
+        enabledSourcesCount: clientView.sources.length,
+        hasWalletConfigured: true,
+        confirmedReceivedSats: null,
+        confirmedReceivedBtc: null,
+        mempoolPendingSats: null,
+        declaredPendingClaimsSats: declaredPendingSats.toString(),
+        pendingClaimsCount: earnCfg.pendingClaims.filter((c) => c.status === 'PENDING').length,
+        checkedAtUtc: new Date().toISOString(),
+        note: 'DATA UNAVAILABLE — API blockchain momentanément inaccessible.',
+      });
+      return;
+    }
+
+    const receivedSats = toSafeBigInt(info.chain_stats.funded_txo_sum);
+    const pendingOnChain = toSafeBigInt(info.mempool_stats.funded_txo_sum);
+    res.json({
+      isAdmin: true,
+      enabledSourcesCount: clientView.sources.length,
+      hasWalletConfigured: true,
+      confirmedReceivedSats: receivedSats.toString(),
+      confirmedReceivedBtc: formatSatsToBtc(receivedSats),
+      mempoolPendingSats: pendingOnChain.toString(),
+      declaredPendingClaimsSats: declaredPendingSats.toString(),
+      pendingClaimsCount: earnCfg.pendingClaims.filter((c) => c.status === 'PENDING').length,
+      checkedAtUtc: new Date().toISOString(),
+      note: 'Données réelles vérifiées via Blockstream / Mempool.space.',
     });
   });
 
@@ -245,15 +340,16 @@ export function createBtcMiningRouter(options: { store?: BtcMiningStore; api?: B
   // --- ADMIN ONLY ROUTES (strict RBAC, admin wallet strictly isolated!) ---
   router.get('/admin/config', requireAdmin, async (_req, res) => {
     const cfg = store.getAdminConfig();
-    const [usdPrice, connectedPoolLive] = await Promise.all([
-      api.getBtcUsdPrice(),
+    const [btcPriceSnapshot, connectedPoolLive] = await Promise.all([
+      fetchLiveBtcPriceSnapshot(),
       cfg.connectedPoolId
         ? fetchFreePoolSnapshot(cfg.connectedPoolId, cfg.adminPayoutAddress)
         : Promise.resolve(null),
     ]);
     res.json({
       config: cfg,
-      btcUsdPrice: usdPrice,
+      btcUsdPrice: btcPriceSnapshot.usd,
+      btcPriceSnapshot,
       availablePools: FREE_PUBLIC_POOLS,
       connectedPoolLive,
       apis: { primary: BLOCKSTREAM_API_BASE, secondary: MEMPOOL_API_BASE },

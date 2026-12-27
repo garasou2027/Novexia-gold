@@ -1,4 +1,8 @@
 import { escapeHtml } from '../btcRecovery/BTCScanHistory.ts';
+import {
+  computeAsicProfitability,
+  type ProfitabilityCurrency,
+} from './profitabilityCalc.ts';
 
 interface MinerRecord {
   id: string;
@@ -78,6 +82,31 @@ interface FreePoolSnap {
   checkedAtUtc: string;
 }
 
+interface BtcPriceSnap {
+  status: 'LIVE' | 'DATA_DELAYED' | 'DATA_UNAVAILABLE';
+  source: string | null;
+  usd: number | null;
+  eur: number | null;
+  gbp: number | null;
+  updatedAtUtc: string | null;
+  fetchedAtUtc: string;
+  ageSeconds: number | null;
+  note: string;
+}
+
+interface EarnSummarySnap {
+  isAdmin: boolean;
+  enabledSourcesCount: number;
+  hasWalletConfigured: boolean;
+  confirmedReceivedSats: string | null;
+  confirmedReceivedBtc: string | null;
+  mempoolPendingSats: string | null;
+  declaredPendingClaimsSats: string | null;
+  pendingClaimsCount: number | null;
+  checkedAtUtc: string;
+  note: string;
+}
+
 interface WalletMonitorSnap {
   address: string;
   sources: string[];
@@ -124,6 +153,11 @@ export class BtcMiningCenter {
   private errorMsg = '';
   private statusMsg = '';
   private btcUsdPrice: number | null = null;
+  private btcPriceSnap: BtcPriceSnap | null = null;
+  private priceLoading = false;
+  private profitMode: 'asic' | 'smartphone' | 'rewards' = 'asic';
+  private earnSummary: EarnSummarySnap | null = null;
+  private earnLoading = false;
   private adminConfig: MiningAdminConfig | null = null;
   private clientOverview: {
     activeMinerCount: number;
@@ -149,8 +183,9 @@ export class BtcMiningCenter {
   private calcEfficiencyJth = '';
   private calcPowerWatts = '';
   private calcKwhPrice = '0.12';
-  private calcCurrency = 'USD';
-  private calcPoolFeePct = '2.0';
+  private calcCurrency: ProfitabilityCurrency = 'USD';
+  private calcCustomFxPerUsd = '';
+  private calcPoolFeePct = '0';
   private calcPoolBtcPerThDay = '';
 
   constructor(host: HTMLElement, options: { isAdmin: boolean; onClose?: () => void }) {
@@ -173,18 +208,21 @@ export class BtcMiningCenter {
         const data = (await res.json().catch(() => ({}))) as {
           config?: MiningAdminConfig;
           btcUsdPrice?: number | null;
+          btcPriceSnapshot?: BtcPriceSnap | null;
           availablePools?: FreePoolDef[];
           connectedPoolLive?: FreePoolSnap | null;
           message?: string;
         };
         if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
         this.adminConfig = data.config ?? null;
-        this.btcUsdPrice = data.btcUsdPrice ?? null;
+        this.btcPriceSnap = data.btcPriceSnapshot ?? null;
+        this.btcUsdPrice = this.btcPriceSnap?.usd ?? data.btcUsdPrice ?? null;
         this.availablePools = data.availablePools ?? [];
         this.poolLive = data.connectedPoolLive ?? null;
         if (this.adminConfig) {
           this.calcKwhPrice = String(this.adminConfig.defaultKwhPrice);
-          this.calcCurrency = this.adminConfig.defaultCurrency;
+          const dc = this.adminConfig.defaultCurrency.toUpperCase();
+          this.calcCurrency = (dc === 'EUR' || dc === 'GBP' || dc === 'DZD' ? dc : 'USD');
           this.calcPoolFeePct = String(this.adminConfig.defaultPoolFeePct);
           this.walletInput = this.adminConfig.adminPayoutAddress ?? '';
         }
@@ -195,13 +233,15 @@ export class BtcMiningCenter {
         });
         const data = (await res.json().catch(() => ({}))) as {
           btcUsdPrice?: number | null;
+          btcPriceSnapshot?: BtcPriceSnap | null;
           clientView?: BtcMiningCenter['clientOverview'];
           availablePools?: FreePoolDef[];
           connectedPoolLive?: FreePoolSnap | null;
           message?: string;
         };
         if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
-        this.btcUsdPrice = data.btcUsdPrice ?? null;
+        this.btcPriceSnap = data.btcPriceSnapshot ?? null;
+        this.btcUsdPrice = this.btcPriceSnap?.usd ?? data.btcUsdPrice ?? null;
         this.clientOverview = data.clientView ?? null;
         this.availablePools = data.availablePools ?? [];
         this.poolLive = data.connectedPoolLive ?? null;
@@ -210,6 +250,58 @@ export class BtcMiningCenter {
       this.errorMsg = err instanceof Error ? err.message : 'Erreur chargement BTC Mining Center.';
     } finally {
       this.loading = false;
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async refreshBtcPrice(): Promise<void> {
+    if (this.priceLoading) return;
+    this.priceLoading = true;
+    this.render();
+    try {
+      const res = await fetch('/api/btc-mining/price?refresh=1', {
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const data = (await res.json().catch(() => ({}))) as BtcPriceSnap;
+      if (res.ok && data.status) {
+        this.btcPriceSnap = data;
+        this.btcUsdPrice = data.usd;
+      }
+    } catch {
+      this.btcPriceSnap = {
+        status: 'DATA_UNAVAILABLE',
+        source: null,
+        usd: null,
+        eur: null,
+        gbp: null,
+        updatedAtUtc: null,
+        fetchedAtUtc: new Date().toISOString(),
+        ageSeconds: null,
+        note: 'DATA UNAVAILABLE — échec de contact des APIs publiques.',
+      };
+      this.btcUsdPrice = null;
+    } finally {
+      this.priceLoading = false;
+      if (!this.disposed) this.render();
+    }
+  }
+
+  private async loadEarnSummary(): Promise<void> {
+    if (this.earnLoading) return;
+    this.earnLoading = true;
+    this.render();
+    try {
+      const res = await fetch('/api/btc-mining/earn-summary', {
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      const data = (await res.json().catch(() => ({}))) as EarnSummarySnap;
+      if (res.ok) this.earnSummary = data;
+    } catch {
+      // Keep honest null
+    } finally {
+      this.earnLoading = false;
       if (!this.disposed) this.render();
     }
   }
@@ -302,38 +394,54 @@ export class BtcMiningCenter {
     }
   }
 
-  private computeProfitability() {
-    const ths = Number(this.calcHashrateThs) || 0;
-    const eff = Number(this.calcEfficiencyJth) || 0;
-    const explicitWatts = Number(this.calcPowerWatts) || 0;
-    const watts = explicitWatts > 0 ? explicitWatts : ths > 0 && eff > 0 ? ths * eff : 0;
-    const kwhPrice = Math.max(0, Number(this.calcKwhPrice) || 0);
-    const poolFeePct = Math.max(0, Math.min(100, Number(this.calcPoolFeePct) || 0));
-    const btcPerThDay = Math.max(0, Number(this.calcPoolBtcPerThDay) || 0);
-    const btcPrice = this.btcUsdPrice ?? 0;
+  private getPriceBadgeHtml(): string {
+    const snap = this.btcPriceSnap;
+    const status = snap?.status ?? 'DATA_UNAVAILABLE';
+    const badgeCls =
+      status === 'LIVE'
+        ? 'border-emerald-300 bg-emerald-500/20 text-emerald-200'
+        : status === 'DATA_DELAYED'
+          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+          : 'border-rose-400 bg-rose-500/20 text-rose-200';
+    const label =
+      status === 'LIVE' ? '● LIVE' : status === 'DATA_DELAYED' ? '▲ DATA DELAYED' : '✕ DATA UNAVAILABLE';
+    const updatedStr = snap?.updatedAtUtc
+      ? snap.updatedAtUtc.slice(0, 19).replace('T', ' ') + ' UTC'
+      : 'Non disponible';
+    const ageStr = snap?.ageSeconds !== null && snap?.ageSeconds !== undefined ? ` (il y a ${snap.ageSeconds}s)` : '';
+    const currencyPrice =
+      this.calcCurrency === 'EUR'
+        ? snap?.eur
+        : this.calcCurrency === 'GBP'
+          ? snap?.gbp
+          : this.calcCurrency === 'USD'
+            ? snap?.usd
+            : null;
+    const displayPrice =
+      status === 'DATA_UNAVAILABLE'
+        ? 'DATA UNAVAILABLE'
+        : currencyPrice && currencyPrice > 0
+          ? `${currencyPrice.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${this.calcCurrency}`
+          : this.calcCurrency === 'DZD'
+            ? (snap?.usd ? `${snap.usd.toLocaleString('en-US', { maximumFractionDigits: 2 })} USD (saisir taux DZD)` : 'DATA UNAVAILABLE')
+            : 'DATA UNAVAILABLE';
 
-    const dailyKwh = (watts * 24) / 1000;
-    const dailyPowerCost = dailyKwh * kwhPrice;
-    const grossBtcDay = ths * btcPerThDay;
-    const feeBtcDay = grossBtcDay * (poolFeePct / 100);
-    const netBtcDay = Math.max(0, grossBtcDay - feeBtcDay);
-    const grossFiatDay = grossBtcDay * btcPrice;
-    const feeFiatDay = feeBtcDay * btcPrice;
-    const netFiatDay = grossFiatDay - feeFiatDay - dailyPowerCost;
-
-    return {
-      hasInput: ths > 0 || watts > 0,
-      hasRevenueInput: ths > 0 && btcPerThDay > 0 && btcPrice > 0,
-      dailyKwh,
-      dailyPowerCost,
-      grossBtcDay,
-      feeBtcDay,
-      netBtcDay,
-      grossFiatDay,
-      feeFiatDay,
-      netFiatDay,
-      netFiat30d: netFiatDay * 30,
-    };
+    return `
+      <div class="rounded-lg border border-emerald-500/30 bg-black/75 p-3 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+        <div class="space-y-0.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="rounded-full border px-2 py-0.5 text-[9px] font-black ${badgeCls}">${label}</span>
+            <span class="text-white font-bold text-xs">BTC : ${escapeHtml(displayPrice)}</span>
+          </div>
+          <div class="text-slate-400 break-words">
+            Source : ${escapeHtml(snap?.source ?? 'Aucune')} · MAJ : ${escapeHtml(updatedStr)}${escapeHtml(ageStr)}
+          </div>
+        </div>
+        <button type="button" data-action="refresh-price" ${this.priceLoading ? 'disabled' : ''} class="shrink-0 rounded border border-cyan-400/50 bg-cyan-500/15 px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50">
+          ${this.priceLoading ? 'MAJ…' : 'ACTUALISER PRIX'}
+        </button>
+      </div>
+    `;
   }
 
   private renderEngineCircle(connectedCount: number, totalHashrate: number): string {
@@ -526,7 +634,192 @@ export class BtcMiningCenter {
   }
 
   private renderProfitabilityCard(): string {
-    const p = this.computeProfitability();
+    const tabBtn = (id: 'asic' | 'smartphone' | 'rewards', label: string) => `
+      <button type="button" data-profit-mode="${id}" class="rounded-lg px-3 py-1.5 text-[10px] font-black tracking-wider border transition cursor-pointer ${
+        this.profitMode === id
+          ? 'border-[#D4AF37] bg-[#D4AF37]/20 text-[#F0D98A]'
+          : 'border-emerald-500/25 bg-black/60 text-slate-300 hover:border-emerald-400/60 hover:text-emerald-200'
+      }">${label}</button>
+    `;
+
+    let bodyHtml = '';
+
+    if (this.profitMode === 'smartphone') {
+      bodyHtml = `
+        <div class="rounded-xl border border-amber-400/50 bg-amber-950/25 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="font-black tracking-[0.14em] text-amber-200 uppercase">SMARTPHONE MODE — RÉALITÉ MATÉRIELLE</div>
+            <span class="rounded border border-rose-400/50 bg-rose-500/15 px-2 py-0.5 text-[9px] font-bold text-rose-200">NON RENTABLE</span>
+          </div>
+          <p class="text-slate-200 leading-relaxed">
+            Un smartphone Android <strong>ne produit pas de revenus Bitcoin significatifs par minage direct</strong>. Le réseau Bitcoin repose sur des ASICs spécialisés SHA-256 développant des centaines de TH/s, soit plusieurs milliards de fois plus de puissance qu’un processeur mobile.
+          </p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[10px] font-mono">
+            <div class="rounded border border-slate-700/70 bg-black/75 p-2.5">
+              <div class="text-slate-400">Hashrate téléphone</div>
+              <div class="mt-0.5 text-amber-200 font-bold">DATA UNAVAILABLE (0 simulé)</div>
+            </div>
+            <div class="rounded border border-slate-700/70 bg-black/75 p-2.5">
+              <div class="text-slate-400">Revenus minage mobile</div>
+              <div class="mt-0.5 text-rose-300 font-bold">≈ 0 BTC (NON VIABLE)</div>
+            </div>
+            <div class="rounded border border-slate-700/70 bg-black/75 p-2.5">
+              <div class="text-slate-400">Risque matériel</div>
+              <div class="mt-0.5 text-amber-200 font-bold">Surchauffe & usure batterie</div>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button type="button" data-profit-mode="asic" class="rounded border border-emerald-400/60 bg-emerald-500/15 px-3 py-1.5 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer">→ Passer en mode ASIC MINING</button>
+            <button type="button" data-profit-mode="rewards" class="rounded border border-[#D4AF37]/60 bg-[#D4AF37]/15 px-3 py-1.5 text-[10px] font-bold text-[#F0D98A] hover:bg-[#D4AF37]/25 cursor-pointer">→ Voir FREE BTC REWARDS</button>
+          </div>
+        </div>
+      `;
+    } else if (this.profitMode === 'rewards') {
+      const es = this.earnSummary;
+      bodyHtml = `
+        <div class="rounded-xl border border-emerald-500/35 bg-black/70 p-4 space-y-3 text-[10px] font-mono">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-black tracking-[0.14em] text-emerald-300 uppercase">FREE BTC REWARDS — SANS DÉPÔT INITIAL</div>
+              <div class="text-slate-400">Suivi strict des récompenses externes réellement reçues on-chain (zéro bot, zéro faux gain).</div>
+            </div>
+            <button type="button" data-action="refresh-earn" ${this.earnLoading ? 'disabled' : ''} class="rounded border border-emerald-400/60 bg-emerald-500/15 px-2.5 py-1 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50">
+              ${this.earnLoading ? 'CHARGEMENT…' : 'ACTUALISER SUIVI'}
+            </button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div class="rounded border border-emerald-500/20 bg-black/80 p-2.5">
+              <div class="text-slate-400">Sources réelles actives</div>
+              <div class="mt-0.5 text-emerald-300 font-bold text-xs">${es ? es.enabledSourcesCount : 'DATA UNAVAILABLE'}</div>
+            </div>
+            <div class="rounded border border-emerald-500/20 bg-black/80 p-2.5">
+              <div class="text-slate-400">Reçu confirmé on-chain</div>
+              <div class="mt-0.5 text-[#F0D98A] font-bold text-xs">${es?.confirmedReceivedBtc ? `${escapeHtml(es.confirmedReceivedBtc)} BTC` : 'DATA UNAVAILABLE'}</div>
+            </div>
+            <div class="rounded border border-emerald-500/20 bg-black/80 p-2.5">
+              <div class="text-slate-400">En attente mempool</div>
+              <div class="mt-0.5 text-cyan-200 font-bold text-xs">${es?.mempoolPendingSats !== null && es?.mempoolPendingSats !== undefined ? `${escapeHtml(es.mempoolPendingSats)} sats` : 'DATA UNAVAILABLE'}</div>
+            </div>
+            <div class="rounded border border-emerald-500/20 bg-black/80 p-2.5">
+              <div class="text-slate-400">Déclaré (non confirmé)</div>
+              <div class="mt-0.5 text-amber-200 font-bold text-xs">${es?.declaredPendingClaimsSats !== null && es?.declaredPendingClaimsSats !== undefined ? `${escapeHtml(es.declaredPendingClaimsSats)} sats` : 'DATA UNAVAILABLE'}</div>
+            </div>
+          </div>
+          <div class="text-slate-400">${escapeHtml(es?.note ?? 'Cliquez sur « ACTUALISER SUIVI » pour vérifier les paiements confirmés on-chain.')}</div>
+        </div>
+      `;
+    } else {
+      const r = computeAsicProfitability({
+        hashrateThs: this.calcHashrateThs,
+        efficiencyJth: this.calcEfficiencyJth,
+        powerWatts: this.calcPowerWatts,
+        kwhPrice: this.calcKwhPrice,
+        currency: this.calcCurrency,
+        customFxPerUsd: this.calcCustomFxPerUsd,
+        poolFeePct: this.calcPoolFeePct,
+        poolBtcPerThDay: this.calcPoolBtcPerThDay,
+        btcPriceUsd: this.btcPriceSnap?.usd ?? this.btcUsdPrice,
+        btcPriceEur: this.btcPriceSnap?.eur ?? null,
+        btcPriceGbp: this.btcPriceSnap?.gbp ?? null,
+        btcPriceStatus: this.btcPriceSnap?.status ?? 'DATA_UNAVAILABLE',
+      });
+
+      const realPaidText = this.isAdmin && this.walletSnap
+        ? `${this.walletSnap.totalReceivedBtc} BTC (on-chain confirmé)`
+        : 'DATA UNAVAILABLE';
+
+      bodyHtml = `
+        <div class="space-y-3">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Hashrate réel (TH/s)</span>
+              <input type="number" step="0.1" min="0" data-calc="hashrate" value="${escapeHtml(this.calcHashrateThs)}" placeholder="ex: 200" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+            </label>
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Efficacité (J/TH)</span>
+              <input type="number" step="0.1" min="0" data-calc="eff" value="${escapeHtml(this.calcEfficiencyJth)}" placeholder="ex: 17.5" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+            </label>
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Puissance (Watts)</span>
+              <input type="number" step="1" min="0" data-calc="watts" value="${escapeHtml(this.calcPowerWatts)}" placeholder="auto = TH/s × J/TH" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+            </label>
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Prix kWh (${escapeHtml(this.calcCurrency)})</span>
+              <input type="number" step="0.01" min="0" data-calc="kwh" value="${escapeHtml(this.calcKwhPrice)}" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+            </label>
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Devise</span>
+              <select data-calc="currency" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white">
+                ${(['USD', 'EUR', 'GBP', 'DZD'] as const).map((c) => `<option value="${c}" ${this.calcCurrency === c ? 'selected' : ''}>${c}</option>`).join('')}
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Frais pool (%)</span>
+              <input type="number" step="0.1" min="0" max="25" data-calc="fee" value="${escapeHtml(this.calcPoolFeePct)}" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+            </label>
+            <label class="block">
+              <span class="text-[9px] uppercase text-slate-400">Rendement pool (BTC/TH/j)</span>
+              <input type="number" step="0.00000001" min="0" data-calc="yield" value="${escapeHtml(this.calcPoolBtcPerThDay)}" placeholder="fourni par pool" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+            </label>
+            ${
+              this.calcCurrency === 'DZD'
+                ? `<label class="block">
+                    <span class="text-[9px] uppercase text-amber-200">Taux DZD / 1 USD</span>
+                    <input type="number" step="0.1" min="0" data-calc="fx" value="${escapeHtml(this.calcCustomFxPerUsd)}" placeholder="taux réel" class="mt-0.5 w-full box-border rounded border border-amber-400/50 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
+                  </label>`
+                : `<div class="rounded border border-emerald-500/20 bg-black/60 p-2 flex flex-col justify-center">
+                    <span class="text-[9px] uppercase text-slate-400">Puissance effective</span>
+                    <span class="font-mono text-xs font-bold text-white">${r.effectiveWatts !== null ? `${r.effectiveWatts.toFixed(0)} W` : 'DATA UNAVAILABLE'}</span>
+                  </div>`
+            }
+          </div>
+
+          ${r.validationErrors.map((e) => `<div class="rounded border border-rose-500/50 bg-rose-950/35 px-3 py-1.5 text-[10px] font-mono text-rose-200">✕ ${escapeHtml(e)}</div>`).join('')}
+          ${r.validationWarnings.map((w) => `<div class="rounded border border-amber-400/50 bg-amber-950/30 px-3 py-1.5 text-[10px] font-mono text-amber-200">⚠ ${escapeHtml(w)}</div>`).join('')}
+          ${r.autoDerivedNote ? `<div class="rounded border border-cyan-500/35 bg-cyan-950/25 px-3 py-1.5 text-[10px] font-mono text-cyan-200">ℹ ${escapeHtml(r.autoDerivedNote)}</div>` : ''}
+
+          <div class="space-y-2">
+            <div class="text-[9px] font-bold uppercase tracking-wider text-amber-200">ESTIMATIONS CALCULÉES — NON GARANTI</div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[10px] font-mono">
+              <div class="rounded bg-black/75 border border-slate-700/60 p-2">
+                <div class="text-slate-400">Conso. / jour</div>
+                <div class="mt-0.5 text-white font-bold">${r.dailyKwh !== null ? `${r.dailyKwh.toFixed(2)} kWh` : 'DATA UNAVAILABLE'}</div>
+              </div>
+              <div class="rounded bg-black/75 border border-slate-700/60 p-2">
+                <div class="text-slate-400">Coût élec. / j</div>
+                <div class="mt-0.5 text-rose-300 font-bold">${r.dailyPowerCost !== null ? `${r.dailyPowerCost.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : 'DATA UNAVAILABLE'}</div>
+              </div>
+              <div class="rounded bg-black/75 border border-slate-700/60 p-2">
+                <div class="text-slate-400">Revenu brut / j</div>
+                <div class="mt-0.5 text-emerald-300 font-bold">${r.validRevenue && r.grossFiatDay !== null ? `${r.grossFiatDay.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : 'DATA UNAVAILABLE'}</div>
+              </div>
+              <div class="rounded bg-black/75 border border-slate-700/60 p-2">
+                <div class="text-slate-400">Frais pool / j</div>
+                <div class="mt-0.5 text-amber-200 font-bold">${r.validRevenue && r.feeFiatDay !== null ? `${r.feeFiatDay.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : 'DATA UNAVAILABLE'}</div>
+              </div>
+              <div class="rounded bg-black/75 border border-slate-700/60 p-2">
+                <div class="text-slate-400">Net estimé / j</div>
+                <div class="mt-0.5 font-bold ${(r.netFiatDay ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${r.validRevenue && r.netFiatDay !== null ? `${r.netFiatDay.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : 'DATA UNAVAILABLE'}</div>
+              </div>
+              <div class="rounded bg-black/75 border border-slate-700/60 p-2">
+                <div class="text-slate-400">Net est. 30 jours</div>
+                <div class="mt-0.5 font-bold ${(r.netFiat30d ?? 0) >= 0 ? 'text-[#F0D98A]' : 'text-rose-300'}">${r.validRevenue && r.netFiat30d !== null ? `${r.netFiat30d.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : 'DATA UNAVAILABLE'}</div>
+              </div>
+            </div>
+            ${r.revenueUnavailableReason ? `<div class="text-[10px] font-mono text-slate-400">ℹ Revenus non calculés : ${escapeHtml(r.revenueUnavailableReason)}</div>` : ''}
+          </div>
+
+          <div class="rounded-lg border border-emerald-500/35 bg-[#03130c] p-3 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <div>
+              <div class="text-emerald-300 font-bold uppercase tracking-wider">PAIEMENTS RÉELLEMENT REÇUS (DISTINCT DES ESTIMATIONS)</div>
+              <div class="text-slate-400">Basé uniquement sur les transactions confirmées Blockstream / Mempool de votre adresse Bitcoin Mainnet.</div>
+            </div>
+            <div class="text-xs font-bold text-white">${escapeHtml(realPaidText)}</div>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="rounded-xl border border-[#D4AF37]/35 bg-[#06090f]/95 p-4 space-y-3 box-border">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -534,72 +827,15 @@ export class BtcMiningCenter {
           <span class="rounded border border-amber-400/50 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold text-amber-200">ESTIMATION — NON GARANTI</span>
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Hashrate réel (TH/s)</span>
-            <input type="number" step="0.1" min="0" data-calc="hashrate" value="${escapeHtml(this.calcHashrateThs)}" placeholder="ex: 110" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
-          </label>
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Efficacité (J/TH)</span>
-            <input type="number" step="0.1" min="0" data-calc="eff" value="${escapeHtml(this.calcEfficiencyJth)}" placeholder="ex: 29.5" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
-          </label>
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Puissance (Watts)</span>
-            <input type="number" step="1" min="0" data-calc="watts" value="${escapeHtml(this.calcPowerWatts)}" placeholder="auto ou W" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
-          </label>
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Prix kWh (${escapeHtml(this.calcCurrency)})</span>
-            <input type="number" step="0.01" min="0" data-calc="kwh" value="${escapeHtml(this.calcKwhPrice)}" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
-          </label>
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Devise</span>
-            <select data-calc="currency" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white">
-              ${['USD', 'EUR', 'DZD', 'GBP'].map((c) => `<option value="${c}" ${this.calcCurrency === c ? 'selected' : ''}>${c}</option>`).join('')}
-            </select>
-          </label>
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Frais pool (%)</span>
-            <input type="number" step="0.1" min="0" max="25" data-calc="fee" value="${escapeHtml(this.calcPoolFeePct)}" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
-          </label>
-          <label class="block">
-            <span class="text-[9px] uppercase text-slate-400">Rendement pool (BTC/TH/j)</span>
-            <input type="number" step="0.00000001" min="0" data-calc="yield" value="${escapeHtml(this.calcPoolBtcPerThDay)}" placeholder="fourni par pool" class="mt-0.5 w-full box-border rounded border border-emerald-500/35 bg-black/80 px-2 py-1.5 font-mono text-xs text-white" />
-          </label>
-          <div class="rounded border border-emerald-500/20 bg-black/60 p-2 flex flex-col justify-center">
-            <span class="text-[9px] uppercase text-slate-400">Prix BTC actuel</span>
-            <span class="font-mono text-xs font-bold text-emerald-300">${this.btcUsdPrice ? `$${this.btcUsdPrice.toLocaleString('en-US')}` : 'DATA UNAVAILABLE'}</span>
-          </div>
+        ${this.getPriceBadgeHtml()}
+
+        <div class="flex flex-wrap gap-2">
+          ${tabBtn('asic', '1. ASIC MINING')}
+          ${tabBtn('smartphone', '2. SMARTPHONE MODE')}
+          ${tabBtn('rewards', '3. FREE BTC REWARDS')}
         </div>
 
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[10px] font-mono">
-          <div class="rounded bg-black/75 border border-slate-700/60 p-2">
-            <div class="text-slate-400">Conso. / jour</div>
-            <div class="mt-0.5 text-white font-bold">${p.hasInput ? `${p.dailyKwh.toFixed(2)} kWh` : '—'}</div>
-          </div>
-          <div class="rounded bg-black/75 border border-slate-700/60 p-2">
-            <div class="text-slate-400">Coût élec. / j</div>
-            <div class="mt-0.5 text-rose-300 font-bold">${p.hasInput ? `${p.dailyPowerCost.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : '—'}</div>
-          </div>
-          <div class="rounded bg-black/75 border border-slate-700/60 p-2">
-            <div class="text-slate-400">Revenu brut / j</div>
-            <div class="mt-0.5 text-emerald-300 font-bold">${p.hasRevenueInput ? `${p.grossFiatDay.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : 'DATA UNAVAILABLE'}</div>
-          </div>
-          <div class="rounded bg-black/75 border border-slate-700/60 p-2">
-            <div class="text-slate-400">Frais pool / j</div>
-            <div class="mt-0.5 text-amber-200 font-bold">${p.hasRevenueInput ? `${p.feeFiatDay.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : '—'}</div>
-          </div>
-          <div class="rounded bg-black/75 border border-slate-700/60 p-2">
-            <div class="text-slate-400">Profit/Perte / j</div>
-            <div class="mt-0.5 font-bold ${p.netFiatDay >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${p.hasRevenueInput ? `${p.netFiatDay.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : '—'}</div>
-          </div>
-          <div class="rounded bg-black/75 border border-slate-700/60 p-2">
-            <div class="text-slate-400">Est. 30 jours</div>
-            <div class="mt-0.5 font-bold ${p.netFiat30d >= 0 ? 'text-[#F0D98A]' : 'text-rose-300'}">${p.hasRevenueInput ? `${p.netFiat30d.toFixed(2)} ${escapeHtml(this.calcCurrency)}` : '—'}</div>
-          </div>
-        </div>
-        <p class="text-[10px] text-slate-400">
-          Aucun hashrate ni rendement n’est inventé : saisissez le taux réel annoncé par votre pool (BTC/TH/jour) pour obtenir une estimation purement indicative.
-        </p>
+        ${bodyHtml}
       </div>
     `;
   }
@@ -766,6 +1002,20 @@ export class BtcMiningCenter {
     `;
 
     this.host.querySelector('[data-action="close-panel"]')?.addEventListener('click', () => this.onClose?.());
+    this.host.querySelector('[data-action="refresh-price"]')?.addEventListener('click', () => void this.refreshBtcPrice());
+    this.host.querySelector('[data-action="refresh-earn"]')?.addEventListener('click', () => void this.loadEarnSummary());
+    this.host.querySelectorAll('[data-profit-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn as HTMLElement).dataset.profitMode as 'asic' | 'smartphone' | 'rewards';
+        if (!mode || this.profitMode === mode) return;
+        this.profitMode = mode;
+        if (mode === 'rewards' && !this.earnSummary) {
+          void this.loadEarnSummary();
+          return;
+        }
+        this.render();
+      });
+    });
     this.host.querySelector('[data-action="refresh-pool"]')?.addEventListener('click', () => void this.refreshLivePool());
     this.host.querySelectorAll('[data-connect-pool]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -774,18 +1024,30 @@ export class BtcMiningCenter {
       });
     });
 
-    // Profitability live inputs
+    // Profitability live inputs (preserve focus & caret during re-render)
     const bindCalc = (sel: string, setter: (v: string) => void) => {
       this.host.querySelector(sel)?.addEventListener('input', (e) => {
-        setter((e.target as HTMLInputElement | HTMLSelectElement).value);
+        const el = e.target as HTMLInputElement | HTMLSelectElement;
+        const caret = 'selectionStart' in el ? el.selectionStart : null;
+        setter(el.value);
         this.render();
+        const next = this.host.querySelector(sel) as HTMLInputElement | HTMLSelectElement | null;
+        if (next) {
+          next.focus();
+          if (caret !== null && 'setSelectionRange' in next && next.type !== 'number') {
+            try { next.setSelectionRange(caret, caret); } catch { /* ignore */ }
+          }
+        }
       });
     };
     bindCalc('[data-calc="hashrate"]', (v) => (this.calcHashrateThs = v));
     bindCalc('[data-calc="eff"]', (v) => (this.calcEfficiencyJth = v));
     bindCalc('[data-calc="watts"]', (v) => (this.calcPowerWatts = v));
     bindCalc('[data-calc="kwh"]', (v) => (this.calcKwhPrice = v));
-    bindCalc('[data-calc="currency"]', (v) => (this.calcCurrency = v));
+    bindCalc('[data-calc="currency"]', (v) => {
+      this.calcCurrency = (v === 'EUR' || v === 'GBP' || v === 'DZD' ? v : 'USD');
+    });
+    bindCalc('[data-calc="fx"]', (v) => (this.calcCustomFxPerUsd = v));
     bindCalc('[data-calc="fee"]', (v) => (this.calcPoolFeePct = v));
     bindCalc('[data-calc="yield"]', (v) => (this.calcPoolBtcPerThDay = v));
 
