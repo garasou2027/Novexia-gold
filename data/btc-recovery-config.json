@@ -1,0 +1,53 @@
+{
+  "config": {
+    "moduleEnabled": true,
+    "scannerEnabled": true,
+    "recoveryAssistantEnabled": true,
+    "clientAccessEnabled": true,
+    "rateLimitPerMinute": 12,
+    "maxPaginationPages": 4,
+    "updatedBy": "system",
+    "updatedAtUtc": "2026-12-27T00:45:37.345Z"
+  },
+  "stats": {
+    "totalScans": 2,
+    "totalAiQueries": 0,
+    "totalTxLookups": 0,
+    "apiErrors": 2,
+    "lastErrorMessage": "mempool HTTP 400: Bad Request",
+    "lastErrorAtUtc": "2026-12-27T00:45:44.293Z",
+    "lastScanAtUtc": "2026-12-27T00:46:34.536Z",
+    "apiHealth": {
+      "blockstream": {
+        "provider": "blockstream",
+        "endpoint": "https://blockstream.info/api/blocks/tip/height",
+        "ok": true,
+        "latencyMs": 443,
+        "blockHeight": 981762,
+        "checkedAtUtc": "2026-12-27T00:46:32.606Z",
+        "error": null
+      },
+      "mempool": {
+        "provider": "mempool",
+        "endpoint": "https://mempool.space/api/blocks/tip/height",
+        "ok": true,
+        "latencyMs": 366,
+        "blockHeight": 981762,
+        "checkedAtUtc": "2026-12-27T00:46:32.762Z",
+        "error": null
+      }
+    },
+    "recentErrors": [
+      {
+        "atUtc": "2026-12-27T00:45:44.293Z",
+        "provider": "mempool",
+        "message": "mempool HTTP 400: Bad Request"
+      },
+      {
+        "atUtc": "2026-12-27T00:45:43.975Z",
+        "provider": "blockstream",
+        "message": "blockstream HTTP 400: Bad Request"
+      }
+    ]
+  }
+}

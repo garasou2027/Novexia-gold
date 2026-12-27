@@ -2,6 +2,7 @@ import { NovexiaSaasShell } from './ui/saasShell.ts';
 import { updateManager } from './services/updateManager.ts';
 import { createUpdateNotificationBanner } from './ui/updateUi.ts';
 import { startLegacyXrScene } from './xr/legacyScene.ts';
+import { BTCScannerDashboard } from './btcRecovery/BTCScannerDashboard.ts';
 
 document.addEventListener('DOMContentLoaded', () => {
   const params = new URLSearchParams(window.location.search);
@@ -21,7 +22,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const app = new NovexiaSaasShell(root);
   void app.mount();
+
+  const btcLab = new BTCScannerDashboard(document.body);
+
   window.addEventListener('beforeunload', () => {
+    btcLab.dispose();
     updateBanner.dispose();
     updateManager.dispose();
     app.dispose();

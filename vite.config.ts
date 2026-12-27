@@ -14,6 +14,7 @@ import { createQuantRouter } from './server/routes/quant.ts';
 import { createUpdatesRouter } from './server/routes/updates.ts';
 import { createWalletRouter } from './server/routes/wallet.ts';
 import { createXauusdRouter } from './server/routes/xauusd.ts';
+import { createBtcRecoveryRouter } from './server/routes/btcRecovery.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 function xauusdApiPlugin(): Plugin {
@@ -34,6 +35,7 @@ function xauusdApiPlugin(): Plugin {
     apiApp.use('/api/binance', binanceRouter);
     const { router: walletRouter } = createWalletRouter();
     apiApp.use('/api/wallet', walletRouter);
+    apiApp.use('/api/btc-recovery', createBtcRecoveryRouter());
     apiApp.use('/api/updates', createUpdatesRouter());
     apiApp.use('/api/markets', createMarketsRouter(loadServerConfig(), registry));
     apiApp.use('/api', apiNotFoundHandler);

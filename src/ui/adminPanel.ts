@@ -2,6 +2,7 @@ import { el } from './dom.ts';
 import { mountWalletAdminMonitorPanel } from './walletView.ts';
 import { mountAdminUpdatesPanel } from './updateUi.ts';
 import { QuantDashboardController } from './quantDashboard.ts';
+import { BTCAdminPanel } from '../btcRecovery/BTCAdminPanel.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
 import {
@@ -36,7 +37,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -324,6 +325,7 @@ export class AdminPanelController {
       { id: 'wallets', label: t('adm.tabWallets') },
       { id: 'walletMonitor', label: 'TRON WALLET MONITOR' },
       { id: 'quant', label: 'QUANT INTELLIGENCE V2' },
+      { id: 'btcRecovery', label: 'BTC RECOVERY CONTROL CENTER' },
       { id: 'updates', label: 'UPDATES MANAGER' },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: 'MONETIZATION' },
@@ -2290,6 +2292,10 @@ export class AdminPanelController {
       wrap.appendChild(host);
       const quantCtrl = new QuantDashboardController(host, { initialSubTab: 'history' });
       void quantCtrl.load();
+    } else if (this.subTab === 'btcRecovery') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      BTCAdminPanel.mount(host);
     } else if (this.subTab === 'updates') {
       const host = el('div', 'w-full');
       wrap.appendChild(host);
