@@ -32,6 +32,7 @@ import {
   syncClientLoginToFirestore,
   type CloudAppConfigSnapshot,
 } from '../services/firestoreSync.ts';
+import { subscribeAppConfig } from '../services/firebasePersistence.ts';
 import {
   registerSubscriptionBlockedHandler,
   saasApi,
@@ -114,6 +115,7 @@ export class NovexiaSaasShell {
   private notifPanelEl: HTMLElement | null = null;
   private pollTimer: number | null = null;
   private fbUnsubs: Array<() => void> = [];
+  private unsubCloudAppConfig: (() => void) | null = null;
   private readonly handleQuotaChanged = () => {
     void this.refreshQuotaLive();
   };
@@ -324,8 +326,7 @@ export class NovexiaSaasShell {
   }
 
   private async hydrateCloudConfigInBackground(): Promise<void> {
-    try {
-      const cloudCfg = await loadPublicAppConfigFromFirestore(3000);
+    const applyLive = (cloudCfg: CloudAppConfigSnapshot | null) => {
       if (!cloudCfg) return;
       const changed = this.applyCloudConfigSnapshot(cloudCfg);
       if (!changed || this.loading || this.startupErrorKind) return;
@@ -336,8 +337,21 @@ export class NovexiaSaasShell {
       if (this.route === 'landing' || this.route === 'payment' || this.route === 'premium') {
         this.render();
       }
+    };
+    try {
+      const cloudCfg = await loadPublicAppConfigFromFirestore(3000);
+      applyLive(cloudCfg);
     } catch {
       // Non-fatal: keep backend overview settings if cloud config is unreachable
+    }
+    if (!this.unsubCloudAppConfig) {
+      try {
+        this.unsubCloudAppConfig = subscribeAppConfig((liveCfg) => {
+          applyLive(liveCfg);
+        });
+      } catch {
+        // Non-fatal fallback
+      }
     }
   }
 
@@ -718,6 +732,8 @@ export class NovexiaSaasShell {
     this.unsubLang = null;
     this.stopRealtimeListeners();
     this.closeNotifPanel();
+    this.unsubCloudAppConfig?.();
+    this.unsubCloudAppConfig = null;
     this.stopFreeSignalFn?.();
     this.stopFreeSignalFn = null;
     this.disposeTerminal();

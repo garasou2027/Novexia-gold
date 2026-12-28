@@ -19,6 +19,12 @@ import {
   type CloudClientRecord,
 } from '../services/firestoreSync.ts';
 import {
+  getFirebaseAdminStatus,
+  publishApkReleaseVerified,
+} from '../services/firebasePersistence.ts';
+import { uploadFileToFirebaseStorage } from '../services/firebaseStorageService.ts';
+import { createAdminMediaAssetsCard } from './adminMediaCard.ts';
+import {
   API_ENDPOINTS,
   apiUrl,
   getFetchCredentials,
@@ -285,10 +291,21 @@ export class AdminPanelController {
     };
   }
 
-  private async syncCurrentAdminConfigToCloud(): Promise<boolean> {
-    if (!isFirebaseAdminSignedIn()) return false;
+  private lastCloudErrorFr: string | null = null;
+
+  private async syncCurrentAdminConfigToCloud(): Promise<{ synced: boolean; errorFr?: string }> {
+    const fb = getFirebaseAdminStatus();
+    if (!fb.isAdmin) {
+      this.lastCloudErrorFr = fb.messageFr;
+      return { synced: false, errorFr: fb.messageFr };
+    }
     const res = await saveAdminAppConfigToFirestore(this.buildCloudConfigPayload());
-    return res.synced;
+    if (!res.synced) {
+      this.lastCloudErrorFr = res.userMessageFr || 'Échec de sauvegarde dans Firebase Firestore.';
+      return { synced: false, errorFr: this.lastCloudErrorFr };
+    }
+    this.lastCloudErrorFr = null;
+    return { synced: true };
   }
 
   private async restoreFromCloudIfBackendReset(): Promise<void> {
@@ -464,13 +481,13 @@ export class AdminPanelController {
           this.cloudRestoreAttempted = false;
           await this.refreshData();
         }
-        const ok = await this.syncCurrentAdminConfigToCloud();
+        const cloudRes = await this.syncCurrentAdminConfigToCloud();
         this.cloudClients = await listCloudRegisteredClients();
         this.message = {
-          kind: ok ? 'ok' : 'err',
-          text: ok
-            ? 'Tous les réglages admin ont été enregistrés définitivement dans Firebase Cloud Firestore.'
-            : 'Connexion Firebase vérifiée requise avec garasou2008@hotmail.fr pour écrire dans Firestore.',
+          kind: cloudRes.synced ? 'ok' : 'err',
+          text: cloudRes.synced
+            ? 'Tous les réglages admin ont été enregistrés et confirmés dans Firebase Cloud Firestore.'
+            : (cloudRes.errorFr || 'Connexion Firebase vérifiée requise avec garasou2008@hotmail.fr pour écrire dans Firestore.'),
         };
       } catch (err) {
         this.message = {
@@ -1909,10 +1926,12 @@ export class AdminPanelController {
               minConfirmations: Number.parseInt(confIn.value, 10) || w.minConfirmations,
             });
             await this.refreshData();
-            const cloudOk = await this.syncCurrentAdminConfigToCloud();
+            const cloudRes = await this.syncCurrentAdminConfigToCloud();
             this.message = {
-              kind: 'ok',
-              text: `Portefeuille ${w.network} enregistré${cloudOk ? ' (sauvegardé dans Firebase Cloud)' : ''}.`,
+              kind: cloudRes.synced ? 'ok' : 'err',
+              text: cloudRes.synced
+                ? `Portefeuille ${w.network} enregistré et confirmé dans Firebase Cloud.`
+                : `Portefeuille ${w.network} envoyé au serveur mais NON confirmé dans Firebase Cloud : ${cloudRes.errorFr}`,
             };
             this.render();
           } catch (err) {
@@ -1983,10 +2002,12 @@ export class AdminPanelController {
               enabled: enCb.checked,
             });
             await this.refreshData();
-            const cloudOk = await this.syncCurrentAdminConfigToCloud();
+            const cloudRes = await this.syncCurrentAdminConfigToCloud();
             this.message = {
-              kind: 'ok',
-              text: `Portefeuille ${ew.asset} enregistré (mode administrateur uniquement)${cloudOk ? ' + Firebase Cloud' : ''}.`,
+              kind: cloudRes.synced ? 'ok' : 'err',
+              text: cloudRes.synced
+                ? `Portefeuille ${ew.asset} enregistré et confirmé dans Firebase Cloud.`
+                : `Portefeuille ${ew.asset} envoyé au serveur mais NON confirmé dans Firebase Cloud : ${cloudRes.errorFr}`,
             };
             this.render();
           } catch (err) {
@@ -2152,10 +2173,12 @@ export class AdminPanelController {
           });
           this.appSettings = res.settings;
           await this.refreshData();
-          const cloudOk = await this.syncCurrentAdminConfigToCloud();
+          const cloudRes = await this.syncCurrentAdminConfigToCloud();
           this.message = {
-            kind: 'ok',
-            text: `Paramètres enregistrés et mis à jour sur la page d’accueil${cloudOk ? ' (sauvegardés dans Firebase Cloud)' : ''}.`,
+            kind: cloudRes.synced ? 'ok' : 'err',
+            text: cloudRes.synced
+              ? 'Paramètres enregistrés et confirmés dans Firebase Cloud Firestore.'
+              : `Paramètres appliqués localement mais NON confirmés dans Firebase Cloud : ${cloudRes.errorFr}`,
           };
           this.render();
         } catch (err) {
@@ -2218,16 +2241,61 @@ export class AdminPanelController {
           return;
         }
         uploadBtn.disabled = true;
-        uploadBtn.textContent = 'Envoi & calcul SHA-256…';
+        uploadBtn.textContent = 'Envoi vers Firebase Storage…';
         try {
-          const res = await saasApi.uploadAdminApk(file, {
-            version: verIn.value.trim(),
-            updatedAt: dateIn.value.trim(),
-            changelog: logIn.value.trim(),
-            enableNow: enabledCb.checked,
+          const fbCheck = getFirebaseAdminStatus();
+          if (!fbCheck.isAdmin) {
+            this.message = { kind: 'err', text: fbCheck.messageFr };
+            this.render();
+            return;
+          }
+          const apkVersion = verIn.value.trim() || '1.0.0';
+          const upRes = await uploadFileToFirebaseStorage({
+            file,
+            kind: 'apk',
+            idOrVersion: `v${apkVersion}-${Date.now().toString(36)}`,
+            onProgress: (pct) => {
+              uploadBtn.textContent = `Firebase Storage ${pct}%…`;
+            },
           });
-          this.appSettings = res.settings;
-          this.message = { kind: 'ok', text: res.message };
+          if (!upRes.ok) {
+            this.message = { kind: 'err', text: upRes.error.userMessageFr };
+            this.render();
+            return;
+          }
+          const pubRes = await publishApkReleaseVerified({
+            version: apkVersion,
+            versionCode: Math.max(1, Math.floor(Date.now() / 1000)),
+            minSupportedVersion: '1.0.0',
+            downloadUrl: upRes.downloadUrl,
+            fileName: upRes.fileName,
+            storagePath: upRes.storagePath,
+            sizeBytes: upRes.sizeBytes,
+            sha256Signature: shaIn.value.trim() || undefined,
+            releaseNotes: logIn.value.trim(),
+            status: enabledCb.checked ? 'ACTIVE' : 'DISABLED',
+            mandatory: false,
+          });
+          if (!pubRes.ok) {
+            this.message = { kind: 'err', text: pubRes.error.userMessageFr };
+            this.render();
+            return;
+          }
+          // Best-effort mirror to backend API
+          await saasApi.updateAdminAppSettings({
+            apkUrl: upRes.downloadUrl,
+            apkOfficialFileName: upRes.fileName,
+            apkVersion,
+            apkSizeLabel: `${(upRes.sizeBytes / (1024 * 1024)).toFixed(1)} Mo`,
+            apkUpdatedAt: dateIn.value.trim(),
+            apkChangelog: logIn.value.trim(),
+            apkSha256: shaIn.value.trim(),
+            apkEnabled: enabledCb.checked,
+          }).catch(() => undefined);
+          this.message = {
+            kind: 'ok',
+            text: `Fichier APK « ${upRes.fileName} » téléversé dans Firebase Storage et confirmé dans Firestore (v${apkVersion}).`,
+          };
           await this.refreshData();
           this.render();
         } catch (err) {
@@ -2261,6 +2329,7 @@ export class AdminPanelController {
 
       uploadBox.append(fileInput, upRow);
       box.appendChild(uploadBox);
+      box.appendChild(createAdminMediaAssetsCard());
       wrap.appendChild(box);
     } else if (this.subTab === 'admob' && this.adMobSettings) {
       wrap.appendChild(this.buildPaymentMasterCard());
@@ -2330,13 +2399,14 @@ export class AdminPanelController {
           const res = await saasApi.updateAdminAdMobSettings({ enabled: nextEnabled });
           this.adMobSettings = res.settings;
           await this.refreshData();
-          const cloudOk = await this.syncCurrentAdminConfigToCloud();
+          const cloudRes = await this.syncCurrentAdminConfigToCloud();
           this.message = {
-            kind: 'ok',
-            text: (nextEnabled
-              ? 'AdMob ENABLED globally. Connected clients & Android APK sync automatically without rebuild.'
-              : 'AdMob DISABLED globally. Ad requests stopped and banners hidden while keeping all unit IDs saved.') +
-              (cloudOk ? ' (Cloud synced)' : ''),
+            kind: cloudRes.synced ? 'ok' : 'err',
+            text: cloudRes.synced
+              ? (nextEnabled
+                ? 'AdMob ACTIVÉ et confirmé dans Firebase Cloud Firestore.'
+                : 'AdMob DÉSACTIVÉ et confirmé dans Firebase Cloud Firestore.')
+              : `AdMob modifié localement mais NON confirmé dans Firebase Cloud : ${cloudRes.errorFr}`,
           };
           this.render();
         } catch (err) {
@@ -2494,8 +2564,13 @@ export class AdminPanelController {
           });
           this.adMobSettings = res.settings;
           await this.refreshData();
-          const cloudOk = await this.syncCurrentAdminConfigToCloud();
-          this.message = { kind: 'ok', text: t('admob.savedOk') + (cloudOk ? ' (Firebase Cloud)' : '') };
+          const cloudRes = await this.syncCurrentAdminConfigToCloud();
+          this.message = {
+            kind: cloudRes.synced ? 'ok' : 'err',
+            text: cloudRes.synced
+              ? t('admob.savedOk') + ' (confirmé Firebase Cloud)'
+              : `${t('admob.savedOk')} — NON confirmé dans Firebase Cloud : ${cloudRes.errorFr}`,
+          };
           this.render();
         } catch (err) {
           this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };
@@ -2741,13 +2816,14 @@ export class AdminPanelController {
         this.paymentSettings = res.settings;
         this.onPaymentSettingsChanged?.(res.settings.paymentsEnabled);
         await this.refreshData();
-        const cloudOk = await this.syncCurrentAdminConfigToCloud();
+        const cloudRes = await this.syncCurrentAdminConfigToCloud();
         this.message = {
-          kind: 'ok',
-          text: (nextEnabled
-            ? 'Paiement RÉACTIVÉ : tout est redevenu normal (abonnement 25 USDT / 30 jours requis).'
-            : 'Paiement DÉSACTIVÉ : tout est désormais GRATUIT pour tous les utilisateurs.') +
-            (cloudOk ? ' (Enregistré définitivement dans Firebase Cloud)' : ' (Connectez Google Cloud pour sauvegarder définitivement)'),
+          kind: cloudRes.synced ? 'ok' : 'err',
+          text: cloudRes.synced
+            ? (nextEnabled
+              ? 'Paiement RÉACTIVÉ et confirmé dans Firebase Cloud Firestore (abonnement requis).'
+              : 'Paiement DÉSACTIVÉ et confirmé dans Firebase Cloud Firestore (tout est GRATUIT).')
+            : `Paiement modifié localement mais NON confirmé dans Firebase Cloud : ${cloudRes.errorFr}`,
         };
         this.render();
       } catch (err) {

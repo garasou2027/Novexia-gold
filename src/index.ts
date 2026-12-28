@@ -64,6 +64,50 @@ function bootstrapApp(): void {
   }
 }
 
+function attemptOneShotCacheRecovery(reason: unknown): boolean {
+  const msg = reason instanceof Error ? reason.message : String(reason ?? '');
+  const looksLikeStaleModule =
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('does not provide an export named') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module');
+  if (!looksLikeStaleModule) return false;
+  try {
+    const key = 'novexia_sw_recovery_once';
+    if (window.sessionStorage.getItem(key) === '1') return false;
+    window.sessionStorage.setItem(key, '1');
+    const cleanupTasks: Array<Promise<unknown>> = [];
+    if ('serviceWorker' in navigator) {
+      cleanupTasks.push(
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => undefined),
+      );
+    }
+    if ('caches' in window) {
+      cleanupTasks.push(
+        caches
+          .keys()
+          .then((keys) => Promise.all(keys.filter((k) => k.startsWith('novexia-')).map((k) => caches.delete(k))))
+          .catch(() => undefined),
+      );
+    }
+    void Promise.all(cleanupTasks).finally(() => window.location.reload());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+window.addEventListener('error', (e) => {
+  attemptOneShotCacheRecovery(e.error ?? e.message);
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  attemptOneShotCacheRecovery(e.reason);
+});
+
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', bootstrapApp, { once: true });
 } else {

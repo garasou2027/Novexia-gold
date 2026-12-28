@@ -1,0 +1,61 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'garasou2008@hotmail.fr';
+    }
+
+    // Public audio catalog (MP3 / audio files). Zero PII or secrets.
+    match /music/{trackId}/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('audio/.*') ||
+          request.resource.contentType == 'application/octet-stream'
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Official Android APK binaries. Zero PII or secrets.
+    match /apk/{version}/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 200 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/vnd.android.package-archive' ||
+          request.resource.contentType == 'application/octet-stream' ||
+          request.resource.contentType == 'application/zip' ||
+          fileName.matches('.*\\.[aA][pP][kK]$')
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Public site media assets (logos, banners, icons, public documents). Zero PII or secrets.
+    match /media/{category}/{assetId}/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'text/plain' ||
+          request.resource.contentType == 'application/json'
+        );
+      allow delete: if isAdmin();
+    }
+  }
+}

@@ -3,6 +3,9 @@
     "database": "ai-studio-novexiaxauusdpro-0c65e2c4-870a-4625-b0f0-63fa649d2d5e",
     "rules": "firestore.rules"
   },
+  "storage": {
+    "rules": "storage.rules"
+  },
   "hosting": {
     "public": "dist",
     "ignore": [

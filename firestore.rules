@@ -103,16 +103,122 @@ service cloud.firestore {
 
     function isValidAppConfig(data) {
       return data.keys().hasAll(['paymentsEnabled', 'updatedBy', 'updatedAtMs', 'updatedAt'])
-        && data.keys().hasOnly(['paymentsEnabled', 'paymentUpdatedBy', 'adMob', 'wallets', 'extraWallets', 'appSettings', 'musicConfig', 'updatedBy', 'updatedAtMs', 'updatedAt'])
+        && data.keys().hasOnly([
+          'paymentsEnabled', 'paymentUpdatedBy', 'adMob', 'wallets', 'extraWallets',
+          'appSettings', 'musicConfig', 'musicSettings', 'siteSettings',
+          'pageConfig', 'featureFlags', 'activeApk', 'activeWeb',
+          'updatedBy', 'updatedAtMs', 'updatedAt'
+        ])
         && data.paymentsEnabled is bool
         && (!('paymentUpdatedBy' in data) || (data.paymentUpdatedBy is string && data.paymentUpdatedBy.size() <= 254))
-        && (!('adMob' in data) || (data.adMob is map && data.adMob.size() <= 20))
-        && (!('wallets' in data) || (data.wallets is map && data.wallets.size() <= 5))
+        && (!('adMob' in data) || (data.adMob is map && data.adMob.size() <= 25))
+        && (!('wallets' in data) || (data.wallets is map && data.wallets.size() <= 10))
         && (!('extraWallets' in data) || (data.extraWallets is map && data.extraWallets.size() <= 15))
-        && (!('appSettings' in data) || (data.appSettings is map && data.appSettings.size() <= 20))
-        && (!('musicConfig' in data) || (data.musicConfig is map && data.musicConfig.size() <= 5))
+        && (!('appSettings' in data) || (data.appSettings is map && data.appSettings.size() <= 25))
+        && (!('musicConfig' in data) || (data.musicConfig is map && data.musicConfig.size() <= 10))
+        && (!('musicSettings' in data) || (data.musicSettings is map && data.musicSettings.size() <= 15))
+        && (!('siteSettings' in data) || (data.siteSettings is map && data.siteSettings.size() <= 30))
+        && (!('pageConfig' in data) || (data.pageConfig is map && data.pageConfig.size() <= 30))
+        && (!('featureFlags' in data) || (data.featureFlags is map && data.featureFlags.size() <= 40))
+        && (!('activeApk' in data) || (data.activeApk is map && data.activeApk.size() <= 20))
+        && (!('activeWeb' in data) || (data.activeWeb is map && data.activeWeb.size() <= 15))
         && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 254
         && data.updatedAtMs is number && data.updatedAtMs >= 0
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAudioUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 2048
+        && (url.matches('^https://.+') || url.matches('^/assets/.+'));
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() >= 8 && url.size() <= 2048
+        && url.matches('^https://.+');
+    }
+
+    function isValidMusicTrack(data, trackId) {
+      return data.keys().hasAll(['id', 'title', 'url', 'source', 'enabled', 'order', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'artist', 'url', 'source', 'fileName', 'mimeType',
+          'storagePath', 'sizeBytes', 'durationSec', 'enabled', 'isDefault',
+          'order', 'addedBy', 'createdAtUtc', 'updatedAt'
+        ])
+        && data.id == trackId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('artist' in data) || (data.artist is string && data.artist.size() <= 120))
+        && isValidAudioUrl(data.url)
+        && data.source in ['storage', 'url', 'bundled']
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 256))
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100))
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 512))
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 50000000))
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400))
+        && data.enabled is bool
+        && (!('isDefault' in data) || data.isDefault is bool)
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 254))
+        && (!('createdAtUtc' in data) || (data.createdAtUtc is string && data.createdAtUtc.size() <= 64))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidApkRelease(data, releaseId) {
+      return data.keys().hasAll(['id', 'version', 'versionCode', 'downloadUrl', 'fileName', 'status', 'mandatory', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'version', 'versionCode', 'minSupportedVersion', 'downloadUrl',
+          'fileName', 'storagePath', 'sizeBytes', 'sha256Signature', 'releaseNotes',
+          'status', 'mandatory', 'publishedBy', 'publishedAtUtc', 'updatedAt'
+        ])
+        && data.id == releaseId
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 40
+        && data.versionCode is number && data.versionCode >= 1 && data.versionCode <= 10000000
+        && (!('minSupportedVersion' in data) || (data.minSupportedVersion is string && data.minSupportedVersion.size() <= 40))
+        && isValidHttpsUrl(data.downloadUrl)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 256
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 512))
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 250000000))
+        && (!('sha256Signature' in data) || (data.sha256Signature is string && data.sha256Signature.size() <= 128))
+        && (!('releaseNotes' in data) || (data.releaseNotes is string && data.releaseNotes.size() <= 2000))
+        && data.status in ['ACTIVE', 'DISABLED', 'ROLLED_BACK']
+        && data.mandatory is bool
+        && (!('publishedBy' in data) || (data.publishedBy is string && data.publishedBy.size() <= 254))
+        && (!('publishedAtUtc' in data) || (data.publishedAtUtc is string && data.publishedAtUtc.size() <= 64))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWebRelease(data, releaseId) {
+      return data.keys().hasAll(['id', 'version', 'status', 'mandatory', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'version', 'minSupportedVersion', 'releaseNotes', 'status',
+          'mandatory', 'publishedBy', 'publishedAtUtc', 'updatedAt'
+        ])
+        && data.id == releaseId
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 40
+        && (!('minSupportedVersion' in data) || (data.minSupportedVersion is string && data.minSupportedVersion.size() <= 40))
+        && (!('releaseNotes' in data) || (data.releaseNotes is string && data.releaseNotes.size() <= 2000))
+        && data.status in ['ACTIVE', 'DISABLED', 'ROLLED_BACK']
+        && data.mandatory is bool
+        && (!('publishedBy' in data) || (data.publishedBy is string && data.publishedBy.size() <= 254))
+        && (!('publishedAtUtc' in data) || (data.publishedAtUtc is string && data.publishedAtUtc.size() <= 64))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMediaAsset(data, assetId) {
+      return data.keys().hasAll(['id', 'name', 'category', 'url', 'storagePath', 'fileName', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'category', 'url', 'storagePath', 'fileName',
+          'mimeType', 'sizeBytes', 'uploadedBy', 'createdAtUtc', 'updatedAt'
+        ])
+        && data.id == assetId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.category in ['logo', 'image', 'document', 'banner']
+        && isValidHttpsUrl(data.url)
+        && data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 512
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 256
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100))
+        && (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 20000000))
+        && (!('uploadedBy' in data) || (data.uploadedBy is string && data.uploadedBy.size() <= 254))
+        && (!('createdAtUtc' in data) || (data.createdAtUtc is string && data.createdAtUtc.size() <= 64))
         && data.updatedAt == request.time;
     }
 
@@ -287,6 +393,40 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isAdmin() && configId == 'global' && isValidAppConfig(incoming());
       allow delete: if false;
+    }
+
+    // Persistent public music catalog (non-PII, permanent Firebase Storage / HTTPS / bundled URLs only).
+    // Writable strictly by verified Admin.
+    match /music_tracks/{trackId} {
+      allow get: if isValidId(trackId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(trackId) && isValidMusicTrack(incoming(), trackId);
+      allow delete: if isAdmin() && isValidId(trackId);
+    }
+
+    // Persistent public Android APK releases (non-PII, permanent HTTPS / Firebase Storage URLs only).
+    // Writable strictly by verified Admin.
+    match /apk_releases/{releaseId} {
+      allow get: if isValidId(releaseId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(releaseId) && isValidApkRelease(incoming(), releaseId);
+      allow delete: if isAdmin() && isValidId(releaseId);
+    }
+
+    // Persistent public Web/PWA releases (non-PII). Writable strictly by verified Admin.
+    match /web_releases/{releaseId} {
+      allow get: if isValidId(releaseId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(releaseId) && isValidWebRelease(incoming(), releaseId);
+      allow delete: if isAdmin() && isValidId(releaseId);
+    }
+
+    // Persistent public media assets (logos, banners, images, public docs). Writable strictly by verified Admin.
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(assetId) && isValidMediaAsset(incoming(), assetId);
+      allow delete: if isAdmin() && isValidId(assetId);
     }
 
     // Health-check doc path (read-only ping)

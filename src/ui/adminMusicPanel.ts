@@ -1,15 +1,27 @@
 import { el } from './dom.ts';
 import { musicApi, notifyMusicUpdated } from '../services/musicApi.ts';
 import {
-  isFirebaseAdminSignedIn,
-  saveAdminAppConfigToFirestore,
-} from '../services/firestoreSync.ts';
-import {
+  DEFAULT_MUSIC_TRACK_DURATION_SEC,
+  DEFAULT_MUSIC_TRACK_ID,
+  DEFAULT_MUSIC_TRACK_URL,
+  DEFAULT_MUSIC_VOLUME,
   formatAudioTime,
   type AdminMusicOverviewDto,
-  type CloudMusicConfig,
   type MusicTrackDto,
 } from '../music/types.ts';
+import {
+  deleteMusicTrackVerified,
+  getFirebaseAdminStatus,
+  listMusicTracksFresh,
+  loadAppConfigFresh,
+  reorderMusicTracksBatchVerified,
+  saveAppConfigVerified,
+  saveMusicTrackVerified,
+  updateMusicTrackFieldsVerified,
+  type PersistentMusicTrack,
+} from '../services/firebasePersistence.ts';
+import { uploadFileToFirebaseStorage } from '../services/firebaseStorageService.ts';
+import { isPermanentPublicUrl, sanitizeFirestoreId } from '../services/persistenceCore.ts';
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -30,39 +42,73 @@ function formatAddedDate(iso?: string): string {
   });
 }
 
-function buildCloudMusicPayload(overview: AdminMusicOverviewDto): CloudMusicConfig {
+function toDto(t: PersistentMusicTrack): MusicTrackDto {
   return {
-    enabled: overview.enabled,
-    defaultVolume: overview.defaultVolume,
-    urlTracks: overview.tracks
-      .filter((t) => t.source === 'url')
-      .slice(0, 50)
-      .map((t) => ({
-        id: t.id,
-        title: t.title,
-        artist: t.artist,
-        url: t.url,
-        ...(typeof t.durationSec === 'number' && Number.isFinite(t.durationSec)
-          ? { durationSec: t.durationSec }
-          : {}),
-        enabled: t.enabled,
-        order: t.order,
-        addedBy: t.addedBy,
-        createdAtUtc: t.createdAtUtc,
-      })),
+    id: t.id,
+    title: t.title,
+    artist: t.artist || 'CRYPTOSCAN Audio',
+    url: t.url,
+    source: t.source === 'storage' ? 'upload' : t.source === 'bundled' ? 'bundled' : 'url',
+    fileName: t.fileName,
+    mimeType: t.mimeType,
+    sizeBytes: t.sizeBytes,
+    durationSec: t.durationSec,
+    enabled: t.enabled !== false,
+    isDefault: Boolean(t.isDefault),
+    order: typeof t.order === 'number' ? t.order : 0,
+    addedBy: t.addedBy || 'admin',
+    createdAtUtc: t.createdAtUtc || '',
   };
 }
 
-async function syncMusicToCloud(overview: AdminMusicOverviewDto): Promise<boolean> {
-  if (!isFirebaseAdminSignedIn()) return false;
-  const res = await saveAdminAppConfigToFirestore({
-    musicConfig: buildCloudMusicPayload(overview),
-  });
-  return res.synced;
+function toPersistent(t: MusicTrackDto, storagePath?: string): PersistentMusicTrack {
+  const source: PersistentMusicTrack['source'] =
+    storagePath || t.url.includes('firebasestorage.googleapis.com')
+      ? 'storage'
+      : t.source === 'bundled' || t.url.startsWith('/assets/')
+        ? 'bundled'
+        : 'url';
+  return {
+    id: sanitizeFirestoreId(t.id),
+    title: t.title,
+    artist: t.artist || 'CRYPTOSCAN Audio',
+    url: t.url,
+    source,
+    fileName: t.fileName,
+    mimeType: t.mimeType,
+    storagePath,
+    sizeBytes: t.sizeBytes,
+    durationSec: t.durationSec,
+    enabled: t.enabled !== false,
+    isDefault: Boolean(t.isDefault),
+    order: typeof t.order === 'number' ? t.order : 0,
+    addedBy: t.addedBy || 'admin',
+    createdAtUtc: t.createdAtUtc || new Date().toISOString(),
+  };
+}
+
+function makeDefaultBundledTrack(): PersistentMusicTrack {
+  return {
+    id: DEFAULT_MUSIC_TRACK_ID,
+    title: 'Ambiance Piano — CRYPTOSCAN IA',
+    artist: 'CRYPTOSCAN Audio',
+    url: DEFAULT_MUSIC_TRACK_URL,
+    source: 'bundled',
+    fileName: 'ssstik.io_1798422343433_326b4dca.mp3',
+    mimeType: 'audio/mpeg',
+    durationSec: DEFAULT_MUSIC_TRACK_DURATION_SEC,
+    enabled: true,
+    isDefault: true,
+    order: 0,
+    addedBy: 'system',
+    createdAtUtc: new Date().toISOString(),
+  };
 }
 
 export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
   let overview: AdminMusicOverviewDto | null = null;
+  let cloudTracks: PersistentMusicTrack[] = [];
+  let storagePathById = new Map<string, string>();
   let status: { kind: 'ok' | 'err'; text: string } | null = null;
   let busy = false;
   let confirmDeleteId: string | null = null;
@@ -73,6 +119,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
   let uploadProgress: { label: string; percent: number } | null = null;
   let previewAudio: HTMLAudioElement | null = null;
   let previewTrackId: string | null = null;
+  let usingFirebaseSource = false;
   const probedDurations = new Map<string, number>();
 
   const stopPreview = () => {
@@ -88,26 +135,74 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     status = { kind, text };
   };
 
-  const applyAndNotify = async (next: AdminMusicOverviewDto, successText: string) => {
-    overview = next;
-    notifyMusicUpdated();
-    const cloudSynced = await syncMusicToCloud(next);
-    showStatus(
-      'ok',
-      cloudSynced ? `${successText} (synchronisé Firebase Cloud)` : successText,
-    );
-    render();
+  const rebuildOverviewFromCloud = (
+    docs: PersistentMusicTrack[],
+    enabled: boolean,
+    defaultVolume: number,
+  ): AdminMusicOverviewDto => {
+    cloudTracks = docs;
+    storagePathById = new Map();
+    for (const d of docs) {
+      if (d.storagePath) storagePathById.set(d.id, d.storagePath);
+    }
+    const dtoTracks = docs.map(toDto);
+    return {
+      enabled,
+      defaultVolume,
+      loop: true,
+      tracks: dtoTracks,
+      storageReady: true,
+      storageDirHint: 'Firebase Storage (music/)',
+      updatedBy: 'firebase',
+      updatedAtUtc: new Date().toISOString(),
+    };
+  };
+
+  const reloadFromFirebase = async (): Promise<void> => {
+    const [docs, cfg] = await Promise.all([listMusicTracksFresh(), loadAppConfigFresh()]);
+    const ms = cfg?.musicSettings as { enabled?: boolean; defaultVolume?: number } | undefined;
+    const mc = cfg?.musicConfig;
+    const enabled =
+      typeof ms?.enabled === 'boolean'
+        ? ms.enabled
+        : typeof mc?.enabled === 'boolean'
+          ? mc.enabled
+          : overview?.enabled ?? true;
+    const defaultVolume =
+      typeof ms?.defaultVolume === 'number' && Number.isFinite(ms.defaultVolume)
+        ? Math.max(0, Math.min(1, ms.defaultVolume))
+        : typeof mc?.defaultVolume === 'number' && Number.isFinite(mc.defaultVolume)
+          ? Math.max(0, Math.min(1, mc.defaultVolume))
+          : overview?.defaultVolume ?? DEFAULT_MUSIC_VOLUME;
+
+    if (docs.length > 0) {
+      usingFirebaseSource = true;
+      overview = rebuildOverviewFromCloud(docs, enabled, defaultVolume);
+      return;
+    }
+
+    // Fallback read when Firestore music_tracks is still empty
+    try {
+      const serverOv = await musicApi.getAdminOverview();
+      overview = {
+        ...serverOv,
+        enabled,
+        defaultVolume,
+      };
+      cloudTracks = serverOv.tracks.map((t) => toPersistent(t));
+    } catch {
+      const fallback = [makeDefaultBundledTrack()];
+      overview = rebuildOverviewFromCloud(fallback, enabled, defaultVolume);
+    }
   };
 
   const ensureDurationProbed = (track: MusicTrackDto) => {
     if (typeof track.durationSec === 'number' && track.durationSec > 0) return;
     if (probedDurations.has(track.id)) return;
-    probedDurations.set(track.id, -1); // mark in-flight
+    probedDurations.set(track.id, -1);
     const audio = document.createElement('audio');
     audio.preload = 'metadata';
-    const cleanup = () => {
-      audio.removeAttribute('src');
-    };
+    const cleanup = () => audio.removeAttribute('src');
     audio.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         probedDurations.set(track.id, Math.round(audio.duration * 100) / 100);
@@ -119,10 +214,59 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     audio.src = track.url;
   };
 
+  const ensureCloudTracksSeededIfEmpty = async (): Promise<boolean> => {
+    const existing = await listMusicTracksFresh();
+    if (existing.length > 0) return true;
+    const seedList =
+      cloudTracks.length > 0 ? cloudTracks : [makeDefaultBundledTrack()];
+    for (let i = 0; i < seedList.length; i++) {
+      const item = seedList[i]!;
+      if (!isPermanentPublicUrl(item.url, true)) continue;
+      const res = await saveMusicTrackVerified({ ...item, order: i, isDefault: i === 0 });
+      if (!res.ok) {
+        showStatus('err', res.error.userMessageFr);
+        return false;
+      }
+    }
+    usingFirebaseSource = true;
+    return true;
+  };
+
   const render = () => {
     host.replaceChildren();
     const wrap = el('div', 'space-y-5');
     wrap.dataset.musicManager = '1';
+
+    const fbStatus = getFirebaseAdminStatus();
+
+    // Real Firebase Cloud status indicator (no fake success)
+    const fbBar = el(
+      'div',
+      `px-4 py-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+        fbStatus.isAdmin
+          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+          : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+      }`,
+    );
+    fbBar.appendChild(
+      el(
+        'span',
+        'font-medium',
+        fbStatus.isAdmin
+          ? `☁ Firebase Storage & Firestore connectés (${fbStatus.email}) — sauvegarde définitive vérifiée.`
+          : `⚠ ${fbStatus.messageFr}`,
+      ),
+    );
+    if (usingFirebaseSource) {
+      fbBar.appendChild(
+        el(
+          'span',
+          'px-2 py-0.5 rounded bg-emerald-500/20 text-[10px] font-mono font-bold text-emerald-100',
+          'SOURCE : FIREBASE',
+        ),
+      );
+    }
+    wrap.appendChild(fbBar);
 
     if (status) {
       const notice = el(
@@ -150,7 +294,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         el(
           'div',
           'rounded-xl border border-white/[0.08] bg-[#0D1119] p-6 text-xs text-[#94A3B8]',
-          'Chargement du MUSIC MANAGER...',
+          'Chargement de MUSIC MANAGER depuis Firebase...',
         ),
       );
       host.appendChild(wrap);
@@ -158,45 +302,29 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     }
 
     const current = overview;
-    const activeCount = current.tracks.filter((t) => t.enabled).length;
 
     // ── Header & Global Controls ────────────────────────────────────
     const settingsCard = el(
       'section',
-      'rounded-xl border border-[#D4AF37]/35 bg-[#0D1119] p-5 space-y-4',
+      'rounded-xl border border-[#D4AF37]/30 bg-[#0D1119] p-5 space-y-4',
     );
-    const sHead = el('div', 'flex flex-wrap items-start justify-between gap-4');
-    const sTitle = el('div', 'space-y-1.5');
-    const titleLine = el('div', 'flex flex-wrap items-center gap-2');
-    titleLine.appendChild(
-      el('h3', 'font-[Manrope] text-base font-extrabold text-[#F0D98A]', '♪ MUSIC MANAGER'),
-    );
-    titleLine.appendChild(
-      el(
-        'span',
-        `px-2 py-0.5 rounded text-[10px] font-bold border ${
-          current.storageReady
-            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-            : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-        }`,
-        current.storageReady
-          ? `Stockage prêt · ${current.storageDirHint || 'data/music'}`
-          : 'Stockage indisponible',
-      ),
-    );
-    titleLine.appendChild(
-      el(
-        'span',
-        'px-2 py-0.5 rounded text-[10px] font-bold bg-white/[0.06] text-[#CBD5E1] tabular-nums',
-        `${activeCount} actif${activeCount > 1 ? 's' : ''} / ${current.tracks.length} total`,
-      ),
-    );
+    const sHead = el('div', 'flex flex-wrap items-center justify-between gap-3');
+    const sTitle = el('div', 'space-y-0.5');
     sTitle.append(
-      titleLine,
+      el('div', 'flex items-center gap-2', ''),
       el(
         'p',
         'text-xs text-[#94A3B8]',
-        'Gérez votre bibliothèque audio synchronisée en temps réel avec le lecteur permanent des utilisateurs (volume par défaut 60%, lecture en boucle continue).',
+        `${current.tracks.length} morceau(x) · ${current.tracks.filter((t) => t.enabled).length} actif(s) · Lecture en boucle infinie · Synchronisation temps réel Firebase.`,
+      ),
+    );
+    const titleInner = sTitle.firstElementChild as HTMLElement;
+    titleInner.append(
+      el('h3', 'font-[Manrope] text-base font-extrabold text-[#F0D98A] tracking-wide', 'MUSIC MANAGER'),
+      el(
+        'span',
+        'px-2 py-0.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[10px] font-bold text-[#F0D98A]',
+        'ADMIN',
       ),
     );
 
@@ -204,10 +332,9 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     const addTriggerBtn = el(
       'button',
       'px-4 py-2 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer hover:bg-[#E5C65C] transition',
-      showAddPanel ? '▲ Masquer l’ajout' : '+ Ajouter un morceau',
+      showAddPanel ? '＋ Masquer l’ajout' : '＋ Ajouter un morceau',
     );
     addTriggerBtn.type = 'button';
-    addTriggerBtn.dataset.musicAddTrigger = '1';
     addTriggerBtn.addEventListener('click', () => {
       showAddPanel = !showAddPanel;
       render();
@@ -232,14 +359,36 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     toggleBtn.disabled = busy;
     toggleBtn.addEventListener('click', async () => {
       busy = true;
+      const nextEnabled = !current.enabled;
       try {
-        const next = await musicApi.updateSettings({ enabled: !current.enabled });
-        await applyAndNotify(
-          next,
-          next.enabled ? 'Musique d’ambiance activée.' : 'Musique d’ambiance désactivée.',
+        const res = await saveAppConfigVerified({
+          musicSettings: {
+            enabled: nextEnabled,
+            defaultVolume: current.defaultVolume,
+            loop: true,
+            autoplay: true,
+          },
+          musicConfig: {
+            enabled: nextEnabled,
+            defaultVolume: current.defaultVolume,
+            urlTracks: [],
+          },
+        });
+        if (!res.ok) {
+          showStatus('err', res.error.userMessageFr);
+          render();
+          return;
+        }
+        // Best-effort mirror to backend
+        void musicApi.updateSettings({ enabled: nextEnabled }).catch(() => undefined);
+        await reloadFromFirebase();
+        notifyMusicUpdated();
+        showStatus(
+          'ok',
+          nextEnabled
+            ? 'Musique d’ambiance activée et confirmée dans Firebase Firestore.'
+            : 'Musique d’ambiance désactivée et confirmée dans Firebase Firestore.',
         );
-      } catch (err) {
-        showStatus('err', err instanceof Error ? err.message : 'Erreur de mise à jour.');
         render();
       } finally {
         busy = false;
@@ -278,17 +427,33 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     saveVolBtn.disabled = busy;
     saveVolBtn.addEventListener('click', async () => {
       busy = true;
+      const vol = Math.max(0, Math.min(1, Number(volSlider.value) / 100));
       try {
-        const next = await musicApi.updateSettings({
-          defaultVolume: Number(volSlider.value) / 100,
-          loop: true,
+        const res = await saveAppConfigVerified({
+          musicSettings: {
+            enabled: current.enabled,
+            defaultVolume: vol,
+            loop: true,
+            autoplay: true,
+          },
+          musicConfig: {
+            enabled: current.enabled,
+            defaultVolume: vol,
+            urlTracks: [],
+          },
         });
-        await applyAndNotify(
-          next,
-          `Volume par défaut enregistré à ${Math.round(next.defaultVolume * 100)}%.`,
+        if (!res.ok) {
+          showStatus('err', res.error.userMessageFr);
+          render();
+          return;
+        }
+        void musicApi.updateSettings({ defaultVolume: vol, loop: true }).catch(() => undefined);
+        await reloadFromFirebase();
+        notifyMusicUpdated();
+        showStatus(
+          'ok',
+          `Volume par défaut enregistré à ${Math.round(vol * 100)}% et confirmé dans Firebase Firestore.`,
         );
-      } catch (err) {
-        showStatus('err', err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.');
         render();
       } finally {
         busy = false;
@@ -298,19 +463,19 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     settingsCard.appendChild(volRow);
     wrap.appendChild(settingsCard);
 
-    // ── Add New Tracks Grid (Multi-Upload OR HTTPS URL) ─────────────
+    // ── Add New Tracks Grid (Firebase Storage Upload OR HTTPS URL) ───
     if (showAddPanel) {
       const addGrid = el('div', 'grid grid-cols-1 lg:grid-cols-2 gap-4');
       addGrid.dataset.musicUploadZone = '1';
 
-      // Card 1: Direct Multi-File Audio Upload
+      // Card 1: Direct Multi-File Upload to Firebase Storage
       const uploadCard = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-3');
       uploadCard.append(
         el('h4', 'font-[Manrope] text-sm font-bold text-white', 'Importer un ou plusieurs fichiers MP3'),
         el(
           'p',
           'text-[11px] text-[#94A3B8]',
-          'Import direct depuis téléphone ou ordinateur (MP3, WAV, OGG, M4A, AAC, WEBM, FLAC — max 25 Mo par fichier). Plusieurs fichiers autorisés.',
+          'Téléversement permanent dans Firebase Storage + métadonnées confirmées dans Firestore (MP3, WAV, OGG, M4A, AAC, WEBM — max 25 Mo). Aucun lien temporaire.',
         ),
       );
       const upForm = document.createElement('form');
@@ -326,7 +491,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
       const upFile = document.createElement('input');
       upFile.type = 'file';
       upFile.multiple = true;
-      upFile.accept = 'audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm,.flac';
+      upFile.accept = 'audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm';
       upFile.required = true;
       upFile.dataset.musicFileInput = '1';
       upFile.className = 'w-full text-xs text-[#CBD5E1] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#D4AF37]/20 file:text-[#F0D98A] file:text-xs file:font-bold file:cursor-pointer';
@@ -334,13 +499,9 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
       const selectedInfo = el('div', 'text-[11px] text-[#94A3B8] min-h-[16px]');
       upFile.addEventListener('change', () => {
         const files = Array.from(upFile.files ?? []);
-        if (files.length === 0) {
-          selectedInfo.textContent = '';
-        } else if (files.length === 1) {
-          selectedInfo.textContent = `1 fichier prêt : ${files[0].name} (${formatBytes(files[0].size)})`;
-        } else {
-          selectedInfo.textContent = `${files.length} fichiers sélectionnés : ${files.map((f) => f.name).join(', ')}`;
-        }
+        if (files.length === 0) selectedInfo.textContent = '';
+        else if (files.length === 1) selectedInfo.textContent = `1 fichier prêt : ${files[0]!.name} (${formatBytes(files[0]!.size)})`;
+        else selectedInfo.textContent = `${files.length} fichiers sélectionnés : ${files.map((f) => f.name).join(', ')}`;
       });
 
       const progressWrap = el('div', uploadProgress ? 'space-y-1.5' : 'hidden');
@@ -358,7 +519,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
       const upSubmit = el(
         'button',
         'w-full py-2.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer hover:bg-[#E5C65C] transition disabled:opacity-60',
-        busy && uploadProgress ? 'Envoi en cours...' : 'Importer vers la bibliothèque',
+        busy && uploadProgress ? 'Envoi Firebase en cours...' : 'Importer vers Firebase Storage',
       );
       upSubmit.type = 'submit';
       upSubmit.disabled = busy;
@@ -372,59 +533,101 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
           render();
           return;
         }
+        const fbCheck = getFirebaseAdminStatus();
+        if (!fbCheck.isAdmin) {
+          showStatus('err', fbCheck.messageFr);
+          render();
+          return;
+        }
+
         busy = true;
         upSubmit.disabled = true;
         const customTitle = upTitle.value.trim();
         const customArtist = upArtist.value.trim() || 'CRYPTOSCAN Audio';
         const uploadedNames: string[] = [];
-        let lastOverview: AdminMusicOverviewDto | null = null;
         const failedErrors: string[] = [];
 
         try {
+          await ensureCloudTracksSeededIfEmpty();
+          let nextOrder = current.tracks.length;
+
           for (let i = 0; i < files.length; i++) {
-            const file = files[i];
+            const file = files[i]!;
             const baseTitle =
               files.length === 1 && customTitle
                 ? customTitle
                 : file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || file.name;
+            const trackId = sanitizeFirestoreId(`trk-${Date.now().toString(36)}-${i}`);
             const prefix = files.length > 1 ? `(${i + 1}/${files.length}) ` : '';
+
             const updateBar = (percent: number) => {
               uploadProgress = { label: `${prefix}${file.name}`, percent };
               progressWrap.className = 'space-y-1.5';
-              progressLabel.children[0].textContent = uploadProgress.label;
-              progressLabel.children[1].textContent = `${percent}%`;
+              progressLabel.children[0]!.textContent = uploadProgress.label;
+              progressLabel.children[1]!.textContent = `${percent}%`;
               progressFill.style.width = `${percent}%`;
-              upSubmit.textContent = `Envoi ${prefix}${percent}%...`;
+              upSubmit.textContent = `Firebase Storage ${prefix}${percent}%...`;
             };
             updateBar(0);
-            try {
-              const res = await musicApi.uploadTrackFile({
-                title: baseTitle,
-                artist: customArtist,
-                file,
-                onProgress: updateBar,
-              });
-              lastOverview = res.overview;
-              uploadedNames.push(res.track.title);
-            } catch (err) {
-              failedErrors.push(
-                `${file.name} : ${err instanceof Error ? err.message : 'échec'}`,
-              );
+
+            const storageRes = await uploadFileToFirebaseStorage({
+              file,
+              kind: 'music',
+              idOrVersion: trackId,
+              onProgress: updateBar,
+            });
+            if (!storageRes.ok) {
+              failedErrors.push(`${file.name} : ${storageRes.error.userMessageFr}`);
+              continue;
             }
+
+            const saveRes = await saveMusicTrackVerified({
+              id: trackId,
+              title: baseTitle,
+              artist: customArtist,
+              url: storageRes.downloadUrl,
+              source: 'storage',
+              fileName: storageRes.fileName,
+              mimeType: storageRes.mimeType,
+              storagePath: storageRes.storagePath,
+              sizeBytes: storageRes.sizeBytes,
+              enabled: true,
+              isDefault: nextOrder === 0,
+              order: nextOrder,
+              addedBy: fbCheck.email || 'admin',
+              createdAtUtc: new Date().toISOString(),
+            });
+
+            if (!saveRes.ok) {
+              failedErrors.push(`${file.name} : ${saveRes.error.userMessageFr}`);
+              continue;
+            }
+
+            nextOrder += 1;
+            uploadedNames.push(baseTitle);
+            // Best-effort mirror to backend API
+            void musicApi.addUrlTrack({
+              title: baseTitle,
+              artist: customArtist,
+              url: storageRes.downloadUrl,
+              enabled: true,
+            }).catch(() => undefined);
           }
 
           uploadProgress = null;
-          if (lastOverview) {
+          if (uploadedNames.length > 0) {
+            await reloadFromFirebase();
+            notifyMusicUpdated();
             const summary =
               uploadedNames.length === 1
-                ? `Morceau « ${uploadedNames[0]} » importé et publié.`
-                : `${uploadedNames.length} morceaux importés et publiés.`;
+                ? `Morceau « ${uploadedNames[0]} » enregistré définitivement dans Firebase Storage & Firestore.`
+                : `${uploadedNames.length} morceaux enregistrés définitivement dans Firebase Storage & Firestore.`;
             const suffix = failedErrors.length > 0 ? ` Erreurs : ${failedErrors.join(' | ')}` : '';
-            await applyAndNotify(lastOverview, summary + suffix);
+            showStatus('ok', summary + suffix);
           } else {
-            showStatus('err', failedErrors.join(' | ') || 'Échec de l’envoi audio.');
-            render();
+            showStatus('err', failedErrors.join(' | ') || 'Échec du téléversement vers Firebase Storage.');
           }
+          render();
         } finally {
           uploadProgress = null;
           busy = false;
@@ -432,14 +635,14 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
       });
       uploadCard.appendChild(upForm);
 
-      // Card 2: Add via HTTPS URL
+      // Card 2: Add via HTTPS URL (persisted in Firestore)
       const urlCard = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-3');
       urlCard.append(
         el('h4', 'font-[Manrope] text-sm font-bold text-white', 'Ajouter par lien audio HTTPS'),
         el(
           'p',
           'text-[11px] text-[#94A3B8]',
-          'Lien direct vers un fichier MP3/audio HTTPS. Synchronisé également dans Firebase Cloud si connecté.',
+          'Lien HTTPS direct vers un fichier MP3/audio permanent. Confirmé dans Firebase Firestore.',
         ),
       );
       const urlForm = document.createElement('form');
@@ -461,24 +664,55 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
       const urlSubmit = el(
         'button',
         'w-full py-2.5 rounded-lg border border-[#D4AF37]/60 bg-[#D4AF37]/15 text-[#F0D98A] text-xs font-extrabold cursor-pointer hover:bg-[#D4AF37]/25 transition disabled:opacity-60',
-        'Ajouter via lien HTTPS',
+        'Ajouter et confirmer dans Firestore',
       );
       urlSubmit.type = 'submit';
       urlSubmit.disabled = busy;
       urlForm.append(urlTitle, urlArtist, urlInput, urlSubmit);
       urlForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const urlVal = urlInput.value.trim();
+        if (!isPermanentPublicUrl(urlVal, false)) {
+          showStatus('err', 'URL invalide : utilisez exclusivement un lien HTTPS permanent (pas de http:// ni blob:).');
+          render();
+          return;
+        }
+        const fbCheck = getFirebaseAdminStatus();
+        if (!fbCheck.isAdmin) {
+          showStatus('err', fbCheck.messageFr);
+          render();
+          return;
+        }
         busy = true;
         try {
-          const res = await musicApi.addUrlTrack({
+          await ensureCloudTracksSeededIfEmpty();
+          const trackId = sanitizeFirestoreId(`url-${Date.now().toString(36)}`);
+          const saveRes = await saveMusicTrackVerified({
+            id: trackId,
             title: urlTitle.value.trim(),
             artist: urlArtist.value.trim() || 'CRYPTOSCAN Audio',
-            url: urlInput.value.trim(),
+            url: urlVal,
+            source: 'url',
             enabled: true,
+            isDefault: current.tracks.length === 0,
+            order: current.tracks.length,
+            addedBy: fbCheck.email || 'admin',
+            createdAtUtc: new Date().toISOString(),
           });
-          await applyAndNotify(res.overview, `Lien audio « ${res.track.title} » ajouté.`);
-        } catch (err) {
-          showStatus('err', err instanceof Error ? err.message : 'Lien audio invalide.');
+          if (!saveRes.ok) {
+            showStatus('err', saveRes.error.userMessageFr);
+            render();
+            return;
+          }
+          void musicApi.addUrlTrack({
+            title: saveRes.data.title,
+            artist: saveRes.data.artist,
+            url: saveRes.data.url,
+            enabled: true,
+          }).catch(() => undefined);
+          await reloadFromFirebase();
+          notifyMusicUpdated();
+          showStatus('ok', `Lien audio « ${saveRes.data.title} » enregistré et confirmé dans Firebase Firestore.`);
           render();
         } finally {
           busy = false;
@@ -494,30 +728,22 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
     const listCard = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-3');
     const listHead = el('div', 'flex flex-wrap items-center justify-between gap-2');
     listHead.append(
-      el(
-        'h4',
-        'font-[Manrope] text-sm font-bold text-white',
-        `Bibliothèque musicale (${current.tracks.length} morceau${current.tracks.length > 1 ? 'x' : ''})`,
-      ),
+      el('h4', 'font-[Manrope] text-sm font-bold text-white', 'Bibliothèque musicale (ordre de lecture)'),
       el(
         'span',
         'text-[11px] text-[#94A3B8]',
-        'Les morceaux actifs sont joués dans l’ordre ci-dessous puis en boucle continue.',
+        'Le 1er morceau actif est joué automatiquement au lancement.',
       ),
     );
     listCard.appendChild(listHead);
 
     if (current.tracks.length === 0) {
       listCard.appendChild(
-        el(
-          'p',
-          'text-xs text-[#94A3B8] py-3',
-          'Aucun morceau dans la bibliothèque. Utilisez « + Ajouter un morceau » ci-dessus pour importer un fichier MP3.',
-        ),
+        el('div', 'py-8 text-center text-xs text-[#94A3B8]', 'Aucun morceau dans la bibliothèque.'),
       );
     } else {
       const list = el('div', 'space-y-2.5');
-      current.tracks.forEach((tr: MusicTrackDto, idx: number) => {
+      current.tracks.forEach((tr, idx) => {
         ensureDurationProbed(tr);
         const probed = probedDurations.get(tr.id);
         const effectiveDuration =
@@ -529,39 +755,39 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
 
         const row = el(
           'div',
-          `rounded-xl border p-3.5 flex flex-col gap-3 ${
-            tr.enabled
-              ? 'border-white/[0.1] bg-[#06080D]/80'
-              : 'border-white/[0.05] bg-[#06080D]/40 opacity-65'
+          `rounded-xl border p-3.5 space-y-2.5 transition ${
+            idx === 0
+              ? 'border-[#D4AF37]/45 bg-[#D4AF37]/[0.05]'
+              : tr.enabled
+                ? 'border-white/[0.08] bg-[#06080D]'
+                : 'border-white/[0.05] bg-[#06080D]/60 opacity-70'
           }`,
         );
         row.dataset.musicTrackId = tr.id;
 
         if (editingId === tr.id) {
-          // Inline Edit Mode
           const editForm = document.createElement('form');
           editForm.className = 'flex flex-wrap items-center gap-2';
           const titleInp = document.createElement('input');
           titleInp.type = 'text';
-          titleInp.required = true;
           titleInp.value = editingTitle;
+          titleInp.required = true;
           titleInp.placeholder = 'Titre du morceau';
           titleInp.className = 'flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-[#0D1119] border border-[#D4AF37]/50 text-xs text-white';
           const artistInp = document.createElement('input');
           artistInp.type = 'text';
           artistInp.value = editingArtist;
           artistInp.placeholder = 'Artiste';
-          artistInp.className = 'flex-1 min-w-[120px] px-3 py-1.5 rounded-lg bg-[#0D1119] border border-white/[0.15] text-xs text-white';
+          artistInp.className = 'w-44 px-3 py-1.5 rounded-lg bg-[#0D1119] border border-white/[0.12] text-xs text-white';
           const saveEditBtn = el(
             'button',
-            'px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold cursor-pointer',
+            'px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#06080D] text-xs font-extrabold cursor-pointer',
             'Enregistrer',
           );
           saveEditBtn.type = 'submit';
-          saveEditBtn.disabled = busy;
           const cancelEditBtn = el(
             'button',
-            'px-3 py-1.5 rounded-lg border border-white/[0.12] text-[11px] text-[#CBD5E1] cursor-pointer',
+            'px-3 py-1.5 rounded-lg border border-white/[0.14] text-xs text-[#CBD5E1] cursor-pointer',
             'Annuler',
           );
           cancelEditBtn.type = 'button';
@@ -576,14 +802,20 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
             if (!newTitle) return;
             busy = true;
             try {
-              const res = await musicApi.updateTrack(tr.id, {
+              await ensureCloudTracksSeededIfEmpty();
+              const res = await updateMusicTrackFieldsVerified(tr.id, {
                 title: newTitle,
                 artist: artistInp.value.trim() || 'CRYPTOSCAN Audio',
               });
+              if (!res.ok) {
+                showStatus('err', res.error.userMessageFr);
+                render();
+                return;
+              }
               editingId = null;
-              await applyAndNotify(res.overview, `Titre mis à jour : « ${res.track.title} ».`);
-            } catch (err) {
-              showStatus('err', err instanceof Error ? err.message : 'Erreur de modification.');
+              await reloadFromFirebase();
+              notifyMusicUpdated();
+              showStatus('ok', `Titre mis à jour et confirmé dans Firebase : « ${newTitle} ».`);
               render();
             } finally {
               busy = false;
@@ -597,11 +829,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         const topRow = el('div', 'flex flex-wrap items-center justify-between gap-3');
         const left = el('div', 'flex items-center gap-3 min-w-0 flex-1');
         left.appendChild(
-          el(
-            'span',
-            'text-xs font-mono font-bold text-[#F0D98A] w-5 shrink-0 tabular-nums',
-            `${idx + 1}.`,
-          ),
+          el('span', 'text-xs font-mono font-bold text-[#F0D98A] w-5 shrink-0 tabular-nums', `${idx + 1}.`),
         );
         const meta = el('div', 'min-w-0 flex-1 space-y-0.5');
         const titleRow = el('div', 'flex flex-wrap items-center gap-1.5');
@@ -617,15 +845,16 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
           );
         }
 
+        const isCloudStored = Boolean(storagePathById.get(tr.id)) || tr.url.includes('firebasestorage.googleapis.com');
         const badgeText =
-          tr.source === 'bundled' ? 'Intégré' : tr.source === 'upload' ? 'MP3 Serveur' : 'Lien HTTPS';
+          tr.source === 'bundled' ? 'Intégré' : isCloudStored ? 'Firebase Storage' : 'Lien HTTPS';
         titleRow.appendChild(
           el(
             'span',
             `px-1.5 py-0.5 rounded text-[10px] font-bold ${
               tr.source === 'bundled'
                 ? 'bg-white/[0.1] text-[#E2E8F0]'
-                : tr.source === 'upload'
+                : isCloudStored
                   ? 'bg-sky-500/20 text-sky-200'
                   : 'bg-emerald-500/20 text-emerald-200'
             }`,
@@ -700,6 +929,31 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         });
         actions.appendChild(editBtn);
 
+        // Helper for atomic reorder in Firestore
+        const commitReorder = async (nextOrder: MusicTrackDto[], okText: string) => {
+          busy = true;
+          try {
+            await ensureCloudTracksSeededIfEmpty();
+            const persistentList = nextOrder.map((item, i) => ({
+              ...toPersistent(item, storagePathById.get(item.id)),
+              order: i,
+              isDefault: i === 0,
+            }));
+            const res = await reorderMusicTracksBatchVerified(persistentList);
+            if (!res.ok) {
+              showStatus('err', res.error.userMessageFr);
+              render();
+              return;
+            }
+            await reloadFromFirebase();
+            notifyMusicUpdated();
+            showStatus('ok', `${okText} (confirmé dans Firebase Firestore)`);
+            render();
+          } finally {
+            busy = false;
+          }
+        };
+
         // Play First
         if (idx > 0) {
           const firstBtn = el(
@@ -709,17 +963,9 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
           );
           firstBtn.type = 'button';
           firstBtn.disabled = busy;
-          firstBtn.addEventListener('click', async () => {
-            busy = true;
-            try {
-              const next = await musicApi.setTrackFirst(tr.id);
-              await applyAndNotify(next, `« ${tr.title} » est désormais le premier morceau.`);
-            } catch (err) {
-              showStatus('err', err instanceof Error ? err.message : 'Erreur de mise à jour.');
-              render();
-            } finally {
-              busy = false;
-            }
+          firstBtn.addEventListener('click', () => {
+            const moved = [tr, ...current.tracks.filter((x) => x.id !== tr.id)];
+            void commitReorder(moved, `« ${tr.title} » est désormais le premier morceau`);
           });
           actions.appendChild(firstBtn);
         }
@@ -733,17 +979,10 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         upBtn.type = 'button';
         upBtn.disabled = busy || idx === 0;
         upBtn.title = 'Monter dans l’ordre de lecture';
-        upBtn.addEventListener('click', async () => {
-          busy = true;
-          try {
-            const next = await musicApi.moveTrack(tr.id, 'up');
-            await applyAndNotify(next, 'Ordre de lecture mis à jour.');
-          } catch (err) {
-            showStatus('err', err instanceof Error ? err.message : 'Erreur de réorganisation.');
-            render();
-          } finally {
-            busy = false;
-          }
+        upBtn.addEventListener('click', () => {
+          const arr = [...current.tracks];
+          [arr[idx - 1], arr[idx]] = [arr[idx]!, arr[idx - 1]!];
+          void commitReorder(arr, 'Ordre de lecture mis à jour');
         });
 
         const downBtn = el(
@@ -754,17 +993,10 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         downBtn.type = 'button';
         downBtn.disabled = busy || idx === current.tracks.length - 1;
         downBtn.title = 'Descendre dans l’ordre de lecture';
-        downBtn.addEventListener('click', async () => {
-          busy = true;
-          try {
-            const next = await musicApi.moveTrack(tr.id, 'down');
-            await applyAndNotify(next, 'Ordre de lecture mis à jour.');
-          } catch (err) {
-            showStatus('err', err instanceof Error ? err.message : 'Erreur de réorganisation.');
-            render();
-          } finally {
-            busy = false;
-          }
+        downBtn.addEventListener('click', () => {
+          const arr = [...current.tracks];
+          [arr[idx], arr[idx + 1]] = [arr[idx + 1]!, arr[idx]!];
+          void commitReorder(arr, 'Ordre de lecture mis à jour');
         });
         actions.append(upBtn, downBtn);
 
@@ -783,15 +1015,21 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         enBtn.addEventListener('click', async () => {
           busy = true;
           try {
-            const res = await musicApi.updateTrack(tr.id, { enabled: !tr.enabled });
-            await applyAndNotify(
-              res.overview,
-              tr.enabled
-                ? `« ${tr.title} » désactivé (masqué aux utilisateurs).`
-                : `« ${tr.title} » activé (visible aux utilisateurs).`,
+            await ensureCloudTracksSeededIfEmpty();
+            const res = await updateMusicTrackFieldsVerified(tr.id, { enabled: !tr.enabled });
+            if (!res.ok) {
+              showStatus('err', res.error.userMessageFr);
+              render();
+              return;
+            }
+            await reloadFromFirebase();
+            notifyMusicUpdated();
+            showStatus(
+              'ok',
+              !tr.enabled
+                ? `« ${tr.title} » activé et confirmé dans Firebase Firestore.`
+                : `« ${tr.title} » désactivé et confirmé dans Firebase Firestore.`,
             );
-          } catch (err) {
-            showStatus('err', err instanceof Error ? err.message : 'Erreur de mise à jour.');
             render();
           } finally {
             busy = false;
@@ -799,7 +1037,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
         });
         actions.appendChild(enBtn);
 
-        // Inline Delete confirmation (removes from DB & disk)
+        // Inline Delete confirmation (Firestore + Firebase Storage)
         if (confirmDeleteId === tr.id) {
           const confirmBtn = el(
             'button',
@@ -812,11 +1050,17 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
             busy = true;
             try {
               if (previewTrackId === tr.id) stopPreview();
-              const next = await musicApi.deleteTrack(tr.id);
+              const sp = storagePathById.get(tr.id);
+              const res = await deleteMusicTrackVerified(tr.id, sp);
+              if (!res.ok) {
+                showStatus('err', res.error.userMessageFr);
+                render();
+                return;
+              }
               confirmDeleteId = null;
-              await applyAndNotify(next, `Morceau « ${tr.title} » supprimé définitivement.`);
-            } catch (err) {
-              showStatus('err', err instanceof Error ? err.message : 'Erreur de suppression.');
+              await reloadFromFirebase();
+              notifyMusicUpdated();
+              showStatus('ok', `Morceau « ${tr.title} » supprimé définitivement de Firebase.`);
               render();
             } finally {
               busy = false;
@@ -861,7 +1105,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
 
   render();
   try {
-    overview = await musicApi.getAdminOverview();
+    await reloadFromFirebase();
     render();
   } catch (err) {
     showStatus('err', err instanceof Error ? err.message : 'Impossible de charger MUSIC MANAGER.');

@@ -308,7 +308,7 @@
     },
     "AppConfig": {
       "title": "AppConfig",
-      "description": "Persistent admin-controlled runtime configuration (payment mode, AdMob, public wallet addresses, app distribution). Zero secrets or PII.",
+      "description": "Persistent admin-controlled runtime configuration (payment mode, AdMob, public wallet addresses, app distribution, music/site/page/feature flags, active release refs). Zero secrets or PII.",
       "type": "object",
       "properties": {
         "paymentsEnabled": { "type": "boolean" },
@@ -318,11 +318,100 @@
         "extraWallets": { "type": "object" },
         "appSettings": { "type": "object" },
         "musicConfig": { "type": "object" },
+        "musicSettings": { "type": "object" },
+        "siteSettings": { "type": "object" },
+        "pageConfig": { "type": "object" },
+        "featureFlags": { "type": "object" },
+        "activeApk": { "type": "object" },
+        "activeWeb": { "type": "object" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 254 },
         "updatedAtMs": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["paymentsEnabled", "updatedBy", "updatedAtMs", "updatedAt"]
+    },
+    "MusicTrack": {
+      "title": "MusicTrack",
+      "description": "Persistent audio track metadata referencing a permanent Firebase Storage URL, bundled asset path, or verified HTTPS audio URL. Never stores blob: URLs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "artist": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "source": { "type": "string", "enum": ["storage", "url", "bundled"] },
+        "fileName": { "type": "string", "maxLength": 256 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "sizeBytes": { "type": "number" },
+        "durationSec": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "order": { "type": "number" },
+        "addedBy": { "type": "string", "maxLength": 254 },
+        "createdAtUtc": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "url", "source", "enabled", "order", "updatedAt"]
+    },
+    "ApkRelease": {
+      "title": "ApkRelease",
+      "description": "Persistent Android APK release record referencing a permanent Firebase Storage download URL or verified HTTPS URL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "versionCode": { "type": "number" },
+        "minSupportedVersion": { "type": "string", "maxLength": 40 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "sizeBytes": { "type": "number" },
+        "sha256Signature": { "type": "string", "maxLength": 128 },
+        "releaseNotes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["ACTIVE", "DISABLED", "ROLLED_BACK"] },
+        "mandatory": { "type": "boolean" },
+        "publishedBy": { "type": "string", "maxLength": 254 },
+        "publishedAtUtc": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "version", "versionCode", "downloadUrl", "fileName", "status", "mandatory", "updatedAt"]
+    },
+    "WebRelease": {
+      "title": "WebRelease",
+      "description": "Persistent Web/PWA release configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "minSupportedVersion": { "type": "string", "maxLength": 40 },
+        "releaseNotes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["ACTIVE", "DISABLED", "ROLLED_BACK"] },
+        "mandatory": { "type": "boolean" },
+        "publishedBy": { "type": "string", "maxLength": 254 },
+        "publishedAtUtc": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "version", "status", "mandatory", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Persistent public media asset metadata (logos, images, documents) stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["logo", "image", "document", "banner"] },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "storagePath": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "sizeBytes": { "type": "number" },
+        "uploadedBy": { "type": "string", "maxLength": 254 },
+        "createdAtUtc": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "url", "storagePath", "fileName", "updatedAt"]
     }
   },
   "firestore": {
@@ -330,6 +419,10 @@
     "/profiles/{userId}": { "schema": { "$ref": "#/entities/Profile" }, "description": "User-editable preferences." },
     "/client_registry/{userId}": { "schema": { "$ref": "#/entities/ClientRegistry" }, "description": "Persistent Google-authenticated client directory and login counters (PII isolated to owner or admin)." },
     "/app_config/{configId}": { "schema": { "$ref": "#/entities/AppConfig" }, "description": "Persistent non-secret admin runtime settings (global doc readable by app on boot, writable strictly by verified admin)." },
+    "/music_tracks/{trackId}": { "schema": { "$ref": "#/entities/MusicTrack" }, "description": "Persistent public audio playlist metadata backed by Firebase Storage URLs. Writable strictly by verified admin." },
+    "/apk_releases/{releaseId}": { "schema": { "$ref": "#/entities/ApkRelease" }, "description": "Persistent public Android APK release metadata backed by Firebase Storage URLs. Writable strictly by verified admin." },
+    "/web_releases/{releaseId}": { "schema": { "$ref": "#/entities/WebRelease" }, "description": "Persistent public Web/PWA release history. Writable strictly by verified admin." },
+    "/media_assets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Persistent public media assets (logos, images, documents) backed by Firebase Storage. Writable strictly by verified admin." },
     "/subscriptions/{userId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Read-only for client; mutations strictly server/admin controlled." },
     "/payment_invoices/{invoiceId}": { "schema": { "$ref": "#/entities/PaymentInvoice" }, "description": "User can read own invoices; writes strictly server/admin controlled." },
     "/payment_transactions/{txKey}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Unique key network_txHash; writes strictly server/admin controlled." },

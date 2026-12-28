@@ -2,6 +2,12 @@ import { el } from './dom.ts';
 import { musicApi } from '../services/musicApi.ts';
 import { loadPublicAppConfigFromFirestore } from '../services/firestoreSync.ts';
 import {
+  subscribeAppConfig,
+  subscribeMusicTracks,
+  type PersistentMusicTrack,
+} from '../services/firebasePersistence.ts';
+import { isPermanentPublicUrl } from '../services/persistenceCore.ts';
+import {
   DEFAULT_MUSIC_TRACK_DURATION_SEC,
   DEFAULT_MUSIC_TRACK_ID,
   DEFAULT_MUSIC_TRACK_URL,
@@ -134,6 +140,9 @@ export class AmbientMusicPlayer {
   private prefs: MusicPrefs;
   private autoplayUnlockBound = false;
   private disposed = false;
+  private unsubFirestoreTracks: (() => void) | null = null;
+  private unsubFirestoreConfig: (() => void) | null = null;
+  private hasFirestoreTracks = false;
 
   private readonly handleUpdated = () => {
     void this.refreshPlaylist(true);
@@ -223,7 +232,106 @@ export class AmbientMusicPlayer {
     if (!this.prefs.userPaused) {
       void this.tryPlay();
     }
+    this.startFirestoreRealtimeSync();
     void this.refreshPlaylist(false);
+  }
+
+  private startFirestoreRealtimeSync(): void {
+    try {
+      this.unsubFirestoreTracks = subscribeMusicTracks((docs) => {
+        if (this.disposed) return;
+        const validDocs = docs.filter((t) => isPermanentPublicUrl(t.url, true));
+        if (validDocs.length === 0) {
+          this.hasFirestoreTracks = false;
+          return;
+        }
+        this.hasFirestoreTracks = true;
+        this.applyFirestoreTracks(validDocs);
+      });
+    } catch {
+      // Non-fatal fallback to backend API / bundled track
+    }
+    try {
+      this.unsubFirestoreConfig = subscribeAppConfig((cfg) => {
+        if (this.disposed || !cfg) return;
+        const ms = cfg.musicSettings;
+        const mc = cfg.musicConfig;
+        let changed = false;
+        if (typeof ms?.enabled === 'boolean' && ms.enabled !== this.musicEnabled) {
+          this.musicEnabled = ms.enabled;
+          changed = true;
+        } else if (typeof mc?.enabled === 'boolean' && mc.enabled !== this.musicEnabled) {
+          this.musicEnabled = mc.enabled;
+          changed = true;
+        }
+        const defVol =
+          typeof ms?.defaultVolume === 'number'
+            ? ms.defaultVolume
+            : typeof mc?.defaultVolume === 'number'
+              ? mc.defaultVolume
+              : null;
+        if (defVol !== null && Number.isFinite(defVol) && !window.localStorage.getItem(PREFS_KEY)) {
+          const clamped = Math.max(0, Math.min(1, defVol));
+          this.prefs.volume = clamped;
+          this.audio.volume = clamped;
+          changed = true;
+        }
+        if (changed) {
+          if (!this.musicEnabled) {
+            this.audio.pause();
+            this.isPlaying = false;
+            this.playlistOpen = false;
+          } else if (!this.prefs.userPaused && this.audio.paused) {
+            void this.tryPlay();
+          }
+          this.render();
+        }
+      });
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  private applyFirestoreTracks(docs: PersistentMusicTrack[]): void {
+    const enabled = docs
+      .filter((t) => t.enabled !== false)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .map<MusicTrackDto>((t, idx) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist || 'CRYPTOSCAN Audio',
+        url: t.url,
+        source: t.source === 'storage' ? 'upload' : t.source === 'bundled' ? 'bundled' : 'url',
+        fileName: t.fileName,
+        mimeType: t.mimeType,
+        sizeBytes: t.sizeBytes,
+        durationSec: t.durationSec,
+        enabled: true,
+        isDefault: Boolean(t.isDefault || idx === 0),
+        order: typeof t.order === 'number' ? t.order : idx,
+        addedBy: t.addedBy || 'admin',
+        createdAtUtc: t.createdAtUtc || '',
+      }));
+
+    const prevUrl = this.getCurrentTrack()?.url ?? null;
+    this.tracks = enabled;
+    if (!this.musicEnabled || this.tracks.length === 0) {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+      this.isPlaying = false;
+      this.playlistOpen = false;
+      this.render();
+      return;
+    }
+    const sameIdx = prevUrl ? this.tracks.findIndex((t) => t.url === prevUrl) : -1;
+    const savedIdx = this.prefs.trackId ? this.tracks.findIndex((t) => t.id === this.prefs.trackId) : -1;
+    this.currentIndex = sameIdx >= 0 ? sameIdx : savedIdx >= 0 ? savedIdx : 0;
+    this.syncAudioLoopMode();
+    const curUrl = this.getCurrentTrack()?.url ?? null;
+    if (curUrl && curUrl !== prevUrl) {
+      this.loadCurrentTrack(!this.prefs.userPaused);
+    }
+    this.render();
   }
 
   private getCurrentTrack(): MusicTrackDto | null {
@@ -391,9 +499,12 @@ export class AmbientMusicPlayer {
   }
 
   private async refreshPlaylist(fromAdminUpdate: boolean): Promise<void> {
+    if (this.hasFirestoreTracks && !fromAdminUpdate) return;
     try {
       const playlist = await musicApi.getPlaylist();
       if (this.disposed) return;
+      // When Firestore is actively populated with permanent tracks, do not clobber with ephemeral disk
+      if (this.hasFirestoreTracks) return;
 
       const serverEdited = Boolean(playlist.updatedBy && playlist.updatedBy !== 'system');
       let nextTracks = Array.isArray(playlist.tracks) ? [...playlist.tracks] : [];
@@ -1017,6 +1128,10 @@ export class AmbientMusicPlayer {
 
   dispose(): void {
     this.disposed = true;
+    this.unsubFirestoreTracks?.();
+    this.unsubFirestoreTracks = null;
+    this.unsubFirestoreConfig?.();
+    this.unsubFirestoreConfig = null;
     this.activeDragCleanup?.();
     this.detachAutoplayUnlock();
     window.removeEventListener('novexia:music-updated', this.handleUpdated);

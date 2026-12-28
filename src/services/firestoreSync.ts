@@ -37,6 +37,12 @@ export interface CloudAppConfigSnapshot {
   extraWallets?: Record<string, { enabled: boolean; address: string; label?: string; networkLabel?: string }>;
   appSettings?: Record<string, unknown>;
   musicConfig?: CloudMusicConfig;
+  musicSettings?: Record<string, unknown>;
+  siteSettings?: Record<string, unknown>;
+  pageConfig?: Record<string, unknown>;
+  featureFlags?: Record<string, unknown>;
+  activeApk?: Record<string, unknown>;
+  activeWeb?: Record<string, unknown>;
   updatedBy: string;
   updatedAtMs: number;
 }
@@ -209,6 +215,30 @@ export async function loadPublicAppConfigFromFirestore(
         d.musicConfig && typeof d.musicConfig === 'object'
           ? (d.musicConfig as CloudMusicConfig)
           : undefined,
+      musicSettings:
+        d.musicSettings && typeof d.musicSettings === 'object'
+          ? (d.musicSettings as Record<string, unknown>)
+          : undefined,
+      siteSettings:
+        d.siteSettings && typeof d.siteSettings === 'object'
+          ? (d.siteSettings as Record<string, unknown>)
+          : undefined,
+      pageConfig:
+        d.pageConfig && typeof d.pageConfig === 'object'
+          ? (d.pageConfig as Record<string, unknown>)
+          : undefined,
+      featureFlags:
+        d.featureFlags && typeof d.featureFlags === 'object'
+          ? (d.featureFlags as Record<string, unknown>)
+          : undefined,
+      activeApk:
+        d.activeApk && typeof d.activeApk === 'object'
+          ? (d.activeApk as Record<string, unknown>)
+          : undefined,
+      activeWeb:
+        d.activeWeb && typeof d.activeWeb === 'object'
+          ? (d.activeWeb as Record<string, unknown>)
+          : undefined,
       updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : 'admin',
       updatedAtMs: typeof d.updatedAtMs === 'number' && Number.isFinite(d.updatedAtMs) ? d.updatedAtMs : 0,
     };
@@ -218,75 +248,25 @@ export async function loadPublicAppConfigFromFirestore(
 }
 
 /**
- * Permanently saves (merges) admin runtime settings into Firestore `app_config/global`.
+ * Permanently saves (merges) admin runtime settings into Firestore `app_config/global`
+ * with mandatory server readback verification and explicit French error reporting.
  * Strictly requires a verified Firebase Admin session (garasou2008@hotmail.fr or /admins/{uid}).
  */
 export async function saveAdminAppConfigToFirestore(
   patch: Partial<Omit<CloudAppConfigSnapshot, 'updatedBy' | 'updatedAtMs'>>,
-): Promise<{ synced: boolean; reason?: string }> {
-  if (!isFirebaseAdminSignedIn()) {
-    return { synced: false, reason: 'admin_firebase_auth_required' };
-  }
-  const user = auth.currentUser!;
-  const path = 'app_config/global';
-  const ref = doc(db, 'app_config', 'global');
-
-  try {
-    const existingSnap = await withTimeout(getDoc(ref), 5000, 'app_config.read');
-    const existing = existingSnap.exists() ? existingSnap.data() : {};
-
-    const payload: Record<string, unknown> = {
-      paymentsEnabled:
-        typeof patch.paymentsEnabled === 'boolean'
-          ? patch.paymentsEnabled
-          : typeof existing.paymentsEnabled === 'boolean'
-            ? existing.paymentsEnabled
-            : true,
-      updatedBy: (user.email ?? ADMIN_EMAIL_ALLOWLIST).slice(0, 254),
-      updatedAtMs: Date.now(),
-      updatedAt: serverTimestamp(),
+): Promise<{ synced: boolean; verified?: boolean; reason?: string; code?: string; userMessageFr?: string }> {
+  const { saveAppConfigVerified } = await import('./firebasePersistence.ts');
+  const res = await saveAppConfigVerified(patch as Record<string, unknown>);
+  if (!res.ok) {
+    return {
+      synced: false,
+      verified: false,
+      reason: res.error.code,
+      code: res.error.code,
+      userMessageFr: res.error.userMessageFr,
     };
-
-    const paymentUpdatedBy =
-      typeof patch.paymentUpdatedBy === 'string'
-        ? patch.paymentUpdatedBy
-        : typeof existing.paymentUpdatedBy === 'string'
-          ? existing.paymentUpdatedBy
-          : undefined;
-    if (paymentUpdatedBy) payload.paymentUpdatedBy = paymentUpdatedBy.slice(0, 254);
-
-    const adMob = patch.adMob ?? (existing.adMob && typeof existing.adMob === 'object' ? existing.adMob : undefined);
-    if (adMob) payload.adMob = adMob;
-
-    const wallets =
-      patch.wallets ?? (existing.wallets && typeof existing.wallets === 'object' ? existing.wallets : undefined);
-    if (wallets) payload.wallets = wallets;
-
-    const extraWallets =
-      patch.extraWallets ??
-      (existing.extraWallets && typeof existing.extraWallets === 'object' ? existing.extraWallets : undefined);
-    if (extraWallets) payload.extraWallets = extraWallets;
-
-    const appSettings =
-      patch.appSettings ??
-      (existing.appSettings && typeof existing.appSettings === 'object' ? existing.appSettings : undefined);
-    if (appSettings) payload.appSettings = appSettings;
-
-    const musicConfig =
-      patch.musicConfig ??
-      (existing.musicConfig && typeof existing.musicConfig === 'object' ? existing.musicConfig : undefined);
-    if (musicConfig) payload.musicConfig = musicConfig;
-
-    await withTimeout(setDoc(ref, payload), 6000, 'app_config.write');
-    return { synced: true };
-  } catch (error) {
-    try {
-      handleFirestoreError(error, OperationType.WRITE, path);
-    } catch {
-      return { synced: false, reason: 'firestore_permission_or_network' };
-    }
-    return { synced: false, reason: 'firestore_error' };
   }
+  return { synced: true, verified: res.verified };
 }
 
 /**
