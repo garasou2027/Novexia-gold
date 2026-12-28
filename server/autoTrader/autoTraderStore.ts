@@ -10,11 +10,63 @@ import {
   type AutoTraderOverviewDto,
   type AutoTraderPositionDto,
   type AutoTraderRiskSettings,
+  type ConnectionTestResultDto,
   type EaAccountSnapshot,
   type EaExecutionReport,
   type EaHeartbeatRequest,
   type EaSignalCommand,
+  type Mt5AccountMode,
+  type RobotRunMode,
+  type UpdateVpsMt5ConfigPayload,
+  type VpsConfigChangeLogEntry,
+  type VpsConfigStatusLabel,
+  type VpsMt5ConfigurationDto,
 } from '../../src/autoTrader/types.ts';
+import { SecretVault, maskSecretHint } from './secretVault.ts';
+
+interface PersistedVpsMt5Config {
+  vps: {
+    providerName: string;
+    ipAddress: string;
+    serverName: string;
+    connectionPort: number;
+    windowsUsername: string;
+    windowsPasswordEnc: string | null;
+    vpsStatus: VpsConfigStatusLabel;
+    operatingSystem: string;
+    activationDate: string;
+    adminNotes: string;
+  };
+  mt5: {
+    broker: 'Exness';
+    accountNumber: string;
+    accountMode: Mt5AccountMode;
+    tradingServerName: string;
+    connectionStatusLabel: 'NON CONNECTÉ' | 'EN ATTENTE' | 'CONNECTÉ' | 'ERREUR';
+    symbol: 'XAUUSD';
+    timeframe: 'M5';
+  };
+  api: {
+    serverBaseUrl: string;
+    signalEndpointUrl: string;
+    syncEndpointUrl: string;
+    protectedApiKeyEnc: string | null;
+    protectedApiKeyHint: string | null;
+    connectionStatusLabel: 'EN ATTENTE DE CONFIGURATION' | 'CONNECTÉ' | 'ERREUR';
+    lastSyncUtc: string | null;
+  };
+  robot: {
+    eaFileName: 'NOVEXIA_AUTO_TRADER.mq5';
+    eaStatusLabel: 'PRÉPARATION' | 'CONNECTÉ' | 'ARRÊTÉ';
+    mode: RobotRunMode;
+  };
+  lastTests: {
+    vps: ConnectionTestResultDto | null;
+    api: ConnectionTestResultDto | null;
+    mt5: ConnectionTestResultDto | null;
+  };
+  changeLog: VpsConfigChangeLogEntry[];
+}
 
 interface AutoTraderDb {
   version: number;
@@ -25,6 +77,7 @@ interface AutoTraderDb {
   emergencyStopReason: string | null;
   risk: AutoTraderRiskSettings;
   vpsApiBaseUrl: string;
+  vpsConfig: PersistedVpsMt5Config;
   eaTokenHash: string | null;
   eaTokenHint: string | null;
   eaTokenRotatedAtUtc: string | null;
@@ -179,10 +232,63 @@ export function validateRiskSettingsPatch(
   return { ok: true, next };
 }
 
+function defaultVpsConfig(): PersistedVpsMt5Config {
+  return {
+    vps: {
+      providerName: '',
+      ipAddress: '',
+      serverName: '',
+      connectionPort: 3389,
+      windowsUsername: '',
+      windowsPasswordEnc: null,
+      vpsStatus: 'EN ATTENTE',
+      operatingSystem: 'Windows Server 2022',
+      activationDate: '',
+      adminNotes: '',
+    },
+    mt5: {
+      broker: 'Exness',
+      accountNumber: '',
+      accountMode: 'DEMO',
+      tradingServerName: '',
+      connectionStatusLabel: 'NON CONNECTÉ',
+      symbol: 'XAUUSD',
+      timeframe: 'M5',
+    },
+    api: {
+      serverBaseUrl: '',
+      signalEndpointUrl: '',
+      syncEndpointUrl: '',
+      protectedApiKeyEnc: null,
+      protectedApiKeyHint: null,
+      connectionStatusLabel: 'EN ATTENTE DE CONFIGURATION',
+      lastSyncUtc: null,
+    },
+    robot: {
+      eaFileName: 'NOVEXIA_AUTO_TRADER.mq5',
+      eaStatusLabel: 'PRÉPARATION',
+      mode: 'SIMULATION',
+    },
+    lastTests: {
+      vps: null,
+      api: null,
+      mt5: null,
+    },
+    changeLog: [],
+  };
+}
+
+function isValidHostOrIp(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return true;
+  if (s.length > 120) return false;
+  return /^[a-zA-Z0-9.:-]+$/.test(s);
+}
+
 function defaultDb(): AutoTraderDb {
   const ts = nowIso();
   return {
-    version: 1,
+    version: 2,
     accessMode: 'ADMIN_ONLY',
     botEnabled: false,
     emergencyStop: false,
@@ -190,6 +296,7 @@ function defaultDb(): AutoTraderDb {
     emergencyStopReason: null,
     risk: { ...DEFAULT_RISK_SETTINGS },
     vpsApiBaseUrl: '',
+    vpsConfig: defaultVpsConfig(),
     eaTokenHash: null,
     eaTokenHint: null,
     eaTokenRotatedAtUtc: null,
@@ -222,11 +329,21 @@ export class AutoTraderStore {
   private readonly storePath: string;
   private readonly mirrorPath: string;
   private readonly disableDisk: boolean;
+  private readonly vault: SecretVault;
 
-  constructor(options?: { storePath?: string; mirrorPath?: string; disableDisk?: boolean }) {
+  constructor(options?: {
+    storePath?: string;
+    mirrorPath?: string;
+    disableDisk?: boolean;
+    vaultSecret?: string;
+  }) {
     this.storePath = options?.storePath ?? DEFAULT_STORE_PATH;
     this.mirrorPath = options?.mirrorPath ?? DEFAULT_MIRROR_PATH;
     this.disableDisk = options?.disableDisk ?? process.env.NOVEXIA_DISABLE_DISK_STORE === '1';
+    this.vault = new SecretVault({
+      disableDisk: this.disableDisk,
+      envSecret: options?.vaultSecret,
+    });
     this.db = this.loadFromDisk();
     if (!this.disableDisk && !fs.existsSync(this.storePath)) {
       this.persist();
@@ -241,6 +358,8 @@ export class AutoTraderStore {
         const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as Partial<AutoTraderDb>;
         if (parsed && typeof parsed === 'object' && parsed.risk) {
           const base = defaultDb();
+          const defVps = defaultVpsConfig();
+          const pVps = parsed.vpsConfig;
           return {
             ...base,
             ...parsed,
@@ -257,6 +376,32 @@ export class AutoTraderStore {
               requireTakeProfit: true,
               forbidMartingale: true,
               forbidUnlimitedPositions: true,
+            },
+            vpsConfig: {
+              vps: { ...defVps.vps, ...(pVps?.vps ?? {}) },
+              mt5: {
+                ...defVps.mt5,
+                ...(pVps?.mt5 ?? {}),
+                broker: 'Exness',
+                symbol: 'XAUUSD',
+                timeframe: 'M5',
+              },
+              api: {
+                ...defVps.api,
+                ...(pVps?.api ?? {}),
+                serverBaseUrl: pVps?.api?.serverBaseUrl ?? parsed.vpsApiBaseUrl ?? '',
+              },
+              robot: {
+                ...defVps.robot,
+                ...(pVps?.robot ?? {}),
+                eaFileName: 'NOVEXIA_AUTO_TRADER.mq5',
+              },
+              lastTests: {
+                vps: pVps?.lastTests?.vps ?? null,
+                api: pVps?.lastTests?.api ?? null,
+                mt5: pVps?.lastTests?.mt5 ?? null,
+              },
+              changeLog: Array.isArray(pVps?.changeLog) ? pVps.changeLog.slice(0, 120) : [],
             },
             positions: Array.isArray(parsed.positions) ? parsed.positions : [],
             events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : base.events,
@@ -808,6 +953,392 @@ export class AutoTraderStore {
     this.db.updatedBy = adminEmail;
     this.persist();
     return { ok: true, position: pos, overview: this.getOverview() };
+  }
+
+  // ── NOVEXIA VPS & MT5 Configuration (Encrypted Vault) ─────────────
+
+  private pushConfigLog(adminEmail: string, action: string, summary: string): void {
+    this.db.vpsConfig.changeLog.unshift({
+      id: `cfg-${crypto.randomBytes(4).toString('hex')}`,
+      timestampUtc: nowIso(),
+      adminEmail,
+      action,
+      summary: summary.slice(0, 240),
+    });
+    if (this.db.vpsConfig.changeLog.length > 120) {
+      this.db.vpsConfig.changeLog = this.db.vpsConfig.changeLog.slice(0, 120);
+    }
+  }
+
+  getVpsConfigDto(): VpsMt5ConfigurationDto {
+    const cfg = this.db.vpsConfig;
+    const freshHb = this.isHeartbeatFresh();
+    const mt5Live = freshHb && Boolean(this.db.lastAccount?.terminalConnected);
+    const eaStatus: VpsMt5ConfigurationDto['robot']['eaStatusLabel'] = mt5Live
+      ? 'CONNECTÉ'
+      : this.db.emergencyStop
+        ? 'ARRÊTÉ'
+        : 'PRÉPARATION';
+
+    return {
+      accessMode: this.db.accessMode,
+      vps: {
+        providerName: cfg.vps.providerName,
+        ipAddress: cfg.vps.ipAddress,
+        serverName: cfg.vps.serverName,
+        connectionPort: cfg.vps.connectionPort,
+        windowsUsername: cfg.vps.windowsUsername,
+        windowsPasswordConfigured: Boolean(cfg.vps.windowsPasswordEnc),
+        windowsPasswordMask: cfg.vps.windowsPasswordEnc ? '••••••••••••' : null,
+        vpsStatus: freshHb ? 'CONNECTÉ' : cfg.vps.vpsStatus,
+        operatingSystem: cfg.vps.operatingSystem,
+        activationDate: cfg.vps.activationDate,
+        adminNotes: cfg.vps.adminNotes,
+      },
+      mt5: {
+        broker: 'Exness',
+        accountNumber: cfg.mt5.accountNumber,
+        accountMode: cfg.mt5.accountMode,
+        tradingServerName: cfg.mt5.tradingServerName,
+        connectionStatusLabel: mt5Live ? 'CONNECTÉ' : cfg.mt5.connectionStatusLabel,
+        symbol: 'XAUUSD',
+        timeframe: 'M5',
+      },
+      api: {
+        serverBaseUrl: cfg.api.serverBaseUrl,
+        signalEndpointUrl: cfg.api.signalEndpointUrl,
+        syncEndpointUrl: cfg.api.syncEndpointUrl,
+        protectedApiKeyConfigured: Boolean(cfg.api.protectedApiKeyEnc),
+        protectedApiKeyHint: cfg.api.protectedApiKeyHint,
+        connectionStatusLabel: cfg.api.connectionStatusLabel,
+        lastSyncUtc: cfg.api.lastSyncUtc ?? this.db.lastSyncUtc,
+      },
+      robot: {
+        eaFileName: 'NOVEXIA_AUTO_TRADER.mq5',
+        eaStatusLabel: eaStatus,
+        mode: cfg.robot.mode,
+        realTradingLocked: true,
+        maxRiskPercent: this.db.risk.riskPercentPerTrade,
+        maxPositions: this.db.risk.maxSimultaneousPositions,
+        maxSpreadPoints: this.db.risk.maxAllowedSpreadPoints,
+        requireStopLoss: true,
+        requireTakeProfit: true,
+        maxDailyLossPercent: this.db.risk.maxDailyLossPercent,
+        enabled: this.db.botEnabled && !this.db.emergencyStop,
+      },
+      lastTests: {
+        vps: cfg.lastTests.vps,
+        api: cfg.lastTests.api,
+        mt5: cfg.lastTests.mt5,
+      },
+      changeLog: cfg.changeLog,
+      updatedAtUtc: this.db.updatedAtUtc,
+      updatedBy: this.db.updatedBy,
+    };
+  }
+
+  getDecryptedApiKey(): string | null {
+    return this.vault.decrypt(this.db.vpsConfig.api.protectedApiKeyEnc);
+  }
+
+  getRawVpsTarget(): { ipAddress: string; port: number } {
+    return {
+      ipAddress: this.db.vpsConfig.vps.ipAddress,
+      port: this.db.vpsConfig.vps.connectionPort,
+    };
+  }
+
+  getRawApiProbeUrl(): string {
+    return (
+      this.db.vpsConfig.api.syncEndpointUrl.trim() ||
+      this.db.vpsConfig.api.serverBaseUrl.trim()
+    );
+  }
+
+  updateVpsConfig(
+    patch: UpdateVpsMt5ConfigPayload,
+    adminEmail: string,
+  ): { ok: true; config: VpsMt5ConfigurationDto } | { ok: false; error: string } {
+    const cfg = this.db.vpsConfig;
+    const changes: string[] = [];
+
+    // Determine whether this patch touches critical parameters requiring confirmation
+    const touchesCritical =
+      (patch.mt5?.accountMode !== undefined && patch.mt5.accountMode !== cfg.mt5.accountMode) ||
+      (patch.robot?.mode !== undefined && patch.robot.mode !== cfg.robot.mode) ||
+      (patch.accessMode !== undefined && patch.accessMode !== this.db.accessMode) ||
+      Boolean(patch.vps?.clearWindowsPassword) ||
+      Boolean(patch.api?.clearProtectedApiKey);
+
+    if (touchesCritical && patch.confirmCritical !== true) {
+      return {
+        ok: false,
+        error: 'Confirmation explicite requise avant de modifier un paramètre critique (mode, type de compte, accès ou suppression de secret).',
+      };
+    }
+
+    if (patch.accessMode !== undefined) {
+      if (
+        patch.accessMode !== 'ADMIN_ONLY' &&
+        patch.accessMode !== 'PREMIUM_ONLY' &&
+        patch.accessMode !== 'FREE_ACCESS'
+      ) {
+        return { ok: false, error: 'Mode d’accès invalide.' };
+      }
+      if (patch.accessMode !== this.db.accessMode) {
+        this.db.accessMode = patch.accessMode;
+        changes.push(`Accès=${patch.accessMode}`);
+      }
+    }
+
+    if (patch.vps) {
+      const v = patch.vps;
+      if (v.ipAddress !== undefined && !isValidHostOrIp(v.ipAddress)) {
+        return { ok: false, error: 'Adresse IP ou nom d’hôte VPS invalide.' };
+      }
+      if (v.connectionPort !== undefined) {
+        const port = Math.floor(Number(v.connectionPort));
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          return { ok: false, error: 'Port de connexion VPS invalide (1 à 65535).' };
+        }
+        cfg.vps.connectionPort = port;
+      }
+      if (v.vpsStatus !== undefined) {
+        const allowed: VpsConfigStatusLabel[] = ['NON CONFIGURÉ', 'EN ATTENTE', 'CONNECTÉ', 'DÉCONNECTÉ'];
+        if (!allowed.includes(v.vpsStatus)) {
+          return { ok: false, error: 'Statut VPS invalide.' };
+        }
+        // Refuse faking CONNECTÉ manually when no IP is configured
+        if (v.vpsStatus === 'CONNECTÉ' && !(v.ipAddress ?? cfg.vps.ipAddress).trim()) {
+          return { ok: false, error: 'Impossible de marquer le VPS comme CONNECTÉ sans adresse IP vérifiée.' };
+        }
+        cfg.vps.vpsStatus = v.vpsStatus;
+      }
+      if (v.providerName !== undefined) cfg.vps.providerName = String(v.providerName).trim().slice(0, 80);
+      if (v.ipAddress !== undefined) cfg.vps.ipAddress = String(v.ipAddress).trim().slice(0, 120);
+      if (v.serverName !== undefined) cfg.vps.serverName = String(v.serverName).trim().slice(0, 120);
+      if (v.windowsUsername !== undefined) cfg.vps.windowsUsername = String(v.windowsUsername).trim().slice(0, 80);
+      if (v.operatingSystem !== undefined) cfg.vps.operatingSystem = String(v.operatingSystem).trim().slice(0, 80);
+      if (v.activationDate !== undefined) cfg.vps.activationDate = String(v.activationDate).trim().slice(0, 32);
+      if (v.adminNotes !== undefined) cfg.vps.adminNotes = String(v.adminNotes).trim().slice(0, 1000);
+
+      if (v.clearWindowsPassword) {
+        cfg.vps.windowsPasswordEnc = null;
+        changes.push('Mot de passe Windows effacé');
+      } else if (typeof v.windowsPassword === 'string' && v.windowsPassword.trim().length > 0) {
+        cfg.vps.windowsPasswordEnc = this.vault.encrypt(v.windowsPassword);
+        changes.push('Mot de passe Windows mis à jour (chiffré AES-256-GCM)');
+      }
+      changes.push('Infos VPS enregistrées');
+    }
+
+    if (patch.mt5) {
+      const m = patch.mt5;
+      if (m.accountMode !== undefined) {
+        if (m.accountMode !== 'DEMO' && m.accountMode !== 'REAL') {
+          return { ok: false, error: 'Type de compte MT5 invalide (DEMO ou REAL).' };
+        }
+        cfg.mt5.accountMode = m.accountMode;
+      }
+      if (m.accountNumber !== undefined) {
+        const clean = String(m.accountNumber).trim().slice(0, 32);
+        if (clean && !/^[a-zA-Z0-9-]+$/.test(clean)) {
+          return { ok: false, error: 'Numéro de compte MT5 invalide.' };
+        }
+        cfg.mt5.accountNumber = clean;
+      }
+      if (m.tradingServerName !== undefined) {
+        cfg.mt5.tradingServerName = String(m.tradingServerName).trim().slice(0, 100);
+      }
+      changes.push(`MT5 Exness (${cfg.mt5.accountMode})`);
+    }
+
+    if (patch.api) {
+      const a = patch.api;
+      for (const [label, val] of [
+        ['URL du serveur API', a.serverBaseUrl],
+        ['URL du point des signaux', a.signalEndpointUrl],
+        ['URL du point de synchronisation', a.syncEndpointUrl],
+      ] as const) {
+        if (val !== undefined && !isValidHttpsBaseUrl(String(val))) {
+          return { ok: false, error: `${label} doit utiliser HTTPS (HTTP/localhost interdits).` };
+        }
+      }
+      if (a.serverBaseUrl !== undefined) {
+        cfg.api.serverBaseUrl = String(a.serverBaseUrl).trim().slice(0, 300);
+        this.db.vpsApiBaseUrl = cfg.api.serverBaseUrl;
+      }
+      if (a.signalEndpointUrl !== undefined) cfg.api.signalEndpointUrl = String(a.signalEndpointUrl).trim().slice(0, 300);
+      if (a.syncEndpointUrl !== undefined) cfg.api.syncEndpointUrl = String(a.syncEndpointUrl).trim().slice(0, 300);
+      if (a.clearProtectedApiKey) {
+        cfg.api.protectedApiKeyEnc = null;
+        cfg.api.protectedApiKeyHint = null;
+        changes.push('Clé API protégée effacée');
+      } else if (typeof a.protectedApiKey === 'string' && a.protectedApiKey.trim().length > 0) {
+        const rawKey = a.protectedApiKey.trim();
+        cfg.api.protectedApiKeyEnc = this.vault.encrypt(rawKey);
+        cfg.api.protectedApiKeyHint = maskSecretHint(rawKey);
+        changes.push('Clé API protégée enregistrée (chiffrée AES-256-GCM)');
+      }
+      changes.push('Connexion API mise à jour');
+    }
+
+    if (patch.robot) {
+      const r = patch.robot;
+      if (r.mode !== undefined) {
+        if (r.mode !== 'SIMULATION' && r.mode !== 'DEMO' && r.mode !== 'REAL') {
+          return { ok: false, error: 'Mode robot invalide (SIMULATION, DEMO ou REAL).' };
+        }
+        cfg.robot.mode = r.mode;
+        changes.push(`Mode robot=${r.mode} (trading réel toujours verrouillé serveur)`);
+      }
+      const riskPatch: Partial<Record<string, unknown>> = {};
+      if (r.maxRiskPercent !== undefined) riskPatch.riskPercentPerTrade = r.maxRiskPercent;
+      if (r.maxPositions !== undefined) riskPatch.maxSimultaneousPositions = r.maxPositions;
+      if (r.maxSpreadPoints !== undefined) riskPatch.maxAllowedSpreadPoints = r.maxSpreadPoints;
+      if (r.maxDailyLossPercent !== undefined) riskPatch.maxDailyLossPercent = r.maxDailyLossPercent;
+      if (Object.keys(riskPatch).length > 0) {
+        const validated = validateRiskSettingsPatch(this.db.risk, riskPatch);
+        if (!validated.ok) return validated;
+        this.db.risk = validated.next;
+        changes.push('Paramètres de risque mis à jour');
+      }
+      if (r.enabled !== undefined) {
+        const want = Boolean(r.enabled);
+        if (want && this.db.emergencyStop) {
+          return {
+            ok: false,
+            error: 'Arrêt d’urgence actif. Levez l’arrêt d’urgence avant de réactiver le robot.',
+          };
+        }
+        this.db.botEnabled = want;
+        changes.push(want ? 'Robot activé (mode verrouillé simulation)' : 'Robot désactivé');
+      }
+    }
+
+    const summary = changes.join(' · ') || 'Configuration enregistrée sans modification majeure';
+    this.pushConfigLog(adminEmail, 'CONFIG_SAVED', summary);
+    this.pushEvent('INFO', 'ADMIN', 'VPS_CONFIG_SAVED', `Configuration VPS & MT5 enregistrée : ${summary}.`);
+    this.db.updatedAtUtc = nowIso();
+    this.db.updatedBy = adminEmail;
+    this.persist();
+    return { ok: true, config: this.getVpsConfigDto() };
+  }
+
+  recordConnectionTest(result: ConnectionTestResultDto, adminEmail: string): VpsMt5ConfigurationDto {
+    const cfg = this.db.vpsConfig;
+    if (result.target === 'VPS') {
+      cfg.lastTests.vps = result;
+      if (result.ok) {
+        cfg.vps.vpsStatus = 'CONNECTÉ';
+      } else if (!cfg.vps.ipAddress.trim()) {
+        cfg.vps.vpsStatus = 'EN ATTENTE';
+      } else {
+        cfg.vps.vpsStatus = 'DÉCONNECTÉ';
+      }
+    } else if (result.target === 'API') {
+      cfg.lastTests.api = result;
+      if (result.ok) {
+        cfg.api.connectionStatusLabel = 'CONNECTÉ';
+        cfg.api.lastSyncUtc = result.checkedAtUtc;
+      } else if (!this.getRawApiProbeUrl()) {
+        cfg.api.connectionStatusLabel = 'EN ATTENTE DE CONFIGURATION';
+      } else {
+        cfg.api.connectionStatusLabel = 'ERREUR';
+      }
+    } else {
+      cfg.lastTests.mt5 = result;
+      cfg.mt5.connectionStatusLabel = result.ok ? 'CONNECTÉ' : 'NON CONNECTÉ';
+    }
+    this.pushConfigLog(
+      adminEmail,
+      `TEST_${result.target}`,
+      `${result.ok ? 'OK' : 'ÉCHEC'} — ${result.statusLabel} : ${result.message}`,
+    );
+    this.pushEvent(
+      result.ok ? 'INFO' : 'WARN',
+      'ADMIN',
+      `TEST_${result.target}_${result.ok ? 'OK' : 'FAIL'}`,
+      `Test ${result.target} : ${result.statusLabel} — ${result.message}`,
+    );
+    this.db.updatedAtUtc = nowIso();
+    this.db.updatedBy = adminEmail;
+    this.persist();
+    return this.getVpsConfigDto();
+  }
+
+  checkMt5HeartbeatStatus(): ConnectionTestResultDto {
+    const checkedAtUtc = nowIso();
+    const freshHb = this.isHeartbeatFresh();
+    if (freshHb && this.db.lastAccount?.terminalConnected) {
+      return {
+        target: 'MT5',
+        ok: true,
+        checkedAtUtc,
+        latencyMs: this.db.lastHeartbeatUtc
+          ? Math.max(0, Date.now() - Date.parse(this.db.lastHeartbeatUtc))
+          : null,
+        statusLabel: 'CONNECTÉ',
+        message: `Heartbeat EA actif (${this.db.lastAccount.broker || 'Exness'} · ${this.db.lastAccount.serverName || 'serveur'} · ${this.db.lastAccount.accountMode}).`,
+      };
+    }
+    if (this.db.lastHeartbeatUtc) {
+      return {
+        target: 'MT5',
+        ok: false,
+        checkedAtUtc,
+        latencyMs: null,
+        statusLabel: 'NON CONNECTÉ',
+        message: `Dernier heartbeat trop ancien (${this.db.lastHeartbeatUtc}). MetaTrader 5 ne répond plus.`,
+      };
+    }
+    return {
+      target: 'MT5',
+      ok: false,
+      checkedAtUtc,
+      latencyMs: null,
+      statusLabel: 'NON CONNECTÉ',
+      message: 'Aucun heartbeat reçu de MetaTrader 5 (NOVEXIA_AUTO_TRADER.mq5 n’est pas encore déployé sur un VPS).',
+    };
+  }
+
+  syncRobotState(adminEmail: string): {
+    ok: boolean;
+    message: string;
+    config: VpsMt5ConfigurationDto;
+  } {
+    const ts = nowIso();
+    const mt5Check = this.checkMt5HeartbeatStatus();
+    this.db.vpsConfig.lastTests.mt5 = mt5Check;
+    this.db.vpsConfig.mt5.connectionStatusLabel = mt5Check.ok ? 'CONNECTÉ' : 'NON CONNECTÉ';
+    this.db.vpsConfig.api.lastSyncUtc = ts;
+    this.db.lastSyncUtc = ts;
+
+    const ok = mt5Check.ok;
+    const message = ok
+      ? `Synchronisation effectuée : MT5 connecté (${ts}). Trading réel toujours verrouillé.`
+      : `Configuration synchronisée localement (${ts}), mais MT5 est toujours NON CONNECTÉ — en attente du VPS Windows.`;
+
+    this.pushConfigLog(adminEmail, 'ROBOT_SYNC', message);
+    this.pushEvent(ok ? 'INFO' : 'WARN', 'ADMIN', 'ROBOT_SYNC', message);
+    this.db.updatedAtUtc = ts;
+    this.db.updatedBy = adminEmail;
+    this.persist();
+    return { ok, message, config: this.getVpsConfigDto() };
+  }
+
+  stopRobotImmediately(adminEmail: string): VpsMt5ConfigurationDto {
+    const ts = nowIso();
+    this.db.botEnabled = false;
+    this.db.emergencyStop = true;
+    this.db.emergencyStopAtUtc = ts;
+    this.db.emergencyStopReason = 'Arrêt manuel depuis NOVEXIA VPS & MT5 CONFIGURATION';
+    this.pushConfigLog(adminEmail, 'ROBOT_STOPPED', 'Robot arrêté immédiatement par l’administrateur.');
+    this.pushEvent('SAFETY', 'ADMIN', 'ROBOT_STOPPED', 'Robot arrêté immédiatement depuis la configuration VPS & MT5.');
+    this.db.updatedAtUtc = ts;
+    this.db.updatedBy = adminEmail;
+    this.persist();
+    return this.getVpsConfigDto();
   }
 }
 

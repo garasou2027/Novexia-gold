@@ -39,6 +39,7 @@ import {
   type PublicOverviewDto,
 } from '../services/saasApi.ts';
 import { xauusdApi } from '../services/xauusdApi.ts';
+import { autoTraderApi } from '../services/autoTraderApi.ts';
 import { adMobService } from '../services/adMobService.ts';
 import {
   applyDocumentLanguage,
@@ -131,6 +132,9 @@ export class NovexiaSaasShell {
     earn: false,
     loaded: false,
   };
+  private autoTraderAllowed = false;
+  private autoTraderAccessLoaded = false;
+  private pendingDirectAutoTrader = false;
   private btcAccessLoading = false;
   private workspaceBarEl: HTMLElement | null = null;
   private readonly handleBtcConfigChanged = () => {
@@ -212,6 +216,8 @@ export class NovexiaSaasShell {
       this.route = 'privacy';
     } else if (pageParam === 'delete-account' || hashParam === 'delete-account') {
       this.route = 'delete-account';
+    } else if (pageParam === 'auto-trader' || hashParam === 'auto-trader') {
+      this.pendingDirectAutoTrader = true;
     }
 
     await this.bootstrapConnection(verifyTok);
@@ -466,10 +472,11 @@ export class NovexiaSaasShell {
       } catch {
         // Ignore
       }
-      const [scanRes, minRes, earnRes] = await Promise.allSettled([
+      const [scanRes, minRes, earnRes, atRes] = await Promise.allSettled([
         BlockchainAPIService.getStatus(),
         fetch('/api/btc-mining/status', { credentials: 'include', headers }).then((r) => r.json() as Promise<{ allowed?: boolean }>),
         fetch('/api/btc-earn/status', { credentials: 'include', headers }).then((r) => r.json() as Promise<{ allowed?: boolean }>),
+        autoTraderApi.checkAccess(),
       ]);
       const isAdmin = this.session.user.role === 'ADMIN';
       this.btcAccess = {
@@ -478,6 +485,17 @@ export class NovexiaSaasShell {
         earn: earnRes.status === 'fulfilled' ? Boolean(earnRes.value.allowed) : isAdmin,
         loaded: true,
       };
+      this.autoTraderAllowed =
+        isAdmin && atRes.status === 'fulfilled' ? Boolean(atRes.value.allowed) : false;
+      this.autoTraderAccessLoaded = true;
+      if (this.pendingDirectAutoTrader) {
+        this.pendingDirectAutoTrader = false;
+        if (isAdmin && this.autoTraderAllowed) {
+          this.route = 'auto-trader';
+          this.render();
+          return;
+        }
+      }
       if (
         (this.activeWorkspace === 'btcScanner' && !this.btcAccess.scanner) ||
         (this.activeWorkspace === 'btcMining' && !this.btcAccess.mining) ||
@@ -581,6 +599,84 @@ export class NovexiaSaasShell {
         'solana-keys',
       ),
     );
+
+    // Strictly ADMIN-ONLY golden bar right next to Solana & Keys (server-verified capability)
+    if (this.session?.user.role === 'ADMIN' && this.autoTraderAllowed) {
+      const atBtn = document.createElement('button');
+      atBtn.type = 'button';
+      atBtn.setAttribute('data-workspace-btn', 'auto-trader');
+      atBtn.setAttribute('data-open-auto-trader-bar', 'true');
+      atBtn.className =
+        'nx-at-nav-bar max-w-full box-border inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-[11px] font-black tracking-[0.12em] uppercase border border-[#D4AF37] bg-[#06080D] text-[#F0D98A] hover:bg-[#141006] cursor-pointer whitespace-nowrap';
+
+      const ns = 'http://www.w3.org/2000/svg';
+      const icon = document.createElementNS(ns, 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('class', 'w-4 h-4 shrink-0 nx-at-robot-float');
+      icon.setAttribute('aria-hidden', 'true');
+      const ant = document.createElementNS(ns, 'line');
+      ant.setAttribute('x1', '12');
+      ant.setAttribute('y1', '2.5');
+      ant.setAttribute('x2', '12');
+      ant.setAttribute('y2', '6');
+      ant.setAttribute('stroke', '#F0D98A');
+      ant.setAttribute('stroke-width', '1.8');
+      ant.setAttribute('stroke-linecap', 'round');
+      const tip = document.createElementNS(ns, 'circle');
+      tip.setAttribute('cx', '12');
+      tip.setAttribute('cy', '2');
+      tip.setAttribute('r', '1.4');
+      tip.setAttribute('fill', '#10B981');
+      const head = document.createElementNS(ns, 'rect');
+      head.setAttribute('x', '4');
+      head.setAttribute('y', '6');
+      head.setAttribute('width', '16');
+      head.setAttribute('height', '13');
+      head.setAttribute('rx', '3.5');
+      head.setAttribute('fill', '#0B0E14');
+      head.setAttribute('stroke', '#D4AF37');
+      head.setAttribute('stroke-width', '1.6');
+      const eL = document.createElementNS(ns, 'rect');
+      eL.setAttribute('x', '7.6');
+      eL.setAttribute('y', '10.6');
+      eL.setAttribute('width', '2.8');
+      eL.setAttribute('height', '2');
+      eL.setAttribute('rx', '1');
+      eL.setAttribute('fill', '#F0D98A');
+      eL.setAttribute('class', 'nx-at-robot-eye');
+      const eR = document.createElementNS(ns, 'rect');
+      eR.setAttribute('x', '13.6');
+      eR.setAttribute('y', '10.6');
+      eR.setAttribute('width', '2.8');
+      eR.setAttribute('height', '2');
+      eR.setAttribute('rx', '1');
+      eR.setAttribute('fill', '#F0D98A');
+      eR.setAttribute('class', 'nx-at-robot-eye');
+      const mouth = document.createElementNS(ns, 'line');
+      mouth.setAttribute('x1', '8.5');
+      mouth.setAttribute('y1', '15.2');
+      mouth.setAttribute('x2', '15.5');
+      mouth.setAttribute('y2', '15.2');
+      mouth.setAttribute('stroke', '#10B981');
+      mouth.setAttribute('stroke-width', '1.5');
+      mouth.setAttribute('stroke-linecap', 'round');
+      icon.append(ant, tip, head, eL, eR, mouth);
+
+      const label = el('span', 'relative z-10', 'NOVEXIA AUTO TRADER AI');
+      const badge = el(
+        'span',
+        'relative z-10 px-1.5 py-0.5 rounded text-[8px] font-extrabold tracking-wider bg-[#D4AF37]/20 text-[#F0D98A] border border-[#D4AF37]/40',
+        'ADMIN',
+      );
+      atBtn.append(icon, label, badge);
+      atBtn.addEventListener('click', () => {
+        if (this.session?.user.role === 'ADMIN' && this.autoTraderAllowed) {
+          this.route = 'auto-trader';
+          this.render();
+        }
+      });
+      bar.appendChild(atBtn);
+    }
 
     bar.appendChild(
       mkBtn(
@@ -1550,13 +1646,13 @@ export class NovexiaSaasShell {
     // Dedicated full-page ADMIN-ONLY module: NOVEXIA AUTO TRADER AI
     // Rendered completely outside the homepage and client navigation chrome.
     if (this.route === 'auto-trader') {
-      if (this.session && this.session.user.role === 'ADMIN') {
+      if (this.session && this.session.user.role === 'ADMIN' && (this.autoTraderAllowed || !this.autoTraderAccessLoaded)) {
         this.root.replaceChildren();
         const pageHost = el('div', 'min-h-screen w-full bg-[#05070B]');
         this.root.appendChild(pageHost);
         this.disposeAutoTrader();
         this.autoTraderCtrl = new AutoTraderPageController(pageHost, () => {
-          this.route = 'admin';
+          this.route = 'premium';
           this.render();
         });
         return;

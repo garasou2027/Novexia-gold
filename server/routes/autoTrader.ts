@@ -10,11 +10,13 @@ import {
   requireAdmin,
 } from '../saas/authMiddleware.ts';
 import { autoTraderStore, type AutoTraderStore } from '../autoTrader/autoTraderStore.ts';
+import { probeHttpsApi, probeVpsTcp } from '../autoTrader/connectionProbes.ts';
 import type {
   AutoTraderDecisionSnapshot,
   AutoTraderMarketSnapshot,
   EaExecutionReport,
   EaHeartbeatRequest,
+  UpdateVpsMt5ConfigPayload,
 } from '../../src/autoTrader/types.ts';
 
 function parseBearer(req: Request): string {
@@ -369,6 +371,63 @@ export function createAutoTraderRouter(
       return;
     }
     res.json(closed);
+  });
+
+  // ── NOVEXIA VPS & MT5 Configuration (STRICT ADMIN ONLY) ───────────
+
+  router.get('/admin/vps-config', requireAdmin, (_req: Request, res: Response) => {
+    res.json(store.getVpsConfigDto());
+  });
+
+  router.put('/admin/vps-config', requireAdmin, (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const body = (req.body ?? {}) as UpdateVpsMt5ConfigPayload;
+    const result = store.updateVpsConfig(body, ctx.user.email);
+    if (!result.ok) {
+      res.status(400).json({ error: 'INVALID_VPS_CONFIG', message: result.error });
+      return;
+    }
+    res.json(result.config);
+  });
+
+  router.post('/admin/vps-config/test-vps', requireAdmin, async (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const target = store.getRawVpsTarget();
+    const probe = await probeVpsTcp(target.ipAddress, target.port);
+    const config = store.recordConnectionTest(probe, ctx.user.email);
+    res.json({ result: probe, config });
+  });
+
+  router.post('/admin/vps-config/test-api', requireAdmin, async (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const url = store.getRawApiProbeUrl();
+    const apiKey = store.getDecryptedApiKey();
+    const probe = await probeHttpsApi(url, apiKey);
+    const config = store.recordConnectionTest(probe, ctx.user.email);
+    res.json({ result: probe, config });
+  });
+
+  router.post('/admin/vps-config/check-mt5', requireAdmin, (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const check = store.checkMt5HeartbeatStatus();
+    const config = store.recordConnectionTest(check, ctx.user.email);
+    res.json({ result: check, config });
+  });
+
+  router.post('/admin/vps-config/sync', requireAdmin, (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const synced = store.syncRobotState(ctx.user.email);
+    res.json(synced);
+  });
+
+  router.post('/admin/vps-config/stop-robot', requireAdmin, (req: Request, res: Response) => {
+    const ctx = getReqAuth(req)!;
+    const config = store.stopRobotImmediately(ctx.user.email);
+    res.json({
+      ok: true,
+      message: 'Robot arrêté immédiatement. Trading réel verrouillé.',
+      config,
+    });
   });
 
   // ── Future Windows VPS MQL5 Expert Advisor HTTPS Bridge ───────────

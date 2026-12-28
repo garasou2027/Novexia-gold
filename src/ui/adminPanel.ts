@@ -2,6 +2,7 @@ import { el } from './dom.ts';
 import { mountWalletAdminMonitorPanel } from './walletView.ts';
 import { mountAdminUpdatesPanel } from './updateUi.ts';
 import { mountAdminMusicPanel } from './adminMusicPanel.ts';
+import { mountAdminVpsConfigPanel } from './adminVpsConfigPanel.ts';
 import { QuantDashboardController } from './quantDashboard.ts';
 import { BTCAdminPanel } from '../btcRecovery/BTCAdminPanel.ts';
 import { BtcMiningAdminTab } from '../btcMining/BtcMiningAdminTab.ts';
@@ -49,7 +50,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'music' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'music' | 'vpsConfig' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -581,6 +582,7 @@ export class AdminPanelController {
       { id: 'btcEarn', label: 'BTC EARN CONTROL' },
       { id: 'updates', label: 'UPDATES MANAGER' },
       { id: 'music', label: '♪ MUSIC MANAGER' },
+      { id: 'vpsConfig', label: 'NOVEXIA VPS & MT5 CONFIGURATION' },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: 'MONETIZATION' },
       { id: 'deletions', label: t('adm.tabDeletions'), badge: this.pendingDeletionCount },
@@ -2631,6 +2633,12 @@ export class AdminPanelController {
       const host = el('div', 'w-full');
       wrap.appendChild(host);
       void mountAdminMusicPanel(host);
+    } else if (this.subTab === 'vpsConfig') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      void mountAdminVpsConfigPanel(host, {
+        onOpenAutoTrader: this.onOpenAutoTrader ?? undefined,
+      });
     } else if (this.subTab === 'audit') {
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');
       box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-2', 'Journal d’audit administratif (immuable)'));

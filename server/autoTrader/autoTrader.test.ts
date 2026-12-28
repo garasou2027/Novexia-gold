@@ -5,6 +5,8 @@ import {
   isValidHttpsBaseUrl,
   validateRiskSettingsPatch,
 } from './autoTraderStore.ts';
+import { SecretVault, maskSecretHint } from './secretVault.ts';
+import { isPrivateOrBlockedIp, probeHttpsApi, probeVpsTcp } from './connectionProbes.ts';
 import { AUTO_TRADER_HONEST_LABELS, DEFAULT_RISK_SETTINGS } from '../../src/autoTrader/types.ts';
 
 function createStore(): AutoTraderStore {
@@ -321,3 +323,129 @@ describe('NOVEXIA AUTO TRADER AI — Store & Guardrails', () => {
     assert.equal(p3DailyCap.ok, false);
   });
 });
+
+describe('NOVEXIA VPS & MT5 Configuration — Vault, Honest Defaults & SSRF Guards', () => {
+  it('encrypts and decrypts secrets using AES-256-GCM without storing plaintext', () => {
+    const vault = new SecretVault({ disableDisk: true, envSecret: 'test-vault-secret-key-123456' });
+    const enc = vault.encrypt('SuperSecretWinPass!#42');
+    assert.ok(enc.startsWith('v1:'));
+    assert.equal(enc.includes('SuperSecretWinPass'), false);
+    assert.equal(vault.decrypt(enc), 'SuperSecretWinPass!#42');
+    assert.equal(vault.decrypt('corrupted:data'), null);
+    assert.equal(maskSecretHint('novexia_secret_key_9876'), 'nov••••••••876');
+    assert.equal(maskSecretHint('abc'), '••••••');
+  });
+
+  it('starts with exact honest pending statuses and never invents IPs or keys', () => {
+    const store = createStore();
+    const cfg = store.getVpsConfigDto();
+    assert.equal(cfg.accessMode, 'ADMIN_ONLY');
+    assert.equal(cfg.vps.vpsStatus, 'EN ATTENTE');
+    assert.equal(cfg.vps.ipAddress, '');
+    assert.equal(cfg.vps.windowsPasswordConfigured, false);
+    assert.equal(cfg.mt5.broker, 'Exness');
+    assert.equal(cfg.mt5.connectionStatusLabel, 'NON CONNECTÉ');
+    assert.equal(cfg.mt5.symbol, 'XAUUSD');
+    assert.equal(cfg.mt5.timeframe, 'M5');
+    assert.equal(cfg.api.connectionStatusLabel, 'EN ATTENTE DE CONFIGURATION');
+    assert.equal(cfg.api.protectedApiKeyConfigured, false);
+    assert.equal(cfg.robot.eaFileName, 'NOVEXIA_AUTO_TRADER.mq5');
+    assert.equal(cfg.robot.eaStatusLabel, 'PRÉPARATION');
+    assert.equal(cfg.robot.mode, 'SIMULATION');
+    assert.equal(cfg.robot.enabled, false);
+    assert.equal(cfg.robot.realTradingLocked, true);
+  });
+
+  it('masks Windows password & API key, blocks secret leakage in DTO/logs, and enforces critical confirmation', () => {
+    const store = createStore();
+    const saved = store.updateVpsConfig(
+      {
+        vps: {
+          providerName: 'Contabo',
+          ipAddress: '203.0.113.10',
+          connectionPort: 3389,
+          windowsUsername: 'Administrator',
+          windowsPassword: 'UltraSecretPassword!99',
+        },
+        api: {
+          serverBaseUrl: 'https://api.example.com',
+          protectedApiKey: 'nov_live_secret_token_xyz123',
+        },
+      },
+      'admin@test',
+    );
+    assert.equal(saved.ok, true);
+    if (!saved.ok) return;
+
+    const serialized = JSON.stringify(saved.config);
+    assert.equal(serialized.includes('UltraSecretPassword'), false);
+    assert.equal(serialized.includes('nov_live_secret_token_xyz123'), false);
+    assert.equal(saved.config.vps.windowsPasswordConfigured, true);
+    assert.equal(saved.config.api.protectedApiKeyConfigured, true);
+    assert.equal(store.getDecryptedApiKey(), 'nov_live_secret_token_xyz123');
+
+    // Critical change rejected without explicit confirmation
+    const unconfirmed = store.updateVpsConfig(
+      { mt5: { accountMode: 'REAL' } },
+      'admin@test',
+    );
+    assert.equal(unconfirmed.ok, false);
+
+    // Allowed with confirmCritical: true, yet realTradingLocked remains true
+    const confirmed = store.updateVpsConfig(
+      { mt5: { accountMode: 'REAL' }, confirmCritical: true },
+      'admin@test',
+    );
+    assert.equal(confirmed.ok, true);
+    if (confirmed.ok) {
+      assert.equal(confirmed.config.mt5.accountMode, 'REAL');
+      assert.equal(confirmed.config.robot.realTradingLocked, true);
+    }
+
+    // Cannot fake CONNECTÉ without IP
+    const emptyStore = createStore();
+    const fakeConn = emptyStore.updateVpsConfig(
+      { vps: { vpsStatus: 'CONNECTÉ' } },
+      'admin@test',
+    );
+    assert.equal(fakeConn.ok, false);
+
+    // Stop robot disables and triggers safety stop
+    const stopped = store.stopRobotImmediately('admin@test');
+    assert.equal(stopped.robot.enabled, false);
+    assert.equal(stopped.robot.eaStatusLabel, 'ARRÊTÉ');
+  });
+
+  it('blocks private/loopback/metadata IPs and never fakes VPS or API probe success', async () => {
+    assert.equal(isPrivateOrBlockedIp('127.0.0.1'), true);
+    assert.equal(isPrivateOrBlockedIp('10.0.0.5'), true);
+    assert.equal(isPrivateOrBlockedIp('169.254.169.254'), true);
+    assert.equal(isPrivateOrBlockedIp('192.168.1.1'), true);
+    assert.equal(isPrivateOrBlockedIp('::1'), true);
+    assert.equal(isPrivateOrBlockedIp('8.8.8.8'), false);
+
+    const emptyVps = await probeVpsTcp('', 3389);
+    assert.equal(emptyVps.ok, false);
+    assert.equal(emptyVps.statusLabel, 'EN ATTENTE');
+
+    const localVps = await probeVpsTcp('127.0.0.1', 3389);
+    assert.equal(localVps.ok, false);
+
+    const emptyApi = await probeHttpsApi('', null);
+    assert.equal(emptyApi.ok, false);
+    assert.equal(emptyApi.statusLabel, 'EN ATTENTE DE CONFIGURATION');
+
+    const httpApi = await probeHttpsApi('http://example.com', null);
+    assert.equal(httpApi.ok, false);
+
+    const ssrfApi = await probeHttpsApi('https://127.0.0.1/health', null);
+    assert.equal(ssrfApi.ok, false);
+
+    // MT5 heartbeat check honestly reports NON CONNECTÉ when no EA heartbeat received
+    const store = createStore();
+    const mt5 = store.checkMt5HeartbeatStatus();
+    assert.equal(mt5.ok, false);
+    assert.equal(mt5.statusLabel, 'NON CONNECTÉ');
+  });
+});
+

@@ -5,6 +5,9 @@ import type {
   AutoTraderMarketSnapshot,
   AutoTraderOverviewDto,
   AutoTraderPositionDto,
+  ConnectionTestResultDto,
+  UpdateVpsMt5ConfigPayload,
+  VpsMt5ConfigurationDto,
 } from '../autoTrader/types.ts';
 
 async function atFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -114,6 +117,47 @@ export const autoTraderApi = {
     return atFetch(`/api/auto-trader/admin/sim/positions/${encodeURIComponent(id)}/close`, {
       method: 'POST',
       body: JSON.stringify(closePrice ? { closePrice } : {}),
+    });
+  },
+
+  getVpsConfig(): Promise<VpsMt5ConfigurationDto> {
+    return atFetch('/api/auto-trader/admin/vps-config');
+  },
+
+  saveVpsConfig(payload: UpdateVpsMt5ConfigPayload): Promise<VpsMt5ConfigurationDto> {
+    return atFetch('/api/auto-trader/admin/vps-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testVpsConnection(): Promise<{ result: ConnectionTestResultDto; config: VpsMt5ConfigurationDto }> {
+    return atFetch('/api/auto-trader/admin/vps-config/test-vps', {
+      method: 'POST',
+    });
+  },
+
+  testApiConnection(): Promise<{ result: ConnectionTestResultDto; config: VpsMt5ConfigurationDto }> {
+    return atFetch('/api/auto-trader/admin/vps-config/test-api', {
+      method: 'POST',
+    });
+  },
+
+  checkMt5Connection(): Promise<{ result: ConnectionTestResultDto; config: VpsMt5ConfigurationDto }> {
+    return atFetch('/api/auto-trader/admin/vps-config/check-mt5', {
+      method: 'POST',
+    });
+  },
+
+  syncVpsRobot(): Promise<{ ok: boolean; message: string; config: VpsMt5ConfigurationDto }> {
+    return atFetch('/api/auto-trader/admin/vps-config/sync', {
+      method: 'POST',
+    });
+  },
+
+  stopRobotFromConfig(): Promise<{ ok: boolean; message: string; config: VpsMt5ConfigurationDto }> {
+    return atFetch('/api/auto-trader/admin/vps-config/stop-robot', {
+      method: 'POST',
     });
   },
 };

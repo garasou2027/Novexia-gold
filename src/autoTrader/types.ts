@@ -274,4 +274,135 @@ export const AUTO_TRADER_HONEST_LABELS = {
   vpsWaiting: 'EN ATTENTE',
   autoTradingDisabled: 'DÉSACTIVÉ',
   aiPreparing: 'PRÉPARATION DE LA CONNEXION',
+  apiWaitingConfig: 'EN ATTENTE DE CONFIGURATION',
+  eaPreparing: 'PRÉPARATION',
 } as const;
+
+export type VpsConfigStatusLabel =
+  | 'NON CONFIGURÉ'
+  | 'EN ATTENTE'
+  | 'CONNECTÉ'
+  | 'DÉCONNECTÉ';
+
+export type Mt5AccountMode = 'DEMO' | 'REAL';
+export type RobotRunMode = 'SIMULATION' | 'DEMO' | 'REAL';
+
+export interface VpsConfigSectionDto {
+  providerName: string;
+  ipAddress: string;
+  serverName: string;
+  connectionPort: number;
+  windowsUsername: string;
+  windowsPasswordConfigured: boolean;
+  windowsPasswordMask: string | null;
+  vpsStatus: VpsConfigStatusLabel;
+  operatingSystem: string;
+  activationDate: string;
+  adminNotes: string;
+}
+
+export interface Mt5ConfigSectionDto {
+  broker: 'Exness';
+  accountNumber: string;
+  accountMode: Mt5AccountMode;
+  tradingServerName: string;
+  connectionStatusLabel: 'NON CONNECTÉ' | 'EN ATTENTE' | 'CONNECTÉ' | 'ERREUR';
+  symbol: 'XAUUSD';
+  timeframe: 'M5';
+}
+
+export interface ApiConnectionConfigSectionDto {
+  serverBaseUrl: string;
+  signalEndpointUrl: string;
+  syncEndpointUrl: string;
+  protectedApiKeyConfigured: boolean;
+  protectedApiKeyHint: string | null;
+  connectionStatusLabel: 'EN ATTENTE DE CONFIGURATION' | 'CONNECTÉ' | 'ERREUR';
+  lastSyncUtc: string | null;
+}
+
+export interface RobotConfigSectionDto {
+  eaFileName: 'NOVEXIA_AUTO_TRADER.mq5';
+  eaStatusLabel: 'PRÉPARATION' | 'CONNECTÉ' | 'ARRÊTÉ';
+  mode: RobotRunMode;
+  realTradingLocked: true;
+  maxRiskPercent: number;
+  maxPositions: number;
+  maxSpreadPoints: number;
+  requireStopLoss: true;
+  requireTakeProfit: true;
+  maxDailyLossPercent: number;
+  enabled: boolean;
+}
+
+export interface ConnectionTestResultDto {
+  target: 'VPS' | 'API' | 'MT5';
+  ok: boolean;
+  checkedAtUtc: string;
+  latencyMs: number | null;
+  statusLabel: string;
+  message: string;
+}
+
+export interface VpsConfigChangeLogEntry {
+  id: string;
+  timestampUtc: string;
+  adminEmail: string;
+  action: string;
+  summary: string;
+}
+
+export interface VpsMt5ConfigurationDto {
+  accessMode: AutoTraderAccessMode;
+  vps: VpsConfigSectionDto;
+  mt5: Mt5ConfigSectionDto;
+  api: ApiConnectionConfigSectionDto;
+  robot: RobotConfigSectionDto;
+  lastTests: {
+    vps: ConnectionTestResultDto | null;
+    api: ConnectionTestResultDto | null;
+    mt5: ConnectionTestResultDto | null;
+  };
+  changeLog: VpsConfigChangeLogEntry[];
+  updatedAtUtc: string;
+  updatedBy: string;
+}
+
+export interface UpdateVpsMt5ConfigPayload {
+  accessMode?: AutoTraderAccessMode;
+  confirmCritical?: boolean;
+  vps?: {
+    providerName?: string;
+    ipAddress?: string;
+    serverName?: string;
+    connectionPort?: number;
+    windowsUsername?: string;
+    windowsPassword?: string;
+    clearWindowsPassword?: boolean;
+    vpsStatus?: VpsConfigStatusLabel;
+    operatingSystem?: string;
+    activationDate?: string;
+    adminNotes?: string;
+  };
+  mt5?: {
+    accountNumber?: string;
+    accountMode?: Mt5AccountMode;
+    tradingServerName?: string;
+  };
+  api?: {
+    serverBaseUrl?: string;
+    signalEndpointUrl?: string;
+    syncEndpointUrl?: string;
+    protectedApiKey?: string;
+    clearProtectedApiKey?: boolean;
+  };
+  robot?: {
+    mode?: RobotRunMode;
+    maxRiskPercent?: number;
+    maxPositions?: number;
+    maxSpreadPoints?: number;
+    maxDailyLossPercent?: number;
+    enabled?: boolean;
+  };
+}
+
