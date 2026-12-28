@@ -130,6 +130,7 @@ export class AdminPanelController {
   private pendingManualCount = 0;
   private onPendingCountChanged: ((count: number) => void) | null = null;
   private onPaymentSettingsChanged: ((paymentsEnabled: boolean) => void) | null = null;
+  private onOpenAutoTrader: (() => void) | null = null;
   private wallets: WalletSettingDto[] = [];
   private extraWallets: ExtraCryptoWalletDto[] = [];
   private appSettings: AppDistributionSettingsDto | null = null;
@@ -164,11 +165,13 @@ export class AdminPanelController {
     options?: {
       onPendingCountChanged?: (count: number) => void;
       onPaymentSettingsChanged?: (paymentsEnabled: boolean) => void;
+      onOpenAutoTrader?: () => void;
     },
   ): Promise<void> {
     this.host = host;
     this.onPendingCountChanged = options?.onPendingCountChanged ?? null;
     this.onPaymentSettingsChanged = options?.onPaymentSettingsChanged ?? null;
+    this.onOpenAutoTrader = options?.onOpenAutoTrader ?? null;
     await this.refreshData();
     this.render();
   }
@@ -478,6 +481,49 @@ export class AdminPanelController {
     });
     cloudBar.append(cbLeft, cbBtn);
     wrap.appendChild(cloudBar);
+
+    // Dedicated Admin-Only Launch Bar for NOVEXIA AUTO TRADER AI (independent full page)
+    if (this.onOpenAutoTrader) {
+      const atBar = el(
+        'div',
+        'rounded-xl border border-[#D4AF37]/45 bg-gradient-to-r from-[#0B0E14] via-[#15120A] to-[#0B0E14] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-[0_0_24px_rgba(212,175,55,0.08)]',
+      );
+      const atLeft = el('div', 'space-y-0.5 min-w-0');
+      const atTitleRow = el('div', 'flex flex-wrap items-center gap-2');
+      atTitleRow.append(
+        el('span', 'text-xs font-extrabold tracking-wide text-[#F0D98A]', 'NOVEXIA AUTO TRADER AI'),
+        el(
+          'span',
+          'px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-[#D4AF37]/20 text-[#F0D98A] border border-[#D4AF37]/40',
+          'ADMIN ONLY',
+        ),
+        el(
+          'span',
+          'px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-[#F59E0B]/15 text-[#FCD34D] border border-[#F59E0B]/35',
+          'SIMULATION / VPS EN ATTENTE',
+        ),
+      );
+      atLeft.append(
+        atTitleRow,
+        el(
+          'p',
+          'text-[11px] text-[#CBD5E1]/85',
+          'Terminal dédié XAUUSD M5 — contrôle du risque, analyse IA NOVEXIA, simulation et pont Exness MT5 / VPS Windows (caché des clients).',
+        ),
+      );
+      const atBtn = el(
+        'button',
+        'px-4 py-2 rounded-lg bg-[#D4AF37] text-[#06080D] text-[11px] font-extrabold tracking-wider uppercase cursor-pointer hover:bg-[#E5C65C] transition-colors shrink-0',
+        'NOVEXIA AUTO TRADER AI →',
+      );
+      atBtn.type = 'button';
+      atBtn.setAttribute('data-open-auto-trader', 'true');
+      atBtn.addEventListener('click', () => {
+        this.onOpenAutoTrader?.();
+      });
+      atBar.append(atLeft, atBtn);
+      wrap.appendChild(atBar);
+    }
 
     if (this.message) {
       wrap.appendChild(

@@ -19,6 +19,7 @@ import { createBtcMiningRouter } from './server/routes/btcMining.ts';
 import { createBtcEarnRouter } from './server/routes/btcEarn.ts';
 import { createSolanaRouter } from './server/routes/solana.ts';
 import { createMusicRouter } from './server/routes/music.ts';
+import { createAutoTraderRouter } from './server/routes/autoTrader.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 function xauusdApiPlugin(): Plugin {
@@ -44,6 +45,7 @@ function xauusdApiPlugin(): Plugin {
     apiApp.use('/api/btc-earn', createBtcEarnRouter());
     apiApp.use('/api/solana', createSolanaRouter());
     apiApp.use('/api/music', createMusicRouter());
+    apiApp.use('/api/auto-trader', createAutoTraderRouter(registry));
     apiApp.use('/api/updates', createUpdatesRouter());
     apiApp.use('/api/markets', createMarketsRouter(loadServerConfig(), registry));
     apiApp.use('/api', apiNotFoundHandler);

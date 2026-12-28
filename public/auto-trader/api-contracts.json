@@ -1,0 +1,72 @@
+{
+  "version": "1.0.0",
+  "operatingMode": "OBSERVATION_SIMULATION",
+  "realTradingLocked": true,
+  "endpoints": {
+    "heartbeat": {
+      "method": "POST",
+      "path": "/api/auto-trader/ea/heartbeat",
+      "auth": "Authorization: Bearer <EA_TOKEN>",
+      "requestExample": {
+        "eaVersion": "1.0.0",
+        "symbol": "XAUUSD",
+        "timeframe": "M5",
+        "bid": 2650.10,
+        "ask": 2650.32,
+        "spreadPoints": 22,
+        "account": {
+          "broker": "Exness",
+          "serverName": "Exness-MT5Trial",
+          "accountMode": "DEMO",
+          "balance": 1000.0,
+          "equity": 1000.0,
+          "freeMargin": 1000.0,
+          "currency": "USD",
+          "openPositionsCount": 0,
+          "terminalConnected": true,
+          "tradeAllowedInTerminal": false
+        },
+        "timestampUtc": "2026-12-27T19:45:00.000Z"
+      }
+    },
+    "commands": {
+      "method": "GET",
+      "path": "/api/auto-trader/ea/commands",
+      "auth": "Authorization: Bearer <EA_TOKEN>",
+      "responseExample": {
+        "commandId": "cmd-a1b2c3d4",
+        "idempotencyKey": "nov-snap-123",
+        "issuedAtUtc": "2026-12-27T19:45:00.000Z",
+        "expiresAtUtc": "2026-12-27T19:50:00.000Z",
+        "symbol": "XAUUSD",
+        "timeframe": "M5",
+        "action": "WAIT",
+        "executionAllowed": false,
+        "mode": "OBSERVATION_SIMULATION",
+        "entryPrice": null,
+        "stopLoss": null,
+        "takeProfit": null,
+        "lotMode": "AUTO",
+        "fixedLotSize": 0.01,
+        "riskPercentPerTrade": 0.5,
+        "maxAllowedSpreadPoints": 35,
+        "reason": "Aucun signal frais valide — ATTENDRE [VERROUILLÉ SIMULATION]."
+      }
+    },
+    "report": {
+      "method": "POST",
+      "path": "/api/auto-trader/ea/report",
+      "auth": "Authorization: Bearer <EA_TOKEN>",
+      "requestExample": {
+        "commandId": "cmd-a1b2c3d4",
+        "idempotencyKey": "nov-snap-123",
+        "status": "SIMULATED",
+        "ticket": null,
+        "executedPrice": null,
+        "errorCode": "SIMULATION_LOCKED",
+        "message": "Signal observe uniquement — trading verrouille.",
+        "reportedAtUtc": "2026-12-27T19:45:02.000Z"
+      }
+    }
+  }
+}

@@ -851,3 +851,63 @@ body.xr-mode {
   }
 }
 
+/* ── NOVEXIA AUTO TRADER AI Dedicated Terminal Animations ── */
+@keyframes nxAutoTraderEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nxRobotFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes nxRobotBlink {
+  0%, 92%, 100% {
+    opacity: 1;
+  }
+  96% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes nxGoldScanline {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(220%);
+  }
+}
+
+.nx-at-enter {
+  animation: nxAutoTraderEnter 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nx-at-robot-float {
+  animation: nxRobotFloat 3.6s ease-in-out infinite;
+}
+
+.nx-at-robot-eye {
+  animation: nxRobotBlink 4.2s ease-in-out infinite;
+}
+
+.nx-at-gold-scan::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 44px;
+  background: linear-gradient(to bottom, transparent, rgba(212, 175, 55, 0.14), transparent);
+  animation: nxGoldScanline 4.6s linear infinite;
+  pointer-events: none;
+}

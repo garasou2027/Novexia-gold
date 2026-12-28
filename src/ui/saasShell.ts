@@ -7,6 +7,7 @@ import { createPwaInstallButton } from './updateUi.ts';
 import { renderPaymentView } from './paymentView.ts';
 import { renderProfileView } from './profileView.ts';
 import { AdminPanelController, renderAdminClaimView } from './adminPanel.ts';
+import { AutoTraderPageController } from './autoTraderPage.ts';
 import { renderNotificationCenterPanel } from './notificationCenter.ts';
 import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
 import { createGoldCoinBadge, openUnlockSignalModal } from './goldCoin.ts';
@@ -70,6 +71,7 @@ type ShellRoute =
   | 'payment'
   | 'profile'
   | 'admin'
+  | 'auto-trader'
   | 'admin-claim'
   | 'privacy'
   | 'delete-account';
@@ -136,6 +138,7 @@ export class NovexiaSaasShell {
     void this.syncBtcModuleAccess();
   };
   private readonly adminCtrl = new AdminPanelController();
+  private autoTraderCtrl: AutoTraderPageController | null = null;
   private loading = true;
   private unsubLang: (() => void) | null = null;
   private startupErrorKind: NetworkErrorKind | null = null;
@@ -1495,9 +1498,19 @@ export class NovexiaSaasShell {
     return b;
   }
 
+  private disposeAutoTrader(): void {
+    if (this.autoTraderCtrl) {
+      this.autoTraderCtrl.dispose();
+      this.autoTraderCtrl = null;
+    }
+  }
+
   private render(): void {
     if (this.route !== 'premium') {
       this.disposeTerminal();
+    }
+    if (this.route !== 'auto-trader') {
+      this.disposeAutoTrader();
     }
 
     if (this.loading) {
@@ -1529,9 +1542,26 @@ export class NovexiaSaasShell {
     }
 
     // If user is not authenticated, block member/admin routes server & client side
-    if (!this.session && (this.route === 'premium' || this.route === 'payment' || this.route === 'profile' || this.route === 'admin')) {
+    if (!this.session && (this.route === 'premium' || this.route === 'payment' || this.route === 'profile' || this.route === 'admin' || this.route === 'auto-trader')) {
       this.route = 'auth';
       this.authMode = 'login';
+    }
+
+    // Dedicated full-page ADMIN-ONLY module: NOVEXIA AUTO TRADER AI
+    // Rendered completely outside the homepage and client navigation chrome.
+    if (this.route === 'auto-trader') {
+      if (this.session && this.session.user.role === 'ADMIN') {
+        this.root.replaceChildren();
+        const pageHost = el('div', 'min-h-screen w-full bg-[#05070B]');
+        this.root.appendChild(pageHost);
+        this.disposeAutoTrader();
+        this.autoTraderCtrl = new AutoTraderPageController(pageHost, () => {
+          this.route = 'admin';
+          this.render();
+        });
+        return;
+      }
+      this.route = this.canAccessPremium() ? 'premium' : 'payment';
     }
 
     if (this.route === 'privacy') {
@@ -1894,6 +1924,12 @@ export class NovexiaSaasShell {
           }
           this.syncAdPolicy();
           this.updateMemberBarBadges();
+        },
+        onOpenAutoTrader: () => {
+          if (this.session?.user.role === 'ADMIN') {
+            this.route = 'auto-trader';
+            this.render();
+          }
         },
       });
       return;
