@@ -2,6 +2,7 @@ import { el } from './dom.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
 import { signInWithGoogle } from '../firebase.ts';
+import { syncClientLoginToFirestore } from '../services/firestoreSync.ts';
 import { NOVEXIA_BRAND } from '../config/brand.ts';
 import type { AuthSessionPayload } from '../saas/types.ts';
 
@@ -506,6 +507,7 @@ export function renderAuthView(options: {
         const cred = await signInWithGoogle();
         const idToken = await cred.user.getIdToken();
         const session = await saasApi.loginWithGoogleIdToken(idToken);
+        void syncClientLoginToFirestore(session.user.fullName);
         options.onSuccess(session);
       } catch (err) {
         showAlert('error', err instanceof Error ? err.message : t('common.error'));

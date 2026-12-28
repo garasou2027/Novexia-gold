@@ -88,6 +88,34 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidClientRegistry(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'provider', 'accountStatus', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'provider', 'accountStatus', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.provider == 'google'
+        && data.accountStatus in ['ACTIVE', 'SUSPENDED']
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
+        && data.lastLoginAt == request.time;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['paymentsEnabled', 'updatedBy', 'updatedAtMs', 'updatedAt'])
+        && data.keys().hasOnly(['paymentsEnabled', 'paymentUpdatedBy', 'adMob', 'wallets', 'extraWallets', 'appSettings', 'musicConfig', 'updatedBy', 'updatedAtMs', 'updatedAt'])
+        && data.paymentsEnabled is bool
+        && (!('paymentUpdatedBy' in data) || (data.paymentUpdatedBy is string && data.paymentUpdatedBy.size() <= 254))
+        && (!('adMob' in data) || (data.adMob is map && data.adMob.size() <= 20))
+        && (!('wallets' in data) || (data.wallets is map && data.wallets.size() <= 5))
+        && (!('extraWallets' in data) || (data.extraWallets is map && data.extraWallets.size() <= 15))
+        && (!('appSettings' in data) || (data.appSettings is map && data.appSettings.size() <= 20))
+        && (!('musicConfig' in data) || (data.musicConfig is map && data.musicConfig.size() <= 5))
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 254
+        && data.updatedAtMs is number && data.updatedAtMs >= 0
+        && data.updatedAt == request.time;
+    }
+
     // ── Collections ─────────────────────────────────────────────────
 
     // PII strictly isolated to owner or admin; writes strictly server/admin
@@ -230,6 +258,35 @@ service cloud.firestore {
     match /deletion_requests/{requestId} {
       allow get, list: if isAdmin();
       allow create, update, delete: if false;
+    }
+
+    // Persistent client account registry (Google Auth): PII isolated to owner or admin.
+    // Owners may record their own sign-in (monotonic loginCount, immutable createdAt/email/status).
+    match /client_registry/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidClientRegistry(incoming(), userId)
+        && incoming().accountStatus == 'ACTIVE'
+        && incoming().loginCount == 1
+        && incoming().createdAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidClientRegistry(incoming(), userId)
+        && incoming().accountStatus == existing().accountStatus
+        && incoming().createdAt == existing().createdAt
+        && incoming().loginCount == existing().loginCount + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'lastLoginAt', 'loginCount']);
+      allow delete: if isAdmin();
+    }
+
+    // Persistent global admin runtime configuration (NON-SECRET, ZERO PII):
+    // Readable on app boot so saved admin toggles (e.g. Free/Paid mode, AdMob, site URL) never revert to defaults.
+    // Writable STRICTLY by verified Admin (garasou2008@hotmail.fr or /admins/{uid}).
+    match /app_config/{configId} {
+      allow get: if configId == 'global';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && configId == 'global' && isValidAppConfig(incoming());
+      allow delete: if false;
     }
 
     // Health-check doc path (read-only ping)

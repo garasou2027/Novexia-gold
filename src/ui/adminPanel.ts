@@ -1,12 +1,22 @@
 import { el } from './dom.ts';
 import { mountWalletAdminMonitorPanel } from './walletView.ts';
 import { mountAdminUpdatesPanel } from './updateUi.ts';
+import { mountAdminMusicPanel } from './adminMusicPanel.ts';
 import { QuantDashboardController } from './quantDashboard.ts';
 import { BTCAdminPanel } from '../btcRecovery/BTCAdminPanel.ts';
 import { BtcMiningAdminTab } from '../btcMining/BtcMiningAdminTab.ts';
 import { BtcEarnAdminTab } from '../btcEarn/BtcEarnAdminTab.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { getAuthHeaders, saasApi, type AdminStatsDto } from '../services/saasApi.ts';
+import { signInWithGoogle } from '../firebase.ts';
+import {
+  isFirebaseAdminSignedIn,
+  listCloudRegisteredClients,
+  loadPublicAppConfigFromFirestore,
+  saveAdminAppConfigToFirestore,
+  syncClientLoginToFirestore,
+  type CloudClientRecord,
+} from '../services/firestoreSync.ts';
 import {
   API_ENDPOINTS,
   apiUrl,
@@ -39,7 +49,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'music' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -144,6 +154,8 @@ export class AdminPanelController {
   private deletionRequests: AccountDeletionRequestDto[] = [];
   private pendingDeletionCount = 0;
   private logs: AdminAuditLogDto[] = [];
+  private cloudClients: CloudClientRecord[] = [];
+  private cloudRestoreAttempted = false;
   private message: { kind: 'ok' | 'err'; text: string } | null = null;
   private host: HTMLElement | null = null;
 
@@ -223,8 +235,134 @@ export class AdminPanelController {
       this.deletionRequests = delRes.requests;
       this.pendingDeletionCount = delRes.pendingCount;
       this.logs = logRes.logs;
+
+      // Sync permanent Cloud Firebase state (clients + admin settings auto-restore after container restarts)
+      if (isFirebaseAdminSignedIn()) {
+        try {
+          if (!this.cloudRestoreAttempted) {
+            this.cloudRestoreAttempted = true;
+            await this.restoreFromCloudIfBackendReset();
+          }
+          this.cloudClients = await listCloudRegisteredClients();
+        } catch {
+          // Non-fatal: keep backend admin data visible even if Firestore is momentarily unreachable
+        }
+      }
     } catch (err) {
       this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Accès administrateur refusé.' };
+    }
+  }
+
+  private buildCloudConfigPayload() {
+    const wallets: Record<string, { enabled: boolean; address: string; minConfirmations: number }> = {};
+    for (const w of this.wallets) {
+      wallets[w.network] = {
+        enabled: Boolean(w.enabled),
+        address: String(w.address ?? ''),
+        minConfirmations: Number(w.minConfirmations ?? 1),
+      };
+    }
+    const extraWallets: Record<string, { enabled: boolean; address: string; label?: string; networkLabel?: string }> = {};
+    for (const ew of this.extraWallets) {
+      extraWallets[ew.asset] = {
+        enabled: Boolean(ew.enabled),
+        address: String(ew.address ?? ''),
+        label: ew.displayName,
+        networkLabel: ew.networkLabel,
+      };
+    }
+    return {
+      paymentsEnabled: this.paymentSettings ? this.paymentSettings.paymentsEnabled !== false : true,
+      paymentUpdatedBy: this.paymentSettings?.updatedBy,
+      adMob: this.adMobSettings ? { ...this.adMobSettings } : undefined,
+      wallets,
+      extraWallets,
+      appSettings: this.appSettings ? { ...this.appSettings } : undefined,
+    };
+  }
+
+  private async syncCurrentAdminConfigToCloud(): Promise<boolean> {
+    if (!isFirebaseAdminSignedIn()) return false;
+    const res = await saveAdminAppConfigToFirestore(this.buildCloudConfigPayload());
+    return res.synced;
+  }
+
+  private async restoreFromCloudIfBackendReset(): Promise<void> {
+    const cloudCfg = await loadPublicAppConfigFromFirestore();
+    if (!cloudCfg) {
+      // Seed cloud config once from current backend state if empty
+      await this.syncCurrentAdminConfigToCloud();
+      return;
+    }
+    let restoredAny = false;
+    // If backend payment settings reverted to system default, restore saved admin choice
+    if (
+      this.paymentSettings &&
+      this.paymentSettings.updatedBy === 'system' &&
+      this.paymentSettings.paymentsEnabled !== cloudCfg.paymentsEnabled
+    ) {
+      try {
+        const res = await saasApi.updateAdminPaymentSettings(cloudCfg.paymentsEnabled);
+        this.paymentSettings = res.settings;
+        this.onPaymentSettingsChanged?.(res.settings.paymentsEnabled);
+        restoredAny = true;
+      } catch {
+        // Non-fatal
+      }
+    }
+    // Restore AdMob settings if backend reverted to system default
+    if (
+      cloudCfg.adMob &&
+      this.adMobSettings &&
+      this.adMobSettings.updatedBy === 'system'
+    ) {
+      try {
+        const adm = cloudCfg.adMob as Partial<AdMobSettingsDto>;
+        const res = await saasApi.updateAdminAdMobSettings({
+          enabled: typeof adm.enabled === 'boolean' ? adm.enabled : undefined,
+          mode: adm.mode === 'production' || adm.mode === 'test' ? adm.mode : undefined,
+          hideForPremium: typeof adm.hideForPremium === 'boolean' ? adm.hideForPremium : undefined,
+          requireConsent: typeof adm.requireConsent === 'boolean' ? adm.requireConsent : undefined,
+          bannerEnabled: typeof adm.bannerEnabled === 'boolean' ? adm.bannerEnabled : undefined,
+          interstitialEnabled: typeof adm.interstitialEnabled === 'boolean' ? adm.interstitialEnabled : undefined,
+          rewardedEnabled: typeof adm.rewardedEnabled === 'boolean' ? adm.rewardedEnabled : undefined,
+          androidAppId: typeof adm.androidAppId === 'string' ? adm.androidAppId : undefined,
+          bannerUnitId: typeof adm.bannerUnitId === 'string' ? adm.bannerUnitId : undefined,
+          interstitialUnitId: typeof adm.interstitialUnitId === 'string' ? adm.interstitialUnitId : undefined,
+          rewardedUnitId: typeof adm.rewardedUnitId === 'string' ? adm.rewardedUnitId : undefined,
+          interstitialCooldownSec: typeof adm.interstitialCooldownSec === 'number' ? adm.interstitialCooldownSec : undefined,
+          minNavTransitionsBeforeInterstitial: typeof adm.minNavTransitionsBeforeInterstitial === 'number' ? adm.minNavTransitionsBeforeInterstitial : undefined,
+          maxInterstitialsPerSession: typeof adm.maxInterstitialsPerSession === 'number' ? adm.maxInterstitialsPerSession : undefined,
+        });
+        this.adMobSettings = res.settings;
+        restoredAny = true;
+      } catch {
+        // Non-fatal
+      }
+    }
+    // Restore wallets if backend wallet address is blank while cloud has a saved address
+    if (cloudCfg.wallets) {
+      for (const w of this.wallets) {
+        const cw = cloudCfg.wallets[w.network];
+        if (cw && cw.address && (!w.address || w.updatedBy === 'system')) {
+          try {
+            await saasApi.updateAdminWallet(w.network as UsdtNetwork, {
+              address: cw.address,
+              enabled: Boolean(cw.enabled),
+              minConfirmations: Number(cw.minConfirmations ?? w.minConfirmations),
+            });
+            restoredAny = true;
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+    }
+    if (restoredAny) {
+      this.message = {
+        kind: 'ok',
+        text: 'Configuration admin restaurée automatiquement depuis Firebase Cloud Firestore.',
+      };
     }
   }
 
@@ -275,6 +413,71 @@ export class AdminPanelController {
     });
     head.appendChild(backupBtn);
     wrap.appendChild(head);
+
+    // Cloud Persistence Status Bar (Firebase Firestore)
+    const cloudConnected = isFirebaseAdminSignedIn();
+    const cloudBar = el(
+      'div',
+      `rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+        cloudConnected
+          ? 'border-[#10B981]/40 bg-[#0D1E18]/80'
+          : 'border-[#D4AF37]/40 bg-[#1A1508]/80'
+      }`,
+    );
+    const cbLeft = el('div', 'space-y-0.5 min-w-0');
+    cbLeft.append(
+      el(
+        'div',
+        `text-xs font-extrabold ${cloudConnected ? 'text-[#6EE7B7]' : 'text-[#F0D98A]'}`,
+        cloudConnected
+          ? `Sauvegarde permanente Firebase Cloud ACTIVE (${this.cloudClients.length} client(s) cloud)`
+          : 'Sauvegarde permanente Firebase Cloud NON CONNECTÉE',
+      ),
+      el(
+        'p',
+        'text-[11px] text-[#CBD5E1]/85',
+        cloudConnected
+          ? 'Chaque modification admin (Mode Gratuit/Payant, AdMob, Portefeuilles, Site/APK) et chaque connexion client Google sont enregistrées définitivement dans Firestore.'
+          : 'Connectez votre compte Google administrateur (garasou2008@hotmail.fr) pour enregistrer vos réglages et vos clients de façon permanente entre les redémarrages.',
+      ),
+    );
+    const cbBtn = el(
+      'button',
+      `px-3.5 py-2 rounded-lg text-[11px] font-extrabold tracking-wide cursor-pointer shrink-0 ${
+        cloudConnected
+          ? 'bg-[#10B981] text-[#06080D] hover:bg-[#34D399]'
+          : 'bg-[#D4AF37] text-[#06080D] hover:bg-[#E5C65C]'
+      }`,
+      cloudConnected ? 'Synchroniser maintenant' : 'Connecter Google Cloud',
+    );
+    cbBtn.type = 'button';
+    cbBtn.addEventListener('click', async () => {
+      cbBtn.disabled = true;
+      try {
+        if (!cloudConnected) {
+          await signInWithGoogle();
+          await syncClientLoginToFirestore();
+          this.cloudRestoreAttempted = false;
+          await this.refreshData();
+        }
+        const ok = await this.syncCurrentAdminConfigToCloud();
+        this.cloudClients = await listCloudRegisteredClients();
+        this.message = {
+          kind: ok ? 'ok' : 'err',
+          text: ok
+            ? 'Tous les réglages admin ont été enregistrés définitivement dans Firebase Cloud Firestore.'
+            : 'Connexion Firebase vérifiée requise avec garasou2008@hotmail.fr pour écrire dans Firestore.',
+        };
+      } catch (err) {
+        this.message = {
+          kind: 'err',
+          text: err instanceof Error ? err.message : 'Erreur de synchronisation Firebase Cloud.',
+        };
+      }
+      this.render();
+    });
+    cloudBar.append(cbLeft, cbBtn);
+    wrap.appendChild(cloudBar);
 
     if (this.message) {
       wrap.appendChild(
@@ -331,6 +534,7 @@ export class AdminPanelController {
       { id: 'btcMining', label: 'MINING ADMIN CENTER' },
       { id: 'btcEarn', label: 'BTC EARN CONTROL' },
       { id: 'updates', label: 'UPDATES MANAGER' },
+      { id: 'music', label: '♪ MUSIC MANAGER' },
       { id: 'app', label: t('adm.tabApp') },
       { id: 'admob', label: 'MONETIZATION' },
       { id: 'deletions', label: t('adm.tabDeletions'), badge: this.pendingDeletionCount },
@@ -517,6 +721,56 @@ export class AdminPanelController {
         list.appendChild(card);
       }
       wrap.appendChild(list);
+
+      // Permanent Cloud Client Directory (Firestore)
+      const cloudBox = el('section', 'mt-5 rounded-xl border border-[#10B981]/30 bg-[#0D1119] p-4 space-y-3');
+      cloudBox.append(
+        el(
+          'div',
+          'flex flex-wrap items-center justify-between gap-2',
+        ),
+      );
+      const cHead = cloudBox.lastChild as HTMLElement;
+      cHead.append(
+        el('h3', 'text-xs font-extrabold uppercase tracking-wider text-[#6EE7B7]', `Clients enregistrés définitivement (Firebase Cloud) — ${this.cloudClients.length}`),
+        el('span', 'text-[10px] font-mono text-[#94A3B8]', 'Conservés même après redémarrage serveur'),
+      );
+      if (this.cloudClients.length === 0) {
+        cloudBox.appendChild(
+          el(
+            'p',
+            'text-xs text-[#94A3B8]',
+            isFirebaseAdminSignedIn()
+              ? 'Aucun client Google enregistré dans Firestore pour le moment.'
+              : 'Connectez Google Cloud en haut de cette page pour afficher le registre permanent des clients.',
+          ),
+        );
+      } else {
+        const sc = el('div', 'w-full overflow-x-auto');
+        const tbl = el('table', 'w-full text-left text-xs border-collapse');
+        const thead = el('thead', '');
+        const hr = el('tr', 'border-b border-white/[0.08] text-[10px] uppercase tracking-wider text-[#94A3B8]');
+        ['Nom', 'Email', 'Connexions', 'Inscrit le', 'Dernière connexion'].forEach((lbl) => {
+          hr.appendChild(el('th', 'py-2 pr-3 font-bold', lbl));
+        });
+        thead.appendChild(hr);
+        const tbody = el('tbody', '');
+        for (const cc of this.cloudClients) {
+          const tr = el('tr', 'border-b border-white/[0.05]');
+          tr.append(
+            el('td', 'py-2 pr-3 font-semibold text-white whitespace-nowrap', cc.fullName),
+            el('td', 'py-2 pr-3 font-mono text-[#CBD5E1] whitespace-nowrap', cc.email),
+            el('td', 'py-2 pr-3 font-mono text-[#6EE7B7] font-bold whitespace-nowrap', String(cc.loginCount)),
+            el('td', 'py-2 pr-3 font-mono text-[#94A3B8] whitespace-nowrap', cc.createdAtIso ? cc.createdAtIso.replace('T', ' ').slice(0, 16) : '—'),
+            el('td', 'py-2 font-mono text-[#F0D98A] whitespace-nowrap', cc.lastLoginAtIso ? cc.lastLoginAtIso.replace('T', ' ').slice(0, 16) : '—'),
+          );
+          tbody.appendChild(tr);
+        }
+        tbl.append(thead, tbody);
+        sc.appendChild(tbl);
+        cloudBox.appendChild(sc);
+      }
+      wrap.appendChild(cloudBox);
     } else if (this.subTab === 'clientAds') {
       const section = el('section', 'rounded-2xl border border-[#D4AF37]/35 bg-[#0D1119] p-5 sm:p-6 space-y-5');
       section.setAttribute('data-manage-client-ads', '1');
@@ -1606,8 +1860,12 @@ export class AdminPanelController {
               enabled: enCb.checked,
               minConfirmations: Number.parseInt(confIn.value, 10) || w.minConfirmations,
             });
-            this.message = { kind: 'ok', text: `Portefeuille ${w.network} enregistré.` };
             await this.refreshData();
+            const cloudOk = await this.syncCurrentAdminConfigToCloud();
+            this.message = {
+              kind: 'ok',
+              text: `Portefeuille ${w.network} enregistré${cloudOk ? ' (sauvegardé dans Firebase Cloud)' : ''}.`,
+            };
             this.render();
           } catch (err) {
             this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Adresse invalide.' };
@@ -1676,8 +1934,12 @@ export class AdminPanelController {
               address: addrIn.value.trim(),
               enabled: enCb.checked,
             });
-            this.message = { kind: 'ok', text: `Portefeuille ${ew.asset} enregistré (mode administrateur uniquement).` };
             await this.refreshData();
+            const cloudOk = await this.syncCurrentAdminConfigToCloud();
+            this.message = {
+              kind: 'ok',
+              text: `Portefeuille ${ew.asset} enregistré (mode administrateur uniquement)${cloudOk ? ' + Firebase Cloud' : ''}.`,
+            };
             this.render();
           } catch (err) {
             this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Adresse invalide.' };
@@ -1841,8 +2103,12 @@ export class AdminPanelController {
             apkEnabled: enabledCb.checked,
           });
           this.appSettings = res.settings;
-          this.message = { kind: 'ok', text: 'Paramètres enregistrés et mis à jour sur la page d’accueil.' };
           await this.refreshData();
+          const cloudOk = await this.syncCurrentAdminConfigToCloud();
+          this.message = {
+            kind: 'ok',
+            text: `Paramètres enregistrés et mis à jour sur la page d’accueil${cloudOk ? ' (sauvegardés dans Firebase Cloud)' : ''}.`,
+          };
           this.render();
         } catch (err) {
           this.message = { kind: 'err', text: err instanceof Error ? err.message : 'Erreur de sauvegarde.' };
@@ -2015,13 +2281,15 @@ export class AdminPanelController {
         try {
           const res = await saasApi.updateAdminAdMobSettings({ enabled: nextEnabled });
           this.adMobSettings = res.settings;
+          await this.refreshData();
+          const cloudOk = await this.syncCurrentAdminConfigToCloud();
           this.message = {
             kind: 'ok',
-            text: nextEnabled
+            text: (nextEnabled
               ? 'AdMob ENABLED globally. Connected clients & Android APK sync automatically without rebuild.'
-              : 'AdMob DISABLED globally. Ad requests stopped and banners hidden while keeping all unit IDs saved.',
+              : 'AdMob DISABLED globally. Ad requests stopped and banners hidden while keeping all unit IDs saved.') +
+              (cloudOk ? ' (Cloud synced)' : ''),
           };
-          await this.refreshData();
           this.render();
         } catch (err) {
           this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };
@@ -2177,8 +2445,9 @@ export class AdminPanelController {
             maxInterstitialsPerSession: Number(maxSessField.inp.value),
           });
           this.adMobSettings = res.settings;
-          this.message = { kind: 'ok', text: t('admob.savedOk') };
           await this.refreshData();
+          const cloudOk = await this.syncCurrentAdminConfigToCloud();
+          this.message = { kind: 'ok', text: t('admob.savedOk') + (cloudOk ? ' (Firebase Cloud)' : '') };
           this.render();
         } catch (err) {
           this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };
@@ -2312,6 +2581,10 @@ export class AdminPanelController {
       const host = el('div', 'w-full');
       wrap.appendChild(host);
       void mountAdminUpdatesPanel(host);
+    } else if (this.subTab === 'music') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      void mountAdminMusicPanel(host);
     } else if (this.subTab === 'audit') {
       const box = el('section', 'rounded-xl border border-white/[0.08] bg-[#0D1119] p-5 space-y-2');
       box.appendChild(el('h3', 'font-[Manrope] text-sm font-bold text-white mb-2', 'Journal d’audit administratif (immuable)'));
@@ -2413,13 +2686,15 @@ export class AdminPanelController {
         const res = await saasApi.updateAdminPaymentSettings(nextEnabled);
         this.paymentSettings = res.settings;
         this.onPaymentSettingsChanged?.(res.settings.paymentsEnabled);
+        await this.refreshData();
+        const cloudOk = await this.syncCurrentAdminConfigToCloud();
         this.message = {
           kind: 'ok',
-          text: nextEnabled
+          text: (nextEnabled
             ? 'Paiement RÉACTIVÉ : tout est redevenu normal (abonnement 25 USDT / 30 jours requis).'
-            : 'Paiement DÉSACTIVÉ : tout est désormais GRATUIT pour tous les utilisateurs.',
+            : 'Paiement DÉSACTIVÉ : tout est désormais GRATUIT pour tous les utilisateurs.') +
+            (cloudOk ? ' (Enregistré définitivement dans Firebase Cloud)' : ' (Connectez Google Cloud pour sauvegarder définitivement)'),
         };
-        await this.refreshData();
         this.render();
       } catch (err) {
         this.message = { kind: 'err', text: err instanceof Error ? err.message : t('common.error') };

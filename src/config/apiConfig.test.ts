@@ -10,6 +10,7 @@ import {
   isPreviewProxyUrl,
   normalizeApiBaseUrl,
   parseJsonResponseSafely,
+  resolveApiBaseUrl,
 } from './apiConfig.ts';
 
 describe('Centralized API config & network resilience', () => {
@@ -34,6 +35,9 @@ describe('Centralized API config & network resilience', () => {
     assert.equal(isPreviewProxyUrl('https://ais-dev-wztshrietvungzznsxywzf-21674051607.europe-west2.run.app'), true);
     assert.equal(isPreviewProxyUrl('https://novexia-gold.web.app'), false);
     assert.equal(isPreviewProxyUrl('https://novexia-api-xyz.europe-west2.run.app'), false);
+    assert.equal(resolveApiBaseUrl('https://ais-pre-wztshrietvungzznsxywzf-21674051607.europe-west2.run.app'), '');
+    assert.equal(resolveApiBaseUrl('https://ais-dev-wztshrietvungzznsxywzf-21674051607.europe-west2.run.app'), '');
+    assert.equal(resolveApiBaseUrl('https://api.novexia-gold.example/'), 'https://api.novexia-gold.example');
   });
 
   it('classifies offline, timeout, and DNS/network failures cleanly', () => {

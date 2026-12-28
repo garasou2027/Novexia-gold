@@ -289,11 +289,47 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "status", "source", "createdAt"]
+    },
+    "ClientRegistry": {
+      "title": "ClientRegistry",
+      "description": "Persistent client account and login history record stored in Firestore so clients remain recorded across container restarts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "provider": { "type": "string", "enum": ["google"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "loginCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "provider", "accountStatus", "loginCount", "createdAt", "lastLoginAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Persistent admin-controlled runtime configuration (payment mode, AdMob, public wallet addresses, app distribution). Zero secrets or PII.",
+      "type": "object",
+      "properties": {
+        "paymentsEnabled": { "type": "boolean" },
+        "paymentUpdatedBy": { "type": "string", "maxLength": 254 },
+        "adMob": { "type": "object" },
+        "wallets": { "type": "object" },
+        "extraWallets": { "type": "object" },
+        "appSettings": { "type": "object" },
+        "musicConfig": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 254 },
+        "updatedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["paymentsEnabled", "updatedBy", "updatedAtMs", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": { "schema": { "$ref": "#/entities/User" }, "description": "Private user account record (PII isolated to owner or admin)." },
     "/profiles/{userId}": { "schema": { "$ref": "#/entities/Profile" }, "description": "User-editable preferences." },
+    "/client_registry/{userId}": { "schema": { "$ref": "#/entities/ClientRegistry" }, "description": "Persistent Google-authenticated client directory and login counters (PII isolated to owner or admin)." },
+    "/app_config/{configId}": { "schema": { "$ref": "#/entities/AppConfig" }, "description": "Persistent non-secret admin runtime settings (global doc readable by app on boot, writable strictly by verified admin)." },
     "/subscriptions/{userId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "Read-only for client; mutations strictly server/admin controlled." },
     "/payment_invoices/{invoiceId}": { "schema": { "$ref": "#/entities/PaymentInvoice" }, "description": "User can read own invoices; writes strictly server/admin controlled." },
     "/payment_transactions/{txKey}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Unique key network_txHash; writes strictly server/admin controlled." },

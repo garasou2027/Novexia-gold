@@ -90,12 +90,22 @@ export function normalizeApiBaseUrl(raw: string | undefined | null): string {
   }
 }
 
+export function resolveApiBaseUrl(raw: string | undefined | null): string {
+  const normalized = normalizeApiBaseUrl(raw);
+  // Ephemeral AI Studio proxy URLs (ais-dev- / ais-pre-) enforce cookie-check redirects
+  // that break CORS preflight and prevent the app from booting when cross-origin.
+  if (!normalized || isPreviewProxyUrl(normalized)) {
+    return '';
+  }
+  return normalized;
+}
+
 function readConfiguredBaseUrl(): string {
   try {
     // Works safely in Vite browser builds and Node test runners
     const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
     const raw = typeof metaEnv?.VITE_API_BASE_URL === 'string' ? metaEnv.VITE_API_BASE_URL : '';
-    return normalizeApiBaseUrl(raw);
+    return resolveApiBaseUrl(raw);
   } catch {
     return '';
   }

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "enabled": true,
+  "defaultVolume": 0.6,
+  "loop": true,
+  "tracks": [
+    {
+      "id": "default-ambient-piano",
+      "title": "Ambiance Piano — CRYPTOSCAN IA",
+      "artist": "CRYPTOSCAN Audio",
+      "url": "/assets/aistudio/ssstik.io_1798422343433_326b4dca.mp3",
+      "source": "bundled",
+      "fileName": "ssstik.io_1798422343433_326b4dca.mp3",
+      "mimeType": "audio/mpeg",
+      "sizeBytes": 1038254,
+      "durationSec": 64.86,
+      "enabled": true,
+      "isDefault": true,
+      "order": 0,
+      "addedBy": "system",
+      "createdAtUtc": "2026-12-28T02:12:26.858Z"
+    }
+  ],
+  "updatedAtUtc": "2026-12-28T02:15:04.412Z",
+  "updatedBy": "system"
+}

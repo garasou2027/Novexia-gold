@@ -15,6 +15,8 @@ import { renderNetworkErrorScreen } from './networkErrorScreen.ts';
 import { EmbeddedBtcScannerPanel } from '../btcRecovery/EmbeddedBtcScannerPanel.ts';
 import { BtcMiningCenter } from '../btcMining/BtcMiningCenter.ts';
 import { BtcEarnCenter } from '../btcEarn/BtcEarnCenter.ts';
+import { SolanaKeysPanel } from '../solana/SolanaKeysPanel.ts';
+import { PhantomWalletPanel } from '../solana/PhantomWalletPanel.ts';
 import { BlockchainAPIService } from '../btcRecovery/BlockchainAPIService.ts';
 import {
   isBrowserOffline,
@@ -22,9 +24,12 @@ import {
   type NetworkErrorKind,
 } from '../config/apiConfig.ts';
 import {
+  loadPublicAppConfigFromFirestore,
   subscribeAdminPendingManualRequests,
   subscribeOwnFirestoreNotifications,
   subscribeOwnSignalCredits,
+  syncClientLoginToFirestore,
+  type CloudAppConfigSnapshot,
 } from '../services/firestoreSync.ts';
 import {
   registerSubscriptionBlockedHandler,
@@ -112,10 +117,12 @@ export class NovexiaSaasShell {
   private activeInvoice: PaymentInvoiceDto | null = null;
   private banner: { kind: 'ok' | 'warn' | 'err'; text: string } | null = null;
   private terminalApp: NovexiaTerminalApp | null = null;
-  private activeWorkspace: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn' = 'gold';
+  private activeWorkspace: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn' | 'solanaKeys' | 'phantomWallet' = 'gold';
   private btcScannerPanel: EmbeddedBtcScannerPanel | null = null;
   private btcMiningPanel: BtcMiningCenter | null = null;
   private btcEarnPanel: BtcEarnCenter | null = null;
+  private solanaKeysPanel: SolanaKeysPanel | null = null;
+  private phantomWalletPanel: PhantomWalletPanel | null = null;
   private btcAccess: { scanner: boolean; mining: boolean; earn: boolean; loaded: boolean } = {
     scanner: false,
     mining: false,
@@ -244,9 +251,95 @@ export class NovexiaSaasShell {
     await this.bootstrapConnection(null);
   }
 
+  private applyCloudConfigSnapshot(cloudCfg: CloudAppConfigSnapshot): boolean {
+    if (!this.overview) return false;
+    let changed = false;
+    const next: PublicOverviewDto = { ...this.overview };
+    if (typeof cloudCfg.paymentsEnabled === 'boolean' && next.paymentsEnabled !== cloudCfg.paymentsEnabled) {
+      next.paymentsEnabled = cloudCfg.paymentsEnabled;
+      changed = true;
+    }
+    if (next.adMob && cloudCfg.adMob) {
+      const adm = cloudCfg.adMob;
+      const prev = next.adMob;
+      const nextMode = adm.mode === 'production' ? 'production' as const : adm.mode === 'test' ? 'test' as const : prev.mode;
+      const merged = {
+        ...prev,
+        ...(typeof adm.enabled === 'boolean' ? { enabled: adm.enabled } : {}),
+        mode: nextMode,
+        ...(typeof adm.hideForPremium === 'boolean' ? { hideForPremium: adm.hideForPremium } : {}),
+        ...(typeof adm.bannerEnabled === 'boolean' ? { bannerEnabled: adm.bannerEnabled } : {}),
+        ...(typeof adm.interstitialEnabled === 'boolean' ? { interstitialEnabled: adm.interstitialEnabled } : {}),
+        ...(typeof adm.rewardedEnabled === 'boolean' ? { rewardedEnabled: adm.rewardedEnabled } : {}),
+        ...(typeof adm.requireConsent === 'boolean' ? { requireConsent: adm.requireConsent } : {}),
+        ...(typeof adm.androidAppId === 'string' ? { androidAppId: adm.androidAppId } : {}),
+        ...(typeof adm.bannerUnitId === 'string' ? { bannerUnitId: adm.bannerUnitId } : {}),
+        ...(typeof adm.interstitialUnitId === 'string' ? { interstitialUnitId: adm.interstitialUnitId } : {}),
+        ...(typeof adm.rewardedUnitId === 'string' ? { rewardedUnitId: adm.rewardedUnitId } : {}),
+        ...(typeof adm.interstitialCooldownSec === 'number' ? { interstitialCooldownSec: adm.interstitialCooldownSec } : {}),
+        ...(typeof adm.minNavTransitionsBeforeInterstitial === 'number'
+          ? { minNavTransitionsBeforeInterstitial: adm.minNavTransitionsBeforeInterstitial }
+          : {}),
+        ...(typeof adm.maxInterstitialsPerSession === 'number'
+          ? { maxInterstitialsPerSession: adm.maxInterstitialsPerSession }
+          : {}),
+      };
+      if (
+        merged.enabled !== prev.enabled ||
+        merged.mode !== prev.mode ||
+        merged.hideForPremium !== prev.hideForPremium ||
+        merged.bannerEnabled !== prev.bannerEnabled ||
+        merged.interstitialEnabled !== prev.interstitialEnabled ||
+        merged.rewardedEnabled !== prev.rewardedEnabled
+      ) {
+        next.adMob = merged;
+        changed = true;
+      }
+    }
+    if (
+      cloudCfg.appSettings &&
+      typeof cloudCfg.appSettings.officialSiteUrl === 'string' &&
+      cloudCfg.appSettings.officialSiteUrl &&
+      next.appDistribution.officialSiteUrl !== cloudCfg.appSettings.officialSiteUrl
+    ) {
+      next.appDistribution = {
+        ...next.appDistribution,
+        officialSiteUrl: cloudCfg.appSettings.officialSiteUrl,
+      };
+      changed = true;
+    }
+    if (changed) {
+      this.overview = next;
+    }
+    return changed;
+  }
+
+  private async hydrateCloudConfigInBackground(): Promise<void> {
+    try {
+      const cloudCfg = await loadPublicAppConfigFromFirestore(3000);
+      if (!cloudCfg) return;
+      const changed = this.applyCloudConfigSnapshot(cloudCfg);
+      if (!changed || this.loading || this.startupErrorKind) return;
+      if (this.session && this.route === 'payment' && this.canAccessPremium()) {
+        this.route = 'premium';
+      }
+      this.syncAdPolicy();
+      if (this.route === 'landing' || this.route === 'payment' || this.route === 'premium') {
+        this.render();
+      }
+    } catch {
+      // Non-fatal: keep backend overview settings if cloud config is unreachable
+    }
+  }
+
   private async bootstrapConnection(verifyTok: string | null): Promise<void> {
     try {
       this.overview = await saasApi.getOverview();
+      // Hydrate permanently saved non-secret admin settings from Firebase Cloud Firestore
+      // in the background so startup never blocks if Firestore is slow or unreachable.
+      void this.hydrateCloudConfigInBackground();
+      // Best-effort sync for already-signed-in Google clients so login count & timestamp are always recorded
+      void syncClientLoginToFirestore();
       this.startupErrorKind = null;
       this.startupRetrying = false;
       this.reconnectAttempt = 0;
@@ -349,6 +442,14 @@ export class NovexiaSaasShell {
       this.btcEarnPanel.dispose();
       this.btcEarnPanel = null;
     }
+    if (this.solanaKeysPanel) {
+      this.solanaKeysPanel.dispose();
+      this.solanaKeysPanel = null;
+    }
+    if (this.phantomWalletPanel) {
+      this.phantomWalletPanel.dispose();
+      this.phantomWalletPanel = null;
+    }
   }
 
   private async syncBtcModuleAccess(): Promise<void> {
@@ -401,14 +502,14 @@ export class NovexiaSaasShell {
     );
     bar.setAttribute('data-workspace-bar', '1');
 
-    const switchTo = (ws: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn') => {
+    const switchTo = (ws: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn' | 'solanaKeys' | 'phantomWallet') => {
       if (this.activeWorkspace === ws) return;
       this.activeWorkspace = ws;
       this.disposeTerminal();
       this.render();
     };
 
-    const mkBtn = (label: string, ws: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn', clsActive: string, clsIdle: string, testId: string) => {
+    const mkBtn = (label: string, ws: 'gold' | 'btcScanner' | 'btcMining' | 'btcEarn' | 'solanaKeys' | 'phantomWallet', clsActive: string, clsIdle: string, testId: string) => {
       const b = el(
         'button',
         `max-w-full box-border inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-black tracking-[0.1em] border transition cursor-pointer whitespace-nowrap ${
@@ -467,6 +568,26 @@ export class NovexiaSaasShell {
         ),
       );
     }
+
+    bar.appendChild(
+      mkBtn(
+        'SOLANA & KEYS',
+        'solanaKeys',
+        'border-[#14F195] bg-gradient-to-r from-[#7C3AED]/30 to-[#14F195]/20 text-white shadow-[0_0_14px_rgba(20,241,149,0.35)]',
+        'border-[#14F195]/40 bg-[#041214] text-[#14F195] hover:border-[#AB9FF2] hover:text-white',
+        'solana-keys',
+      ),
+    );
+
+    bar.appendChild(
+      mkBtn(
+        'PHANTOM WALLET – PHRASE SECRÈTE',
+        'phantomWallet',
+        'border-[#AB9FF2] bg-gradient-to-r from-[#7C3AED]/40 to-[#00C2FF]/25 text-white shadow-[0_0_16px_rgba(171,159,242,0.42)]',
+        'border-[#AB9FF2]/45 bg-[#0e0820] text-[#E9D5FF] hover:border-[#14F195] hover:text-white',
+        'phantom-wallet',
+      ),
+    );
 
     return bar;
   }
@@ -1549,7 +1670,9 @@ export class NovexiaSaasShell {
         (this.activeWorkspace === 'gold' && !this.terminalApp) ||
         (this.activeWorkspace === 'btcScanner' && !this.btcScannerPanel) ||
         (this.activeWorkspace === 'btcMining' && !this.btcMiningPanel) ||
-        (this.activeWorkspace === 'btcEarn' && !this.btcEarnPanel);
+        (this.activeWorkspace === 'btcEarn' && !this.btcEarnPanel) ||
+        (this.activeWorkspace === 'solanaKeys' && !this.solanaKeysPanel) ||
+        (this.activeWorkspace === 'phantomWallet' && !this.phantomWalletPanel);
 
       if (needsMount) {
         this.disposeTerminal();
@@ -1593,6 +1716,10 @@ export class NovexiaSaasShell {
             isAdmin: this.session!.user.role === 'ADMIN',
             onClose: backToGold,
           });
+        } else if (this.activeWorkspace === 'solanaKeys') {
+          this.solanaKeysPanel = new SolanaKeysPanel(appHost, { onClose: backToGold });
+        } else if (this.activeWorkspace === 'phantomWallet') {
+          this.phantomWalletPanel = new PhantomWalletPanel(appHost, { onClose: backToGold });
         } else {
           this.activeWorkspace = 'gold';
           this.terminalApp = new NovexiaTerminalApp(appHost);

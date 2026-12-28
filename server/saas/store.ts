@@ -442,12 +442,16 @@ export class SaasStore {
 
   private loadFromDisk(): SaasDatabase {
     if (this.diskDisabled) return emptyDb();
-    try {
-      if (!fs.existsSync(STORE_PATH)) return emptyDb();
-      const raw = fs.readFileSync(STORE_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<SaasDatabase>;
-      const base = emptyDb();
-      return {
+    const fallbackPath = path.join(BACKUP_DIR, 'latest-state.json');
+    const candidates = [STORE_PATH, fallbackPath];
+    for (const candidate of candidates) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const raw = fs.readFileSync(candidate, 'utf8');
+        if (!raw.trim()) continue;
+        const parsed = JSON.parse(raw) as Partial<SaasDatabase>;
+        const base = emptyDb();
+        return {
         ...base,
         ...parsed,
         users: Array.isArray(parsed.users) ? parsed.users : [],
@@ -509,9 +513,11 @@ export class SaasStore {
         deletionRequests: Array.isArray(parsed.deletionRequests) ? parsed.deletionRequests : [],
         extraCryptoWallets: normalizeExtraWallets(parsed.extraCryptoWallets),
       };
-    } catch {
-      return emptyDb();
+      } catch {
+        // Try fallback mirror backup before ever falling back to emptyDb
+      }
     }
+    return emptyDb();
   }
 
   private syncEnvWalletDefaults(): void {
@@ -553,9 +559,16 @@ export class SaasStore {
     try {
       const dir = path.dirname(STORE_PATH);
       fs.mkdirSync(dir, { recursive: true });
+      const serialized = JSON.stringify(this.db, null, 2);
       const tmp = `${STORE_PATH}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2), 'utf8');
+      fs.writeFileSync(tmp, serialized, 'utf8');
       fs.renameSync(tmp, STORE_PATH);
+      // Maintain rolling atomic mirror backup so a corrupted/missing primary file never resets state
+      fs.mkdirSync(BACKUP_DIR, { recursive: true });
+      const mirrorPath = path.join(BACKUP_DIR, 'latest-state.json');
+      const mirrorTmp = `${mirrorPath}.${process.pid}.tmp`;
+      fs.writeFileSync(mirrorTmp, serialized, 'utf8');
+      fs.renameSync(mirrorTmp, mirrorPath);
     } catch {
       // Never crash request handlers on read-only containers
     }
