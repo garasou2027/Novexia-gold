@@ -265,13 +265,19 @@ export async function fetchSolanaMainnetWalletData(
   const partialWarnings: string[] = [];
   const lamports = BigInt(Math.max(0, Math.trunc(balRes.value.result.value ?? 0)));
   const splTokens: SolanaSplTokenInfo[] = [];
+  let splTokenCount = 0;
+  let token2022Count = 0;
   if (splRes.status === 'fulfilled') {
-    splTokens.push(...mapTokenAccounts(splRes.value.result.value ?? [], 'SPL Token'));
+    const mapped = mapTokenAccounts(splRes.value.result.value ?? [], 'SPL Token');
+    splTokenCount = mapped.length;
+    splTokens.push(...mapped);
   } else {
     partialWarnings.push('Tokens SPL non récupérés temporairement (limite ou erreur RPC).');
   }
   if (t22Res.status === 'fulfilled') {
-    splTokens.push(...mapTokenAccounts(t22Res.value.result.value ?? [], 'Token-2022'));
+    const mapped = mapTokenAccounts(t22Res.value.result.value ?? [], 'Token-2022');
+    token2022Count = mapped.length;
+    splTokens.push(...mapped);
   } else {
     partialWarnings.push('Tokens Token-2022 non récupérés temporairement (limite ou erreur RPC).');
   }
@@ -297,6 +303,10 @@ export async function fetchSolanaMainnetWalletData(
     partialWarnings.push('Historique des transactions non récupéré temporairement (limite ou erreur RPC).');
   }
 
+  const lastActivityUtc =
+    transactions.find((t) => typeof t.blockTimeUtc === 'string' && t.blockTimeUtc.length > 0)
+      ?.blockTimeUtc ?? null;
+
   const verificationStatus = classifySolanaVerificationStatus({
     balanceLamports: lamports,
     splTokenCount: splTokens.length,
@@ -317,7 +327,10 @@ export async function fetchSolanaMainnetWalletData(
     verificationStatus,
     partialWarnings: partialWarnings.length > 0 ? partialWarnings : undefined,
     tokenCount: splTokens.length,
+    splTokenCount,
+    token2022Count,
     transactionCount: transactions.length,
+    lastActivityUtc,
   };
 }
 

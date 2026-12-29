@@ -1,4 +1,12 @@
-export type SolanaDerivationPreset = 'phantom-standard' | 'phantom-legacy';
+export type SolanaDerivationPreset =
+  | 'bip44-change'
+  | 'bip44'
+  | 'deprecated'
+  // Backward-compatible aliases kept for V1 callers and encrypted backups
+  | 'phantom-standard'
+  | 'phantom-legacy';
+
+export type CanonicalSolanaDerivationMethod = 'bip44-change' | 'bip44' | 'deprecated';
 
 export type SolanaVerificationStatus = 'ACTIVE_WITH_HISTORY' | 'VALID_EMPTY_NO_HISTORY';
 
@@ -12,10 +20,11 @@ export type SolanaRpcErrorCode =
   | 'AUTH_REQUIRED';
 
 export interface SolanaDerivationInfo {
-  preset: SolanaDerivationPreset;
+  preset: CanonicalSolanaDerivationMethod;
   accountIndex: number;
   path: string;
   label: string;
+  curveScheme: 'SLIP-0010 Ed25519' | 'BIP32 secp256k1 → Ed25519';
 }
 
 export interface MnemonicValidationResult {
@@ -35,15 +44,18 @@ export interface DerivedSolanaKeypair {
   publicKeyAddress: string;
   publicKeyHex: string;
   derivationPath: string;
-  preset: SolanaDerivationPreset;
+  preset: CanonicalSolanaDerivationMethod;
   accountIndex: number;
+  curveScheme: 'SLIP-0010 Ed25519' | 'BIP32 secp256k1 → Ed25519';
   secretSeed: Uint8Array;
   wipe: () => void;
 }
 
 export interface SolanaAccountPreview {
+  method: CanonicalSolanaDerivationMethod;
   accountIndex: number;
   path: string;
+  curveScheme: 'SLIP-0010 Ed25519' | 'BIP32 secp256k1 → Ed25519';
   publicKeyAddress: string;
   publicKeyHex: string;
 }
@@ -56,6 +68,19 @@ export interface SolanaDerivationComparisonItem {
 }
 
 export interface SolanaDualDerivationResult extends SolanaDerivationComparisonItem {
+  disclaimer: string;
+}
+
+export interface SolanaTripleDerivationItem {
+  accountIndex: number;
+  bip44Change: SolanaAccountPreview;
+  bip44: SolanaAccountPreview;
+  deprecated: SolanaAccountPreview;
+  allDistinct: boolean;
+  duplicates: string[];
+}
+
+export interface SolanaTripleDerivationResult extends SolanaTripleDerivationItem {
   disclaimer: string;
 }
 
@@ -110,5 +135,60 @@ export interface SolanaWalletSnapshot {
   verificationStatus?: SolanaVerificationStatus;
   partialWarnings?: string[];
   tokenCount?: number;
+  splTokenCount?: number;
+  token2022Count?: number;
   transactionCount?: number;
+  lastActivityUtc?: string | null;
+}
+
+export interface ReferenceTestResult {
+  id: string;
+  category: 'BIP39' | 'SLIP-0010' | 'BIP32' | 'RFC8032' | 'SOLANA_REF' | 'CHECKSUM';
+  label: string;
+  method: string;
+  path: string;
+  accountIndex: number | null;
+  expected: string;
+  actual: string;
+  passed: boolean;
+  error: string | null;
+}
+
+export interface PhantomCompatibilitySuiteReport {
+  executedAtUtc: string;
+  totalTests: number;
+  passedTests: number;
+  failedTests: number;
+  allPassed: boolean;
+  compatiblePhantom: boolean;
+  durationMs: number;
+  results: ReferenceTestResult[];
+}
+
+export type SolanaHistorySource =
+  | 'GENERATED'
+  | 'IMPORTED'
+  | 'DISCOVERED'
+  | 'TEST_VECTOR'
+  | 'READ_ONLY';
+
+export type SolanaHistoryVerificationState =
+  | 'PENDING'
+  | 'ACTIVE_WITH_HISTORY'
+  | 'VALID_EMPTY_NO_HISTORY'
+  | 'ERROR';
+
+export interface SolanaPublicHistoryEntry {
+  id: string;
+  createdAtUtc: string;
+  source: SolanaHistorySource;
+  method: CanonicalSolanaDerivationMethod | 'public-address';
+  path: string;
+  accountIndex: number | null;
+  publicKeyAddress: string;
+  verificationState: SolanaHistoryVerificationState;
+  balanceSol: string | null;
+  transactionCount: number | null;
+  lastActivityUtc: string | null;
+  errorMessage: string | null;
 }

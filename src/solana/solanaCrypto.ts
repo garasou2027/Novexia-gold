@@ -1,19 +1,22 @@
 /**
- * NOVEXIA Solana & Phantom-Compatible Local Cryptography Engine.
+ * NOVEXIA Solana & Phantom Compatibility Engine V2 — Local Cryptography Core.
  *
  * SECURITY CONTRACT:
  * - 100% local in-memory processing (browser / Node tests only).
  * - ZERO network calls.
  * - ZERO localStorage, sessionStorage, IndexedDB, or cookie writes.
- * - Uses CSPRNG via @scure/bip39 + Web Crypto API.
- * - Implements exact SLIP-0010 Ed25519 hardened key derivation compatible with Phantom Wallet.
- * - Strictly separate from the existing TRON TRC20 module (secp256k1).
+ * - Supports all 3 public Phantom/Sollet Solana derivation methods independently:
+ *   1. BIP44 Change : m/44'/501'/{index}'/0'  (SLIP-0010 Ed25519, hardened)
+ *   2. BIP44        : m/44'/501'/{index}'     (SLIP-0010 Ed25519, hardened)
+ *   3. Deprecated   : m/501'/{index}'/0/0     (BIP32 secp256k1 private key -> Ed25519 seed, Sollet legacy)
+ * - Strictly isolated from the TRON TRC20 module (secp256k1 addresses).
  */
 
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
 import { base58 } from '@scure/base';
+import { HDKey } from '@scure/bip32';
 import {
   generateMnemonic,
   mnemonicToEntropy,
@@ -22,6 +25,7 @@ import {
 } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import type {
+  CanonicalSolanaDerivationMethod,
   DerivedSolanaKeypair,
   EncryptedSolanaBackup,
   MnemonicValidationResult,
@@ -30,6 +34,8 @@ import type {
   SolanaDerivationInfo,
   SolanaDerivationPreset,
   SolanaDualDerivationResult,
+  SolanaTripleDerivationItem,
+  SolanaTripleDerivationResult,
   SolanaVerificationStatus,
 } from './types.ts';
 
@@ -42,30 +48,50 @@ const WORDLIST_SET = new Set<string>(wordlist);
 export const MAX_SOLANA_ACCOUNT_INDEX = 100;
 
 export const SOLANA_COMPATIBILITY_DISCLAIMER =
-  "Ces deux chemins de dérivation (Phantom Standard m/44'/501'/i'/0' et Phantom Legacy m/44'/501'/i') couvrent les formats BIP39 les plus courants de Phantom, mais ne couvrent pas toutes les anciennes méthodes de création de portefeuilles Phantom ou Solana (ex. clé privée brute importée, passphrase BIP39 personnalisée, portefeuilles Solflare/Slope/Ledger ou schémas propriétaires antérieurs).";
+  "Ces trois chemins publics (BIP44 Change m/44'/501'/i'/0', BIP44 m/44'/501'/i' et Deprecated m/501'/i'/0/0) reproduisent les méthodes standards documentées de Phantom et Sollet, mais ne couvrent pas les imports de clés privées brutes, les schémas propriétaires tiers ou les portefeuilles protégés par une passphrase BIP39 inconnue.";
 
 export const SOLANA_DERIVATION_PRESETS: ReadonlyArray<{
-  preset: SolanaDerivationPreset;
+  preset: CanonicalSolanaDerivationMethod;
   label: string;
   shortLabel: string;
   description: string;
   template: string;
+  curveScheme: 'SLIP-0010 Ed25519' | 'BIP32 secp256k1 → Ed25519';
 }> = [
   {
-    preset: 'phantom-standard',
-    label: "Phantom Standard (m/44'/501'/i'/0')",
-    shortLabel: 'Phantom Standard',
-    description: 'Chemin de dérivation par défaut utilisé par les versions récentes de Phantom Wallet pour Solana.',
+    preset: 'bip44-change',
+    label: "BIP44 Change (m/44'/501'/i'/0')",
+    shortLabel: 'BIP44 Change',
+    description: 'Chemin par défaut actuel de Phantom Wallet (SLIP-0010 Ed25519 hardened).',
     template: "m/44'/501'/{i}'/0'",
+    curveScheme: 'SLIP-0010 Ed25519',
   },
   {
-    preset: 'phantom-legacy',
-    label: "Phantom Legacy (m/44'/501'/i')",
-    shortLabel: 'Phantom Legacy',
-    description: 'Ancien format Solana (compatibilité Sollet / anciens comptes Phantom).',
+    preset: 'bip44',
+    label: "BIP44 (m/44'/501'/i')",
+    shortLabel: 'BIP44',
+    description: 'Ancien chemin Phantom / Trust Wallet (SLIP-0010 Ed25519 hardened).',
     template: "m/44'/501'/{i}'",
+    curveScheme: 'SLIP-0010 Ed25519',
+  },
+  {
+    preset: 'deprecated',
+    label: "Deprecated (m/501'/i'/0/0)",
+    shortLabel: 'Deprecated (Sollet)',
+    description: 'Ancien chemin Sollet / premiers portefeuilles Phantom (BIP32 secp256k1 non-hardened → seed Ed25519).',
+    template: "m/501'/{i}'/0/0",
+    curveScheme: 'BIP32 secp256k1 → Ed25519',
   },
 ];
+
+export function resolveCanonicalDerivationMethod(
+  preset: SolanaDerivationPreset = 'bip44-change',
+): CanonicalSolanaDerivationMethod {
+  if (preset === 'phantom-standard' || preset === 'bip44-change') return 'bip44-change';
+  if (preset === 'phantom-legacy' || preset === 'bip44') return 'bip44';
+  if (preset === 'deprecated') return 'deprecated';
+  return 'bip44-change';
+}
 
 export function normalizeSolanaAccountIndex(accountIndex: number): number {
   if (!Number.isFinite(accountIndex)) return 0;
@@ -73,27 +99,40 @@ export function normalizeSolanaAccountIndex(accountIndex: number): number {
 }
 
 export function buildSolanaDerivationPath(
-  preset: SolanaDerivationPreset = 'phantom-standard',
+  preset: SolanaDerivationPreset = 'bip44-change',
   accountIndex = 0,
 ): SolanaDerivationInfo {
+  const canonical = resolveCanonicalDerivationMethod(preset);
   const safeIndex = normalizeSolanaAccountIndex(accountIndex);
-  if (preset === 'phantom-legacy') {
+
+  if (canonical === 'deprecated') {
     return {
-      preset,
+      preset: 'deprecated',
+      accountIndex: safeIndex,
+      path: `m/501'/${safeIndex}'/0/0`,
+      label: `Compte #${safeIndex} · Deprecated (Sollet)`,
+      curveScheme: 'BIP32 secp256k1 → Ed25519',
+    };
+  }
+  if (canonical === 'bip44') {
+    return {
+      preset: 'bip44',
       accountIndex: safeIndex,
       path: `m/44'/501'/${safeIndex}'`,
-      label: `Compte #${safeIndex} · Phantom Legacy`,
+      label: `Compte #${safeIndex} · BIP44`,
+      curveScheme: 'SLIP-0010 Ed25519',
     };
   }
   return {
-    preset: 'phantom-standard',
+    preset: 'bip44-change',
     accountIndex: safeIndex,
     path: `m/44'/501'/${safeIndex}'/0'`,
-    label: `Compte #${safeIndex} · Phantom Standard`,
+    label: `Compte #${safeIndex} · BIP44 Change`,
+    curveScheme: 'SLIP-0010 Ed25519',
   };
 }
 
-function bytesToHex(bytes: Uint8Array): string {
+export function bytesToHex(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.length; i++) {
     out += bytes[i]!.toString(16).padStart(2, '0');
@@ -157,7 +196,7 @@ export function normalizeMnemonicPhrase(phrase: string): string {
 }
 
 /**
- * Generates a fresh 12-word (128-bit) or 24-word (256-bit) BIP39 recovery phrase
+ * Generates a fresh 12-word (128-bit) or 24-word (256-bit) BIP39 English recovery phrase
  * locally using a cryptographically secure random number generator (CSPRNG).
  */
 export function generateSolanaMnemonic(wordCount: 12 | 24 = 12): string {
@@ -202,7 +241,7 @@ export function validateSolanaMnemonic(rawPhrase: string): MnemonicValidationRes
       checksumValid: false,
       checksumHex: null,
       entropyBits: null,
-      error: `Nombre de mots invalide (${wordCount}). Une phrase Phantom compatible doit contenir exactement 12 ou 24 mots.`,
+      error: `Nombre de mots invalide (${wordCount}). Une phrase BIP39 compatible doit contenir exactement 12 ou 24 mots.`,
     };
   }
 
@@ -320,12 +359,38 @@ export function deriveSlip10Ed25519Key(seed: Uint8Array, path: string): Uint8Arr
 }
 
 /**
- * Derives a Solana Ed25519 keypair and Base58 public address from a BIP39 mnemonic.
+ * Exact Sollet / early-Phantom deprecated path derivation: m/501'/{index}'/0/0.
+ * Uses BIP32 secp256k1 hierarchical derivation (supporting unhardened /0/0 segments)
+ * and uses the resulting 32-byte private key directly as an Ed25519 seed,
+ * matching serum-foundation/spl-token-wallet.
+ */
+export function deriveBip32DeprecatedKey(seed: Uint8Array, path: string): Uint8Array {
+  const clean = path.trim();
+  if (!/^m\/501'\/\d+'\/0\/0$/.test(clean)) {
+    throw new Error(
+      `Chemin Deprecated (Sollet) invalide : "${clean}". Format attendu : m/501'/{index}'/0/0.`,
+    );
+  }
+  const master = HDKey.fromMasterSeed(seed);
+  const child = master.derive(clean);
+  if (!child.privateKey || child.privateKey.length !== 32) {
+    throw new Error(`Échec de dérivation BIP32 pour le chemin "${clean}".`);
+  }
+  const finalSeed = new Uint8Array(32);
+  finalSeed.set(child.privateKey);
+  wipeSolanaBuffer(child.privateKey);
+  if (master.privateKey) wipeSolanaBuffer(master.privateKey);
+  return finalSeed;
+}
+
+/**
+ * Derives a Solana Ed25519 keypair and Base58 public address from a BIP39 mnemonic
+ * using any of the 3 independent Phantom/Sollet methods.
  * Always call `keypair.wipe()` when finished to zero the secret seed in memory.
  */
 export function deriveSolanaKeypair(
   rawPhrase: string,
-  preset: SolanaDerivationPreset = 'phantom-standard',
+  preset: SolanaDerivationPreset = 'bip44-change',
   accountIndex = 0,
   passphrase = '',
 ): DerivedSolanaKeypair {
@@ -338,7 +403,10 @@ export function deriveSolanaKeypair(
   const seed = mnemonicToSeedSync(validation.normalizedPhrase, passphrase);
   let secretSeed: Uint8Array;
   try {
-    secretSeed = deriveSlip10Ed25519Key(seed, info.path);
+    secretSeed =
+      info.preset === 'deprecated'
+        ? deriveBip32DeprecatedKey(seed, info.path)
+        : deriveSlip10Ed25519Key(seed, info.path);
   } finally {
     wipeSolanaBuffer(seed);
   }
@@ -353,9 +421,34 @@ export function deriveSolanaKeypair(
     derivationPath: info.path,
     preset: info.preset,
     accountIndex: info.accountIndex,
+    curveScheme: info.curveScheme,
     secretSeed,
     wipe: () => wipeSolanaBuffer(secretSeed),
   };
+}
+
+/**
+ * Derives a public-only account preview for one method & index and immediately wipes the secret seed.
+ */
+export function deriveSolanaAccountPreview(
+  rawPhrase: string,
+  preset: SolanaDerivationPreset = 'bip44-change',
+  accountIndex = 0,
+  passphrase = '',
+): SolanaAccountPreview {
+  const kp = deriveSolanaKeypair(rawPhrase, preset, accountIndex, passphrase);
+  try {
+    return {
+      method: kp.preset,
+      accountIndex: kp.accountIndex,
+      path: kp.derivationPath,
+      curveScheme: kp.curveScheme,
+      publicKeyAddress: kp.publicKeyAddress,
+      publicKeyHex: kp.publicKeyHex,
+    };
+  } finally {
+    kp.wipe();
+  }
 }
 
 /**
@@ -364,7 +457,7 @@ export function deriveSolanaKeypair(
  */
 export function deriveSolanaAccountPreviews(
   rawPhrase: string,
-  preset: SolanaDerivationPreset = 'phantom-standard',
+  preset: SolanaDerivationPreset = 'bip44-change',
   count = 6,
   startIndex = 0,
   passphrase = '',
@@ -374,24 +467,76 @@ export function deriveSolanaAccountPreviews(
   const end = Math.min(MAX_SOLANA_ACCOUNT_INDEX, safeStart + safeCount - 1);
   const previews: SolanaAccountPreview[] = [];
   for (let i = safeStart; i <= end; i++) {
-    const kp = deriveSolanaKeypair(rawPhrase, preset, i, passphrase);
-    try {
-      previews.push({
-        accountIndex: i,
-        path: kp.derivationPath,
-        publicKeyAddress: kp.publicKeyAddress,
-        publicKeyHex: kp.publicKeyHex,
-      });
-    } finally {
-      kp.wipe();
-    }
+    previews.push(deriveSolanaAccountPreview(rawPhrase, preset, i, passphrase));
   }
   return previews;
 }
 
 /**
- * Independently derives BOTH Phantom Standard (m/44'/501'/i'/0') and Phantom Legacy (m/44'/501'/i')
- * public addresses for a given account index, detects divergence, and immediately wipes secret seeds.
+ * Compares all 3 Phantom/Sollet methods independently for a given account index.
+ */
+export function compareAllSolanaDerivationPaths(
+  rawPhrase: string,
+  accountIndex = 0,
+  passphrase = '',
+): SolanaTripleDerivationResult {
+  const safeIndex = normalizeSolanaAccountIndex(accountIndex);
+  const bip44Change = deriveSolanaAccountPreview(rawPhrase, 'bip44-change', safeIndex, passphrase);
+  const bip44 = deriveSolanaAccountPreview(rawPhrase, 'bip44', safeIndex, passphrase);
+  const deprecated = deriveSolanaAccountPreview(rawPhrase, 'deprecated', safeIndex, passphrase);
+
+  const seen = new Map<string, number>();
+  for (const addr of [
+    bip44Change.publicKeyAddress,
+    bip44.publicKeyAddress,
+    deprecated.publicKeyAddress,
+  ]) {
+    seen.set(addr, (seen.get(addr) ?? 0) + 1);
+  }
+  const duplicates = Array.from(seen.entries())
+    .filter(([, count]) => count > 1)
+    .map(([addr]) => addr);
+
+  return {
+    accountIndex: safeIndex,
+    bip44Change,
+    bip44,
+    deprecated,
+    allDistinct: duplicates.length === 0,
+    duplicates,
+    disclaimer: SOLANA_COMPATIBILITY_DISCLAIMER,
+  };
+}
+
+/**
+ * Derives 3-method comparison rows across a range of account indices.
+ */
+export function deriveTripleSolanaAccountPreviews(
+  rawPhrase: string,
+  count = 6,
+  startIndex = 0,
+  passphrase = '',
+): SolanaTripleDerivationItem[] {
+  const safeStart = normalizeSolanaAccountIndex(startIndex);
+  const safeCount = Math.max(1, Math.min(10, Math.trunc(Number.isFinite(count) ? count : 6)));
+  const end = Math.min(MAX_SOLANA_ACCOUNT_INDEX, safeStart + safeCount - 1);
+  const items: SolanaTripleDerivationItem[] = [];
+  for (let i = safeStart; i <= end; i++) {
+    const compared = compareAllSolanaDerivationPaths(rawPhrase, i, passphrase);
+    items.push({
+      accountIndex: compared.accountIndex,
+      bip44Change: compared.bip44Change,
+      bip44: compared.bip44,
+      deprecated: compared.deprecated,
+      allDistinct: compared.allDistinct,
+      duplicates: compared.duplicates,
+    });
+  }
+  return items;
+}
+
+/**
+ * Backward-compatible V1 dual comparison helper (BIP44 Change vs BIP44).
  */
 export function compareSolanaDerivationPaths(
   rawPhrase: string,
@@ -399,31 +544,8 @@ export function compareSolanaDerivationPaths(
   passphrase = '',
 ): SolanaDualDerivationResult {
   const safeIndex = normalizeSolanaAccountIndex(accountIndex);
-  const stdKp = deriveSolanaKeypair(rawPhrase, 'phantom-standard', safeIndex, passphrase);
-  let standard: SolanaAccountPreview;
-  try {
-    standard = {
-      accountIndex: safeIndex,
-      path: stdKp.derivationPath,
-      publicKeyAddress: stdKp.publicKeyAddress,
-      publicKeyHex: stdKp.publicKeyHex,
-    };
-  } finally {
-    stdKp.wipe();
-  }
-
-  const legKp = deriveSolanaKeypair(rawPhrase, 'phantom-legacy', safeIndex, passphrase);
-  let legacy: SolanaAccountPreview;
-  try {
-    legacy = {
-      accountIndex: safeIndex,
-      path: legKp.derivationPath,
-      publicKeyAddress: legKp.publicKeyAddress,
-      publicKeyHex: legKp.publicKeyHex,
-    };
-  } finally {
-    legKp.wipe();
-  }
+  const standard = deriveSolanaAccountPreview(rawPhrase, 'bip44-change', safeIndex, passphrase);
+  const legacy = deriveSolanaAccountPreview(rawPhrase, 'bip44', safeIndex, passphrase);
 
   return {
     accountIndex: safeIndex,
@@ -435,7 +557,7 @@ export function compareSolanaDerivationPaths(
 }
 
 /**
- * Derives side-by-side Standard vs Legacy public previews across a range of account indices.
+ * Backward-compatible V1 dual account previews helper.
  */
 export function deriveDualSolanaAccountPreviews(
   rawPhrase: string,
@@ -470,7 +592,10 @@ export function classifySolanaVerificationStatus(input: {
 }): SolanaVerificationStatus {
   let lamports = 0n;
   try {
-    lamports = typeof input.balanceLamports === 'bigint' ? input.balanceLamports : BigInt(input.balanceLamports || '0');
+    lamports =
+      typeof input.balanceLamports === 'bigint'
+        ? input.balanceLamports
+        : BigInt(input.balanceLamports || '0');
   } catch {
     lamports = 0n;
   }
@@ -516,8 +641,8 @@ export async function encryptSolanaWalletBackup(params: {
       `Le mot de passe de sauvegarde doit contenir au moins ${MIN_BACKUP_PASSWORD_LENGTH} caractères.`,
     );
   }
-  const preset = params.preset ?? 'phantom-standard';
-  const accountIndex = params.accountIndex ?? 0;
+  const preset = resolveCanonicalDerivationMethod(params.preset ?? 'bip44-change');
+  const accountIndex = normalizeSolanaAccountIndex(params.accountIndex ?? 0);
   const validation = validateSolanaMnemonic(params.mnemonic);
   if (!validation.valid) {
     throw new Error(validation.error ?? 'Phrase BIP39 invalide.');
@@ -603,7 +728,7 @@ export async function decryptSolanaWalletBackup(
   mnemonic: string;
   publicKeyAddress: string;
   derivationPath: string;
-  preset: SolanaDerivationPreset;
+  preset: CanonicalSolanaDerivationMethod;
   accountIndex: number;
 }> {
   if (!backup || backup.format !== 'novexia-solana-phantom-backup' || backup.version !== 1) {
@@ -664,8 +789,7 @@ export async function decryptSolanaWalletBackup(
     if (!parsed.mnemonic) {
       throw new Error('La sauvegarde ne contient pas de phrase BIP39 valide.');
     }
-    const preset: SolanaDerivationPreset =
-      parsed.preset === 'phantom-legacy' ? 'phantom-legacy' : 'phantom-standard';
+    const preset = resolveCanonicalDerivationMethod(parsed.preset ?? 'bip44-change');
     const accountIndex = Number.isFinite(parsed.accountIndex) ? Number(parsed.accountIndex) : 0;
     const kp = deriveSolanaKeypair(parsed.mnemonic, preset, accountIndex);
     const derivedAddr = kp.publicKeyAddress;
