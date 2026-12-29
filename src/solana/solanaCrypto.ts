@@ -26,8 +26,11 @@ import type {
   EncryptedSolanaBackup,
   MnemonicValidationResult,
   SolanaAccountPreview,
+  SolanaDerivationComparisonItem,
   SolanaDerivationInfo,
   SolanaDerivationPreset,
+  SolanaDualDerivationResult,
+  SolanaVerificationStatus,
 } from './types.ts';
 
 const ED25519_SLIP10_CURVE = new TextEncoder().encode('ed25519 seed');
@@ -36,37 +39,50 @@ const PBKDF2_ITERATIONS = 310_000;
 const MIN_BACKUP_PASSWORD_LENGTH = 8;
 const WORDLIST_SET = new Set<string>(wordlist);
 
+export const MAX_SOLANA_ACCOUNT_INDEX = 100;
+
+export const SOLANA_COMPATIBILITY_DISCLAIMER =
+  "Ces deux chemins de dérivation (Phantom Standard m/44'/501'/i'/0' et Phantom Legacy m/44'/501'/i') couvrent les formats BIP39 les plus courants de Phantom, mais ne couvrent pas toutes les anciennes méthodes de création de portefeuilles Phantom ou Solana (ex. clé privée brute importée, passphrase BIP39 personnalisée, portefeuilles Solflare/Slope/Ledger ou schémas propriétaires antérieurs).";
+
 export const SOLANA_DERIVATION_PRESETS: ReadonlyArray<{
   preset: SolanaDerivationPreset;
   label: string;
+  shortLabel: string;
   description: string;
   template: string;
 }> = [
   {
     preset: 'phantom-standard',
     label: "Phantom Standard (m/44'/501'/i'/0')",
-    description: 'Chemin de dérivation par défaut utilisé par Phantom Wallet pour Solana.',
+    shortLabel: 'Phantom Standard',
+    description: 'Chemin de dérivation par défaut utilisé par les versions récentes de Phantom Wallet pour Solana.',
     template: "m/44'/501'/{i}'/0'",
   },
   {
     preset: 'phantom-legacy',
     label: "Phantom Legacy (m/44'/501'/i')",
+    shortLabel: 'Phantom Legacy',
     description: 'Ancien format Solana (compatibilité Sollet / anciens comptes Phantom).',
     template: "m/44'/501'/{i}'",
   },
 ];
 
+export function normalizeSolanaAccountIndex(accountIndex: number): number {
+  if (!Number.isFinite(accountIndex)) return 0;
+  return Math.max(0, Math.min(MAX_SOLANA_ACCOUNT_INDEX, Math.trunc(accountIndex)));
+}
+
 export function buildSolanaDerivationPath(
   preset: SolanaDerivationPreset = 'phantom-standard',
   accountIndex = 0,
 ): SolanaDerivationInfo {
-  const safeIndex = Math.max(0, Math.min(20, Math.trunc(accountIndex)));
+  const safeIndex = normalizeSolanaAccountIndex(accountIndex);
   if (preset === 'phantom-legacy') {
     return {
       preset,
       accountIndex: safeIndex,
       path: `m/44'/501'/${safeIndex}'`,
-      label: `Compte #${safeIndex} · Legacy`,
+      label: `Compte #${safeIndex} · Phantom Legacy`,
     };
   }
   return {
@@ -343,17 +359,22 @@ export function deriveSolanaKeypair(
 }
 
 /**
- * Derives public-only account previews (indices 0..count-1) and immediately wipes every secret key buffer.
+ * Derives public-only account previews (indices startIndex..startIndex+count-1)
+ * and immediately wipes every secret key buffer.
  */
 export function deriveSolanaAccountPreviews(
   rawPhrase: string,
   preset: SolanaDerivationPreset = 'phantom-standard',
   count = 6,
+  startIndex = 0,
+  passphrase = '',
 ): SolanaAccountPreview[] {
-  const safeCount = Math.max(1, Math.min(10, Math.trunc(count)));
+  const safeStart = normalizeSolanaAccountIndex(startIndex);
+  const safeCount = Math.max(1, Math.min(10, Math.trunc(Number.isFinite(count) ? count : 6)));
+  const end = Math.min(MAX_SOLANA_ACCOUNT_INDEX, safeStart + safeCount - 1);
   const previews: SolanaAccountPreview[] = [];
-  for (let i = 0; i < safeCount; i++) {
-    const kp = deriveSolanaKeypair(rawPhrase, preset, i);
+  for (let i = safeStart; i <= end; i++) {
+    const kp = deriveSolanaKeypair(rawPhrase, preset, i, passphrase);
     try {
       previews.push({
         accountIndex: i,
@@ -366,6 +387,97 @@ export function deriveSolanaAccountPreviews(
     }
   }
   return previews;
+}
+
+/**
+ * Independently derives BOTH Phantom Standard (m/44'/501'/i'/0') and Phantom Legacy (m/44'/501'/i')
+ * public addresses for a given account index, detects divergence, and immediately wipes secret seeds.
+ */
+export function compareSolanaDerivationPaths(
+  rawPhrase: string,
+  accountIndex = 0,
+  passphrase = '',
+): SolanaDualDerivationResult {
+  const safeIndex = normalizeSolanaAccountIndex(accountIndex);
+  const stdKp = deriveSolanaKeypair(rawPhrase, 'phantom-standard', safeIndex, passphrase);
+  let standard: SolanaAccountPreview;
+  try {
+    standard = {
+      accountIndex: safeIndex,
+      path: stdKp.derivationPath,
+      publicKeyAddress: stdKp.publicKeyAddress,
+      publicKeyHex: stdKp.publicKeyHex,
+    };
+  } finally {
+    stdKp.wipe();
+  }
+
+  const legKp = deriveSolanaKeypair(rawPhrase, 'phantom-legacy', safeIndex, passphrase);
+  let legacy: SolanaAccountPreview;
+  try {
+    legacy = {
+      accountIndex: safeIndex,
+      path: legKp.derivationPath,
+      publicKeyAddress: legKp.publicKeyAddress,
+      publicKeyHex: legKp.publicKeyHex,
+    };
+  } finally {
+    legKp.wipe();
+  }
+
+  return {
+    accountIndex: safeIndex,
+    standard,
+    legacy,
+    differs: standard.publicKeyAddress !== legacy.publicKeyAddress,
+    disclaimer: SOLANA_COMPATIBILITY_DISCLAIMER,
+  };
+}
+
+/**
+ * Derives side-by-side Standard vs Legacy public previews across a range of account indices.
+ */
+export function deriveDualSolanaAccountPreviews(
+  rawPhrase: string,
+  count = 6,
+  startIndex = 0,
+  passphrase = '',
+): SolanaDerivationComparisonItem[] {
+  const safeStart = normalizeSolanaAccountIndex(startIndex);
+  const safeCount = Math.max(1, Math.min(10, Math.trunc(Number.isFinite(count) ? count : 6)));
+  const end = Math.min(MAX_SOLANA_ACCOUNT_INDEX, safeStart + safeCount - 1);
+  const items: SolanaDerivationComparisonItem[] = [];
+  for (let i = safeStart; i <= end; i++) {
+    const compared = compareSolanaDerivationPaths(rawPhrase, i, passphrase);
+    items.push({
+      accountIndex: compared.accountIndex,
+      standard: compared.standard,
+      legacy: compared.legacy,
+      differs: compared.differs,
+    });
+  }
+  return items;
+}
+
+/**
+ * Distinguishes a valid Solana address with on-chain history from a valid address
+ * that simply has no balance/tokens/transactions yet (never conflated with an invalid address).
+ */
+export function classifySolanaVerificationStatus(input: {
+  balanceLamports: string | bigint;
+  splTokenCount: number;
+  transactionCount: number;
+}): SolanaVerificationStatus {
+  let lamports = 0n;
+  try {
+    lamports = typeof input.balanceLamports === 'bigint' ? input.balanceLamports : BigInt(input.balanceLamports || '0');
+  } catch {
+    lamports = 0n;
+  }
+  if (lamports > 0n || input.splTokenCount > 0 || input.transactionCount > 0) {
+    return 'ACTIVE_WITH_HISTORY';
+  }
+  return 'VALID_EMPTY_NO_HISTORY';
 }
 
 /**

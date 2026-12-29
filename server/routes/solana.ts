@@ -1,7 +1,9 @@
 import { Router, type Request, type Response } from 'express';
 import { base58 } from '@scure/base';
 import { getReqAuth, requireActivePremium } from '../saas/authMiddleware.ts';
+import { classifySolanaVerificationStatus } from '../../src/solana/solanaCrypto.ts';
 import type {
+  SolanaRpcErrorCode,
   SolanaSplTokenInfo,
   SolanaTransactionInfo,
   SolanaWalletSnapshot,
@@ -27,6 +29,7 @@ const FORBIDDEN_SECRET_KEYS = [
   'secretkey',
   'secretseed',
   'passphrase',
+  'recoveryphrase',
 ];
 
 const rateBuckets = new Map<string, number[]>();
@@ -58,13 +61,57 @@ export function isValidSolanaPublicAddress(address: string): boolean {
   }
 }
 
-export function containsForbiddenSecretField(obj: unknown): boolean {
-  if (!obj || typeof obj !== 'object') return false;
-  for (const key of Object.keys(obj as Record<string, unknown>)) {
+export function containsForbiddenSecretField(obj: unknown, depth = 0): boolean {
+  if (!obj || typeof obj !== 'object' || depth > 5) return false;
+  if (Array.isArray(obj)) {
+    return obj.some((item) => containsForbiddenSecretField(item, depth + 1));
+  }
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
     const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (FORBIDDEN_SECRET_KEYS.includes(normalized)) return true;
+    if (value && typeof value === 'object' && containsForbiddenSecretField(value, depth + 1)) {
+      return true;
+    }
   }
   return false;
+}
+
+export function classifySolanaRpcError(err: unknown): {
+  code: SolanaRpcErrorCode;
+  status: number;
+  message: string;
+} {
+  const errObj = err instanceof Error ? err : new Error(String(err ?? ''));
+  const raw = `${errObj.name} ${errObj.message}`.toLowerCase();
+  if (errObj.name === 'AbortError' || raw.includes('timeout') || raw.includes('timed out') || raw.includes('aborted')) {
+    return {
+      code: 'RPC_TIMEOUT',
+      status: 504,
+      message:
+        'Délai d’attente dépassé auprès du réseau Solana Mainnet (timeout). L’adresse peut être valide : réessayez dans quelques secondes.',
+    };
+  }
+  if (raw.includes('http 429') || raw.includes('429') || raw.includes('rate limit') || raw.includes('too many requests')) {
+    return {
+      code: 'RPC_RATE_LIMITED',
+      status: 429,
+      message:
+        'Limite de requêtes atteinte sur le nœud RPC Solana Mainnet (HTTP 429). Patientez quelques instants avant de relancer.',
+    };
+  }
+  if (raw.includes('adresse publique solana invalide') || raw.includes('invalid_solana_address')) {
+    return {
+      code: 'INVALID_SOLANA_ADDRESS',
+      status: 400,
+      message: 'Adresse publique Solana invalide (format Base58, 32 octets attendus).',
+    };
+  }
+  return {
+    code: 'RPC_UNAVAILABLE',
+    status: 502,
+    message:
+      'Les nœuds RPC Solana Mainnet sont temporairement indisponibles. Aucune donnée n’a été inventée ; réessayez ultérieurement.',
+  };
 }
 
 function formatLamportsToSol(lamports: bigint): string {
@@ -111,7 +158,13 @@ async function callSolanaRpc<T>(
       }
       return { result: payload.result, rpcSource: new URL(endpoint).host };
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+      if (err instanceof Error && err.name === 'AbortError') {
+        const timeoutErr = new Error(`RPC timeout (${RPC_TIMEOUT_MS}ms) depuis ${new URL(endpoint).host}`);
+        timeoutErr.name = 'AbortError';
+        lastError = timeoutErr;
+      } else {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -206,20 +259,21 @@ export async function fetchSolanaMainnetWalletData(
   ]);
 
   if (balRes.status === 'rejected') {
-    throw new Error(
-      `Solana Mainnet RPC indisponible : ${
-        balRes.reason instanceof Error ? balRes.reason.message : String(balRes.reason)
-      }`,
-    );
+    throw balRes.reason instanceof Error ? balRes.reason : new Error(String(balRes.reason));
   }
 
+  const partialWarnings: string[] = [];
   const lamports = BigInt(Math.max(0, Math.trunc(balRes.value.result.value ?? 0)));
   const splTokens: SolanaSplTokenInfo[] = [];
   if (splRes.status === 'fulfilled') {
     splTokens.push(...mapTokenAccounts(splRes.value.result.value ?? [], 'SPL Token'));
+  } else {
+    partialWarnings.push('Tokens SPL non récupérés temporairement (limite ou erreur RPC).');
   }
   if (t22Res.status === 'fulfilled') {
     splTokens.push(...mapTokenAccounts(t22Res.value.result.value ?? [], 'Token-2022'));
+  } else {
+    partialWarnings.push('Tokens Token-2022 non récupérés temporairement (limite ou erreur RPC).');
   }
 
   const transactions: SolanaTransactionInfo[] = [];
@@ -239,7 +293,15 @@ export async function fetchSolanaMainnetWalletData(
         solscanUrl: `https://solscan.io/tx/${encodeURIComponent(tx.signature)}`,
       });
     }
+  } else {
+    partialWarnings.push('Historique des transactions non récupéré temporairement (limite ou erreur RPC).');
   }
+
+  const verificationStatus = classifySolanaVerificationStatus({
+    balanceLamports: lamports,
+    splTokenCount: splTokens.length,
+    transactionCount: transactions.length,
+  });
 
   return {
     network: 'mainnet-beta',
@@ -251,6 +313,11 @@ export async function fetchSolanaMainnetWalletData(
     rpcSource: balRes.value.rpcSource,
     fetchedAtUtc: new Date().toISOString(),
     solscanUrl: `https://solscan.io/account/${encodeURIComponent(clean)}`,
+    hasOnChainHistory: verificationStatus === 'ACTIVE_WITH_HISTORY',
+    verificationStatus,
+    partialWarnings: partialWarnings.length > 0 ? partialWarnings : undefined,
+    tokenCount: splTokens.length,
+    transactionCount: transactions.length,
   };
 }
 
@@ -287,7 +354,7 @@ export function createSolanaRouter(): Router {
     const rl = checkRateLimit(rateKey);
     if (!rl.allowed) {
       res.status(429).json({
-        error: 'RATE_LIMITED',
+        error: 'RPC_RATE_LIMITED',
         retryAfterSec: rl.retryAfterSec,
         message: `Limite de requêtes atteinte. Réessayez dans ${rl.retryAfterSec}s.`,
       });
@@ -307,12 +374,10 @@ export function createSolanaRouter(): Router {
       const snapshot = await fetchSolanaMainnetWalletData(address);
       res.json(snapshot);
     } catch (err) {
-      res.status(502).json({
-        error: 'RPC_UNAVAILABLE',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Impossible de joindre le réseau Solana Mainnet actuellement.',
+      const classified = classifySolanaRpcError(err);
+      res.status(classified.status).json({
+        error: classified.code,
+        message: classified.message,
       });
     }
   });

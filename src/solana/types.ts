@@ -1,5 +1,16 @@
 export type SolanaDerivationPreset = 'phantom-standard' | 'phantom-legacy';
 
+export type SolanaVerificationStatus = 'ACTIVE_WITH_HISTORY' | 'VALID_EMPTY_NO_HISTORY';
+
+export type SolanaRpcErrorCode =
+  | 'INVALID_SOLANA_ADDRESS'
+  | 'RPC_TIMEOUT'
+  | 'RPC_RATE_LIMITED'
+  | 'RPC_UNAVAILABLE'
+  | 'ZERO_TRUST_SECRET_REJECTED'
+  | 'NETWORK_ERROR'
+  | 'AUTH_REQUIRED';
+
 export interface SolanaDerivationInfo {
   preset: SolanaDerivationPreset;
   accountIndex: number;
@@ -35,6 +46,17 @@ export interface SolanaAccountPreview {
   path: string;
   publicKeyAddress: string;
   publicKeyHex: string;
+}
+
+export interface SolanaDerivationComparisonItem {
+  accountIndex: number;
+  standard: SolanaAccountPreview;
+  legacy: SolanaAccountPreview;
+  differs: boolean;
+}
+
+export interface SolanaDualDerivationResult extends SolanaDerivationComparisonItem {
+  disclaimer: string;
 }
 
 export interface EncryptedSolanaBackup {
@@ -84,4 +106,9 @@ export interface SolanaWalletSnapshot {
   rpcSource: string;
   fetchedAtUtc: string;
   solscanUrl: string;
+  hasOnChainHistory?: boolean;
+  verificationStatus?: SolanaVerificationStatus;
+  partialWarnings?: string[];
+  tokenCount?: number;
+  transactionCount?: number;
 }
