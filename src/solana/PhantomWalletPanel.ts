@@ -1,4 +1,18 @@
-import { SolanaApiError, fetchSolanaWalletSnapshot } from './solanaApi.ts';
+import {
+  SolanaApiError,
+  fetchSolanaBatchSnapshots,
+  fetchSolanaRpcConfig,
+  fetchSolanaWalletSnapshot,
+  updateSolanaRpcConfig,
+} from './solanaApi.ts';
+import {
+  ADDRESS_TAG_META,
+  OFFICIAL_SOLANA_MAINNET_RPC,
+  classifySolanaAddressTags,
+  computeSolanaPortfolioTotals,
+  extractUniqueSolanaAddresses,
+  formatSignedLamportsToSol,
+} from './solanaClassification.ts';
 import {
   MAX_SOLANA_ACCOUNT_INDEX,
   SOLANA_COMPATIBILITY_DISCLAIMER,
@@ -31,17 +45,43 @@ import type {
   EncryptedSolanaBackup,
   MnemonicValidationResult,
   PhantomCompatibilitySuiteReport,
+  SolanaAddressCategoryTag,
   SolanaDerivationPreset,
   SolanaPublicHistoryEntry,
+  SolanaRpcConfigDto,
   SolanaRpcErrorCode,
   SolanaTripleDerivationItem,
   SolanaTripleDerivationResult,
+  SolanaTxDirection,
   SolanaWalletSnapshot,
 } from './types.ts';
 
 type V2TabId = 'engine' | 'discovery' | 'scanner' | 'tests' | 'history';
 type EngineInputMode = 'import' | 'generate';
 type HistoryFilter = 'all' | 'duplicates' | 'GENERATED' | 'IMPORTED' | 'DISCOVERED' | 'READ_ONLY';
+
+interface ScannerEntry {
+  address: string;
+  ok: boolean;
+  snapshot?: SolanaWalletSnapshot;
+  errorCode?: SolanaRpcErrorCode;
+  errorMessage?: string;
+  categoryTags: SolanaAddressCategoryTag[];
+  fetchedAtUtc: string;
+}
+
+const DEMO_PUBLIC_ADDRESSES = [
+  {
+    label: 'Démo BIP44 Change #0 (vecteur public)',
+    address: 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk',
+  },
+  {
+    label: 'Démo BIP44 #0 (vecteur public)',
+    address: 'GjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL',
+  },
+];
+
+const BATCH_CHUNK_SIZE = 10;
 
 interface LastRpcError {
   code: SolanaRpcErrorCode;
@@ -137,7 +177,7 @@ export class PhantomWalletPanel {
   private tripleComparison: SolanaTripleDerivationResult | null = null;
   private triplePreviews: SolanaTripleDerivationItem[] = [];
 
-  // Mainnet scanner state
+  // Mainnet scanner & Balance Detector state
   private activePublicAddress = '';
   private activeDerivationPath = '';
   private scannerInput = '';
@@ -146,6 +186,22 @@ export class PhantomWalletPanel {
   private loading = false;
   private lastRpcError: LastRpcError | null = null;
   private activeFetchController: AbortController | null = null;
+  private scannerResults = new Map<string, ScannerEntry>();
+  private refreshingAddresses = new Set<string>();
+  private batchInputDraft = '';
+  private batchScanning = false;
+  private batchProgress = { done: 0, total: 0 };
+  private batchAbortController: AbortController | null = null;
+  private globalRefreshing = false;
+  private lastMainnetRefreshUtc: string | null = null;
+
+  // Admin RPC configuration drawer state
+  private rpcConfigOpen = false;
+  private rpcConfigLoading = false;
+  private rpcConfigSaving = false;
+  private rpcConfig: SolanaRpcConfigDto | null = null;
+  private rpcConfigDraft = '';
+  private rpcConfigMsg: { kind: 'ok' | 'err'; text: string } | null = null;
 
   // Account discovery state
   private discoveryStartIndex = 0;
@@ -199,9 +255,19 @@ export class PhantomWalletPanel {
     this.discoveryRunning = false;
   }
 
+  private stopBatchScan(): void {
+    if (this.batchAbortController) {
+      this.batchAbortController.abort();
+      this.batchAbortController = null;
+    }
+    this.batchScanning = false;
+    this.globalRefreshing = false;
+  }
+
   public wipeMemory(): void {
     this.cancelInFlightLookup();
     this.stopDiscovery();
+    this.stopBatchScan();
     this.activeMnemonic = '';
     this.activePassphrase = '';
     this.importDraft = '';
@@ -364,7 +430,44 @@ export class PhantomWalletPanel {
     this.render();
   }
 
-  private async refreshOnChain(): Promise<void> {
+  private recordScannerSuccess(snap: SolanaWalletSnapshot): void {
+    const tags =
+      snap.categoryTags && snap.categoryTags.length > 0
+        ? snap.categoryTags
+        : classifySolanaAddressTags({
+            balanceLamports: snap.balanceLamports,
+            tokenCount: snap.tokenCount ?? snap.splTokens.length,
+            transactionCount: snap.transactionCount ?? snap.transactions.length,
+          });
+    this.scannerResults.set(snap.address, {
+      address: snap.address,
+      ok: true,
+      snapshot: { ...snap, categoryTags: tags },
+      categoryTags: tags,
+      fetchedAtUtc: snap.fetchedAtUtc,
+    });
+    if (!this.lastMainnetRefreshUtc || snap.fetchedAtUtc > this.lastMainnetRefreshUtc) {
+      this.lastMainnetRefreshUtc = snap.fetchedAtUtc;
+    }
+  }
+
+  private recordScannerError(
+    address: string,
+    errorCode: SolanaRpcErrorCode,
+    errorMessage: string,
+  ): void {
+    const nowUtc = new Date().toISOString();
+    this.scannerResults.set(address, {
+      address,
+      ok: false,
+      errorCode,
+      errorMessage,
+      categoryTags: ['VERIFICATION_ERROR'],
+      fetchedAtUtc: nowUtc,
+    });
+  }
+
+  private async refreshOnChain(force = false): Promise<void> {
     if (!this.activePublicAddress || !isValidSolanaAddress(this.activePublicAddress)) return;
 
     this.cancelInFlightLookup();
@@ -377,12 +480,16 @@ export class PhantomWalletPanel {
     this.render();
 
     try {
-      const data = await fetchSolanaWalletSnapshot(targetAddress, controller.signal);
+      const data = await fetchSolanaWalletSnapshot(targetAddress, {
+        signal: controller.signal,
+        force,
+      });
       if (this.activeFetchController !== controller || this.activePublicAddress !== targetAddress) {
         return;
       }
       this.snapshot = data;
       this.lastRpcError = null;
+      this.recordScannerSuccess(data);
       const vStatus =
         data.verificationStatus ??
         classifySolanaVerificationStatus({
@@ -405,6 +512,7 @@ export class PhantomWalletPanel {
       this.snapshot = null;
       if (err instanceof SolanaApiError) {
         this.lastRpcError = { code: err.code, message: err.message };
+        this.recordScannerError(targetAddress, err.code, err.message);
         this.statusMsg = {
           kind: err.code === 'RPC_TIMEOUT' || err.code === 'RPC_RATE_LIMITED' ? 'warn' : 'err',
           text: err.message,
@@ -419,6 +527,7 @@ export class PhantomWalletPanel {
             ? err.message
             : 'Impossible de charger les données publiques Solana Mainnet.';
         this.lastRpcError = { code: 'RPC_UNAVAILABLE', message: msg };
+        this.recordScannerError(targetAddress, 'RPC_UNAVAILABLE', msg);
         this.historyEntries = updateSolanaHistoryVerification(targetAddress, {
           verificationState: 'ERROR',
           errorMessage: msg,
@@ -430,6 +539,212 @@ export class PhantomWalletPanel {
         this.loading = false;
         this.render();
       }
+    }
+  }
+
+  private async refreshSingleAddressRow(address: string, force = true): Promise<void> {
+    if (!isValidSolanaAddress(address) || this.refreshingAddresses.has(address)) return;
+    this.refreshingAddresses.add(address);
+    this.render();
+
+    try {
+      const snap = await fetchSolanaWalletSnapshot(address, { force });
+      this.recordScannerSuccess(snap);
+      if (this.activePublicAddress === address) {
+        this.snapshot = snap;
+        this.lastRpcError = null;
+      }
+      const vStatus =
+        snap.verificationStatus ??
+        classifySolanaVerificationStatus({
+          balanceLamports: snap.balanceLamports,
+          splTokenCount: snap.splTokens.length,
+          transactionCount: snap.transactions.length,
+        });
+      this.historyEntries = updateSolanaHistoryVerification(address, {
+        verificationState: vStatus,
+        balanceSol: snap.balanceSol,
+        transactionCount: snap.transactionCount ?? snap.transactions.length,
+        lastActivityUtc: snap.lastActivityUtc ?? null,
+        errorMessage: null,
+      });
+    } catch (err) {
+      const code: SolanaRpcErrorCode =
+        err instanceof SolanaApiError ? err.code : 'RPC_UNAVAILABLE';
+      const msg =
+        err instanceof Error ? err.message : 'Erreur de vérification Solana Mainnet.';
+      this.recordScannerError(address, code, msg);
+      if (this.activePublicAddress === address) {
+        this.snapshot = null;
+        this.lastRpcError = { code, message: msg };
+      }
+    } finally {
+      this.refreshingAddresses.delete(address);
+      this.render();
+    }
+  }
+
+  private async runBatchScan(addresses: string[], force = false, label = 'Scan par lot'): Promise<void> {
+    if (addresses.length === 0) return;
+    this.stopBatchScan();
+    const controller = new AbortController();
+    this.batchAbortController = controller;
+    this.batchScanning = true;
+    if (force) this.globalRefreshing = true;
+    this.batchProgress = { done: 0, total: addresses.length };
+    this.render();
+
+    let okCount = 0;
+    let errCount = 0;
+
+    try {
+      for (let i = 0; i < addresses.length; i += BATCH_CHUNK_SIZE) {
+        if (controller.signal.aborted) break;
+        const chunk = addresses.slice(i, i + BATCH_CHUNK_SIZE);
+        try {
+          const resp = await fetchSolanaBatchSnapshots(chunk, {
+            force,
+            signal: controller.signal,
+          });
+          if (resp.fetchedAtUtc && (!this.lastMainnetRefreshUtc || resp.fetchedAtUtc > this.lastMainnetRefreshUtc)) {
+            this.lastMainnetRefreshUtc = resp.fetchedAtUtc;
+          }
+          for (const item of resp.results) {
+            if (item.ok && item.snapshot) {
+              this.recordScannerSuccess(item.snapshot);
+              if (this.activePublicAddress === item.address) {
+                this.snapshot = item.snapshot;
+                this.lastRpcError = null;
+              }
+              const vStatus =
+                item.snapshot.verificationStatus ??
+                classifySolanaVerificationStatus({
+                  balanceLamports: item.snapshot.balanceLamports,
+                  splTokenCount: item.snapshot.splTokens.length,
+                  transactionCount: item.snapshot.transactions.length,
+                });
+              this.historyEntries = appendSolanaHistoryEntry({
+                source: 'READ_ONLY',
+                method: 'public-address',
+                path: 'Balance Detector (lot Mainnet)',
+                accountIndex: null,
+                publicKeyAddress: item.address,
+                verificationState: vStatus,
+                balanceSol: item.snapshot.balanceSol,
+                transactionCount: item.snapshot.transactionCount ?? item.snapshot.transactions.length,
+                lastActivityUtc: item.snapshot.lastActivityUtc ?? null,
+              });
+              okCount++;
+            } else {
+              const code: SolanaRpcErrorCode = item.errorCode ?? 'RPC_UNAVAILABLE';
+              const msg = item.errorMessage ?? 'Erreur de vérification Solana Mainnet.';
+              this.recordScannerError(item.address, code, msg);
+              errCount++;
+            }
+          }
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') break;
+          const code: SolanaRpcErrorCode =
+            err instanceof SolanaApiError ? err.code : 'RPC_UNAVAILABLE';
+          const msg =
+            err instanceof Error ? err.message : 'Erreur réseau lors du scan par lot Mainnet.';
+          for (const addr of chunk) {
+            this.recordScannerError(addr, code, msg);
+            errCount++;
+          }
+          if (code === 'AUTH_REQUIRED') {
+            this.statusMsg = {
+              kind: 'err',
+              text: 'Scan interrompu : session authentifiée requise pour interroger Solana Mainnet.',
+            };
+            break;
+          }
+        }
+        this.batchProgress = {
+          done: Math.min(addresses.length, i + chunk.length),
+          total: addresses.length,
+        };
+        this.render();
+      }
+      if (!controller.signal.aborted && this.statusMsg?.kind !== 'err') {
+        this.statusMsg = {
+          kind: errCount > 0 ? 'warn' : 'ok',
+          text: `${label} terminé : ${okCount} adresse(s) vérifiée(s) sur Solana Mainnet${errCount > 0 ? ` · ${errCount} erreur(s) RPC` : ''}.`,
+        };
+      }
+    } finally {
+      if (this.batchAbortController === controller) {
+        this.batchAbortController = null;
+        this.batchScanning = false;
+        this.globalRefreshing = false;
+        this.render();
+      }
+    }
+  }
+
+  private async refreshAllScannedMainnet(): Promise<void> {
+    const addresses = Array.from(this.scannerResults.keys());
+    if (this.activePublicAddress && !addresses.includes(this.activePublicAddress)) {
+      addresses.unshift(this.activePublicAddress);
+    }
+    if (addresses.length === 0) {
+      this.statusMsg = {
+        kind: 'warn',
+        text: 'Ajoutez d’abord au moins une adresse publique Solana Mainnet à vérifier.',
+      };
+      this.render();
+      return;
+    }
+    await this.runBatchScan(addresses, true, 'Actualisation Mainnet forcée');
+  }
+
+  private async loadAdminRpcConfig(): Promise<void> {
+    this.rpcConfigLoading = true;
+    this.rpcConfigMsg = null;
+    this.render();
+    try {
+      const cfg = await fetchSolanaRpcConfig();
+      this.rpcConfig = cfg;
+      this.rpcConfigDraft = cfg.customRpcConfigured && cfg.customRpcHost ? `https://${cfg.customRpcHost}` : '';
+    } catch (err) {
+      this.rpcConfig = null;
+      this.rpcConfigMsg = {
+        kind: 'err',
+        text:
+          err instanceof SolanaApiError && err.code === 'AUTH_REQUIRED'
+            ? 'Accès administrateur requis pour lire ou modifier la configuration RPC Mainnet.'
+            : err instanceof Error
+              ? err.message
+              : 'Impossible de charger la configuration RPC.',
+      };
+    } finally {
+      this.rpcConfigLoading = false;
+      this.render();
+    }
+  }
+
+  private async saveAdminRpcConfig(customUrl: string | null): Promise<void> {
+    this.rpcConfigSaving = true;
+    this.rpcConfigMsg = null;
+    this.render();
+    try {
+      const cfg = await updateSolanaRpcConfig(customUrl);
+      this.rpcConfig = cfg;
+      this.rpcConfigDraft = customUrl ? customUrl : '';
+      this.rpcConfigMsg = {
+        kind: 'ok',
+        text: customUrl
+          ? `Fournisseur RPC Mainnet vérifié (Genesis Hash officiel validé) : ${cfg.customRpcHost}`
+          : 'Configuration réinitialisée vers le nœud officiel Solana Mainnet-Beta.',
+      };
+    } catch (err) {
+      this.rpcConfigMsg = {
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Échec de mise à jour du RPC Mainnet.',
+      };
+    } finally {
+      this.rpcConfigSaving = false;
+      this.render();
     }
   }
 
@@ -492,6 +807,7 @@ export class PhantomWalletPanel {
 
       try {
         const snap = await fetchSolanaWalletSnapshot(row.publicKeyAddress, controller.signal);
+        this.recordScannerSuccess(snap);
         const status =
           snap.verificationStatus ??
           classifySolanaVerificationStatus({
@@ -520,6 +836,7 @@ export class PhantomWalletPanel {
           row.status = 'ERROR';
           row.errorCode = err.code;
           row.errorMessage = err.message;
+          this.recordScannerError(row.publicKeyAddress, err.code, err.message);
           this.historyEntries = appendSolanaHistoryEntry({
             source: 'DISCOVERED',
             method: row.method,
@@ -542,6 +859,7 @@ export class PhantomWalletPanel {
           row.status = 'ERROR';
           row.errorCode = 'RPC_UNAVAILABLE';
           row.errorMessage = err instanceof Error ? err.message : 'Erreur RPC';
+          this.recordScannerError(row.publicKeyAddress, 'RPC_UNAVAILABLE', row.errorMessage);
         }
       }
 
@@ -1466,19 +1784,405 @@ export class PhantomWalletPanel {
     return card;
   }
 
+  private renderCategoryTagsBar(tags: SolanaAddressCategoryTag[], compact = false): HTMLElement {
+    const row = h('div', 'flex flex-wrap items-center gap-1.5');
+    row.setAttribute('data-solana-category-tags', tags.join(','));
+    for (const tag of tags) {
+      const meta = ADDRESS_TAG_META[tag];
+      const badge = h(
+        'span',
+        `rounded-md border px-2 py-0.5 ${compact ? 'text-[9px]' : 'text-[10px]'} font-black tracking-wider whitespace-nowrap ${meta.className}`,
+        compact ? meta.shortLabel : meta.label,
+      );
+      badge.setAttribute('data-solana-tag', tag);
+      row.appendChild(badge);
+    }
+    return row;
+  }
+
+  private renderTxDirectionBadge(direction?: SolanaTxDirection): HTMLElement {
+    if (direction === 'IN') {
+      return h(
+        'span',
+        'rounded border border-emerald-400/50 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-black text-emerald-300 whitespace-nowrap',
+        '↙ ENTRANTE',
+      );
+    }
+    if (direction === 'OUT') {
+      return h(
+        'span',
+        'rounded border border-rose-400/50 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-black text-rose-200 whitespace-nowrap',
+        '↗ SORTANTE',
+      );
+    }
+    if (direction === 'NEUTRAL') {
+      return h(
+        'span',
+        'rounded border border-slate-400/40 bg-slate-500/15 px-1.5 py-0.5 text-[9px] font-black text-slate-300 whitespace-nowrap',
+        '• NEUTRE',
+      );
+    }
+    return h(
+      'span',
+      'rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9px] font-bold text-[#94A3B8] whitespace-nowrap',
+      'NON DÉTERMINÉE',
+    );
+  }
+
+  private renderBalanceDetectorDashboard(): HTMLElement {
+    const entries = Array.from(this.scannerResults.values());
+    const totals = computeSolanaPortfolioTotals(
+      entries.map((e) => ({
+        address: e.address,
+        hasError: !e.ok,
+        balanceLamports: e.snapshot?.balanceLamports ?? '0',
+        tokenCount: e.snapshot?.tokenCount ?? e.snapshot?.splTokens.length ?? 0,
+        transactionCount: e.snapshot?.transactionCount ?? e.snapshot?.transactions.length ?? 0,
+        fetchedAtUtc: e.fetchedAtUtc,
+      })),
+    );
+
+    const wrap = h(
+      'div',
+      'rounded-2xl border border-[#D4AF37]/45 bg-gradient-to-br from-[#100C04] via-[#07090F] to-[#060C0E] p-4 sm:p-5 flex flex-col gap-4 min-w-0',
+    );
+    wrap.setAttribute('data-solana-balance-dashboard', '1');
+
+    const head = h('div', 'flex flex-wrap items-center justify-between gap-3');
+    const titleCol = h('div', 'min-w-0');
+    titleCol.append(
+      h('h2', 'text-sm font-black tracking-wider text-[#F0D98A]', 'TABLEAU DE BORD · DÉTECTEUR DE SOLDES MAINNET'),
+      h(
+        'p',
+        'text-[11px] text-[#94A3B8] mt-0.5',
+        `Réseau exclusif : ${OFFICIAL_SOLANA_MAINNET_RPC} · Dernière actualisation : ${formatUtcShort(totals.lastUpdatedUtc ?? this.lastMainnetRefreshUtc)}`,
+      ),
+    );
+
+    const actionRow = h('div', 'flex flex-wrap items-center gap-2 shrink-0');
+    const refreshAllBtn = h(
+      'button',
+      'inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37] bg-gradient-to-r from-[#D4AF37]/30 to-[#14F195]/15 px-3.5 py-2 text-[11px] font-black tracking-wider text-[#F0D98A] hover:brightness-110 cursor-pointer disabled:opacity-55 transition-all duration-200',
+    );
+    refreshAllBtn.type = 'button';
+    refreshAllBtn.disabled = this.batchScanning || this.loading;
+    refreshAllBtn.setAttribute('data-solana-refresh-all', '1');
+    refreshAllBtn.innerHTML = this.globalRefreshing
+      ? `${spinnerSvg(12)}<span>ACTUALISATION…</span>`
+      : 'ACTUALISER MAINNET';
+    refreshAllBtn.addEventListener('click', () => void this.refreshAllScannedMainnet());
+
+    const rpcBtn = h(
+      'button',
+      'rounded-xl border border-[#D4AF37]/40 bg-[#04060A] px-3 py-2 text-[11px] font-bold tracking-wider text-[#CBD5E1] hover:border-[#F0D98A] hover:text-[#F0D98A] cursor-pointer transition-all duration-200',
+      this.rpcConfigOpen ? 'MASQUER RPC ADMIN' : 'CONFIG RPC (ADMIN)',
+    );
+    rpcBtn.type = 'button';
+    rpcBtn.setAttribute('data-solana-rpc-config-toggle', '1');
+    rpcBtn.addEventListener('click', () => {
+      this.rpcConfigOpen = !this.rpcConfigOpen;
+      if (this.rpcConfigOpen && !this.rpcConfig && !this.rpcConfigLoading) {
+        void this.loadAdminRpcConfig();
+      } else {
+        this.render();
+      }
+    });
+
+    actionRow.append(refreshAllBtn, rpcBtn);
+    head.append(titleCol, actionRow);
+    wrap.appendChild(head);
+
+    const grid = h('div', 'grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 min-w-0');
+    const mkStat = (label: string, val: string, accent: string, borderCls: string, attr: string) => {
+      const box = h('div', `rounded-xl border ${borderCls} bg-black/55 px-3 py-2.5 min-w-0`);
+      box.setAttribute(attr, '1');
+      box.append(
+        h('div', 'text-[9px] font-black tracking-wider text-[#94A3B8] truncate', label),
+        h('div', `text-base sm:text-lg font-black font-mono mt-0.5 truncate ${accent}`, val),
+      );
+      return box;
+    };
+
+    grid.append(
+      mkStat('VÉRIFIÉES', String(totals.totalVerified), 'text-white', 'border-white/15', 'data-dash-total'),
+      mkStat('AVEC SOL', String(totals.withSol), 'text-emerald-300', 'border-emerald-400/40', 'data-dash-sol'),
+      mkStat('AVEC TOKENS', String(totals.withTokens), 'text-violet-200', 'border-violet-400/40', 'data-dash-tokens'),
+      mkStat('HISTORIQUE', String(totals.withHistory), 'text-sky-200', 'border-sky-400/40', 'data-dash-history'),
+      mkStat('INACTIVES', String(totals.noActivity), 'text-slate-300', 'border-slate-400/35', 'data-dash-empty'),
+      mkStat('ERREURS RPC', String(totals.errors), 'text-rose-200', 'border-rose-500/45', 'data-dash-errors'),
+      mkStat('TOTAL SOL', `${totals.totalSolExact}`, 'text-[#F0D98A]', 'border-[#D4AF37]/50', 'data-dash-total-sol'),
+    );
+    wrap.appendChild(grid);
+
+    // Legend explaining multi-category tags
+    const legend = h('div', 'flex flex-wrap items-center gap-1.5 text-[10px] text-[#94A3B8]');
+    legend.appendChild(h('span', 'font-bold mr-1', 'Statuts cumulables :'));
+    legend.appendChild(
+      this.renderCategoryTagsBar(
+        ['POSITIVE_SOL', 'TOKENS_DETECTED', 'HISTORY_NO_BALANCE', 'NO_ACTIVITY', 'VERIFICATION_ERROR'],
+        true,
+      ),
+    );
+    wrap.appendChild(legend);
+
+    if (this.rpcConfigOpen) {
+      wrap.appendChild(this.renderAdminRpcConfigDrawer());
+    }
+
+    return wrap;
+  }
+
+  private renderAdminRpcConfigDrawer(): HTMLElement {
+    const box = h(
+      'div',
+      'rounded-xl border border-[#D4AF37]/45 bg-[#04060A] p-3.5 sm:p-4 flex flex-col gap-3 min-w-0',
+    );
+    box.setAttribute('data-solana-rpc-config-drawer', '1');
+    box.append(
+      h('div', 'text-xs font-black tracking-wider text-[#F0D98A]', 'CONFIGURATION RPC MAINNET ALTERNATIF (ADMINISTRATEUR)'),
+      h(
+        'p',
+        'text-[11px] text-[#94A3B8] leading-relaxed',
+        'HTTPS strict uniquement. Les URLs Devnet, Testnet, locales ou privées sont bloquées. Chaque RPC alternatif est vérifié via getGenesisHash officiel avant activation (stockage en mémoire serveur).',
+      ),
+    );
+
+    if (this.rpcConfigLoading) {
+      const ld = h('div', 'flex items-center gap-2 text-xs text-[#F0D98A]');
+      ld.innerHTML = `${spinnerSvg(13)}<span>Chargement de la configuration serveur…</span>`;
+      box.appendChild(ld);
+    }
+
+    if (this.rpcConfig) {
+      const info = h('div', 'rounded-lg border border-white/10 bg-[#080B12] px-3 py-2 text-[11px] font-mono text-[#CBD5E1] flex flex-col gap-1 break-all');
+      info.append(
+        h('div', '', `Officiel : ${this.rpcConfig.officialPrimaryEndpoint}`),
+        h('div', '', `Genesis  : ${this.rpcConfig.officialGenesisHash}`),
+        h('div', 'text-[#14F195]', `Actifs   : ${this.rpcConfig.activeEndpointHosts.join(' → ')}`),
+      );
+      if (this.rpcConfig.updatedAtUtc) {
+        info.appendChild(h('div', 'text-[#94A3B8]', `Mis à jour : ${formatUtcShort(this.rpcConfig.updatedAtUtc)}`));
+      }
+      box.appendChild(info);
+    }
+
+    if (this.rpcConfigMsg) {
+      box.appendChild(
+        h(
+          'div',
+          `rounded-lg border px-3 py-2 text-[11px] font-semibold ${
+            this.rpcConfigMsg.kind === 'ok'
+              ? 'border-emerald-400/45 bg-emerald-500/10 text-emerald-200'
+              : 'border-rose-500/45 bg-rose-500/10 text-rose-200'
+          }`,
+          this.rpcConfigMsg.text,
+        ),
+      );
+    }
+
+    const row = h('div', 'flex flex-col sm:flex-row gap-2');
+    const urlInp = h(
+      'input',
+      'flex-1 min-w-0 rounded-lg border border-[#D4AF37]/40 bg-[#080B12] px-3 py-2 text-xs font-mono text-white placeholder-[#64748B] outline-none focus:border-[#F0D98A]',
+    );
+    urlInp.type = 'url';
+    urlInp.placeholder = 'https://votre-fournisseur-mainnet.example.com';
+    urlInp.value = this.rpcConfigDraft;
+    urlInp.setAttribute('data-solana-rpc-url-input', '1');
+    urlInp.addEventListener('input', () => {
+      this.rpcConfigDraft = urlInp.value;
+    });
+
+    const saveBtn = h(
+      'button',
+      'rounded-lg border border-[#D4AF37] bg-[#D4AF37]/20 px-3.5 py-2 text-[11px] font-black text-[#F0D98A] hover:bg-[#D4AF37]/30 cursor-pointer disabled:opacity-50 shrink-0',
+      this.rpcConfigSaving ? 'VÉRIFICATION…' : 'ENREGISTRER & VÉRIFIER',
+    );
+    saveBtn.type = 'button';
+    saveBtn.disabled = this.rpcConfigSaving;
+    saveBtn.addEventListener('click', () => {
+      const cleaned = urlInp.value.trim();
+      if (!cleaned) {
+        this.rpcConfigMsg = { kind: 'err', text: 'Saisissez une URL HTTPS Solana Mainnet valide.' };
+        this.render();
+        return;
+      }
+      void this.saveAdminRpcConfig(cleaned);
+    });
+
+    const resetBtn = h(
+      'button',
+      'rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-[11px] font-bold text-[#CBD5E1] hover:border-[#D4AF37]/45 cursor-pointer disabled:opacity-50 shrink-0',
+      'RÉINITIALISER',
+    );
+    resetBtn.type = 'button';
+    resetBtn.disabled = this.rpcConfigSaving;
+    resetBtn.addEventListener('click', () => void this.saveAdminRpcConfig(null));
+
+    row.append(urlInp, saveBtn, resetBtn);
+    box.appendChild(row);
+    return box;
+  }
+
+  private renderScannedResultsTable(): HTMLElement | null {
+    const entries = Array.from(this.scannerResults.values());
+    if (entries.length === 0) return null;
+
+    const card = h(
+      'div',
+      'rounded-2xl border border-[#D4AF37]/35 bg-[#080B12] p-4 flex flex-col gap-3 min-w-0',
+    );
+    card.setAttribute('data-solana-results-table', '1');
+    const head = h('div', 'flex flex-wrap items-center justify-between gap-2');
+    head.append(
+      h('h3', 'text-sm font-black tracking-wider text-[#F0D98A]', `ADRESSES VÉRIFIÉES (${entries.length})`),
+    );
+    const clrBtn = h(
+      'button',
+      'rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] font-bold text-[#CBD5E1] hover:border-rose-400/50 hover:text-rose-200 cursor-pointer',
+      'EFFACER LA LISTE',
+    );
+    clrBtn.type = 'button';
+    clrBtn.addEventListener('click', () => {
+      this.scannerResults.clear();
+      this.render();
+    });
+    head.appendChild(clrBtn);
+    card.appendChild(head);
+
+    const sc = h('div', 'w-full overflow-x-auto');
+    const t = h('table', 'w-full text-left text-[11px] border-collapse');
+    const thead = h('thead', '');
+    const thr = h('tr', 'border-b border-[#D4AF37]/25 text-[10px] uppercase tracking-wider text-[#94A3B8]');
+    ['Adresse publique', 'Statuts', 'SOL exact', 'Tokens', 'Tx', 'Vérifié (UTC)', 'Actions'].forEach((c) =>
+      thr.appendChild(h('th', 'py-2 pr-3 font-bold whitespace-nowrap', c)),
+    );
+    thead.appendChild(thr);
+
+    const tbody = h('tbody', '');
+    for (const entry of entries) {
+      const tr = h('tr', 'border-b border-white/[0.06]');
+      const isActive = this.activePublicAddress === entry.address;
+      const isRefreshing = this.refreshingAddresses.has(entry.address);
+
+      const addrTd = h('td', 'py-2.5 pr-3 font-mono whitespace-nowrap');
+      const addrBtn = h(
+        'button',
+        `cursor-pointer hover:underline ${isActive ? 'text-[#F0D98A] font-black' : 'text-white'}`,
+        formatShortSolanaAddress(entry.address, 6, 5),
+      );
+      addrBtn.type = 'button';
+      addrBtn.title = entry.address;
+      addrBtn.addEventListener('click', () => {
+        this.activePublicAddress = entry.address;
+        this.scannerInput = entry.address;
+        this.walletOrigin = 'READ_ONLY_ADDRESS';
+        this.snapshot = entry.ok ? (entry.snapshot ?? null) : null;
+        this.lastRpcError = entry.ok
+          ? null
+          : {
+              code: entry.errorCode ?? 'RPC_UNAVAILABLE',
+              message: entry.errorMessage ?? 'Erreur de vérification RPC.',
+            };
+        this.render();
+      });
+      addrTd.appendChild(addrBtn);
+
+      const tagsTd = h('td', 'py-2.5 pr-3');
+      tagsTd.appendChild(this.renderCategoryTagsBar(entry.categoryTags, true));
+      if (!entry.ok && entry.errorMessage) {
+        const errHint = h('div', 'text-[10px] text-rose-300/90 mt-0.5 max-w-[200px] truncate', entry.errorMessage);
+        errHint.title = entry.errorMessage;
+        tagsTd.appendChild(errHint);
+      }
+
+      const solTd = h(
+        'td',
+        `py-2.5 pr-3 font-mono font-bold whitespace-nowrap ${
+          !entry.ok
+            ? 'text-rose-300'
+            : entry.categoryTags.includes('POSITIVE_SOL')
+              ? 'text-emerald-300'
+              : 'text-[#94A3B8]'
+        }`,
+        entry.ok && entry.snapshot ? `${entry.snapshot.balanceSol} SOL` : '—',
+      );
+      const tokCount = entry.ok && entry.snapshot ? (entry.snapshot.tokenCount ?? entry.snapshot.splTokens.length) : null;
+      const tokTd = h(
+        'td',
+        `py-2.5 pr-3 font-mono whitespace-nowrap ${
+          tokCount && tokCount > 0 ? 'text-violet-200 font-bold' : 'text-[#94A3B8]'
+        }`,
+        tokCount !== null ? String(tokCount) : '—',
+      );
+      const txCount = entry.ok && entry.snapshot ? (entry.snapshot.transactionCount ?? entry.snapshot.transactions.length) : null;
+      const txTd = h('td', 'py-2.5 pr-3 font-mono text-[#CBD5E1] whitespace-nowrap', txCount !== null ? String(txCount) : '—');
+      const timeTd = h('td', 'py-2.5 pr-3 font-mono text-[#94A3B8] whitespace-nowrap');
+      timeTd.appendChild(document.createTextNode(entry.fetchedAtUtc.replace('T', ' ').slice(11, 19)));
+      if (entry.snapshot?.cacheHit) {
+        timeTd.appendChild(
+          h('span', 'ml-1.5 rounded border border-amber-400/40 bg-amber-500/10 px-1 py-0.5 text-[9px] text-amber-200', `Cache ${entry.snapshot.cacheAgeSec ?? 0}s`),
+        );
+      }
+
+      const actTd = h('td', 'py-2.5 whitespace-nowrap');
+      const actWrap = h('div', 'flex items-center gap-2');
+      const refBtn = h(
+        'button',
+        'rounded border border-[#D4AF37]/45 bg-[#D4AF37]/10 px-2 py-0.5 text-[10px] font-black text-[#F0D98A] hover:bg-[#D4AF37]/20 cursor-pointer disabled:opacity-50',
+        isRefreshing ? '…' : '↻',
+      );
+      refBtn.type = 'button';
+      refBtn.title = 'Forcer l’actualisation Solana Mainnet';
+      refBtn.disabled = isRefreshing;
+      refBtn.addEventListener('click', () => void this.refreshSingleAddressRow(entry.address, true));
+
+      const detBtn = h('button', 'text-[#14F195] hover:underline font-bold cursor-pointer', 'Détails');
+      detBtn.type = 'button';
+      detBtn.addEventListener('click', () => {
+        this.activePublicAddress = entry.address;
+        this.scannerInput = entry.address;
+        this.walletOrigin = 'READ_ONLY_ADDRESS';
+        this.snapshot = entry.ok ? (entry.snapshot ?? null) : null;
+        this.lastRpcError = entry.ok
+          ? null
+          : {
+              code: entry.errorCode ?? 'RPC_UNAVAILABLE',
+              message: entry.errorMessage ?? 'Erreur de vérification RPC.',
+            };
+        this.render();
+      });
+      actWrap.append(refBtn, detBtn);
+      actTd.appendChild(actWrap);
+
+      tr.append(addrTd, tagsTd, solTd, tokTd, txTd, timeTd, actTd);
+      tbody.appendChild(tr);
+    }
+
+    t.append(thead, tbody);
+    sc.appendChild(t);
+    card.appendChild(sc);
+    return card;
+  }
+
   private renderScannerTab(): HTMLElement {
     const wrap = h('div', 'flex flex-col gap-4 min-w-0');
+
+    // Top Balance Detector KPI dashboard
+    wrap.appendChild(this.renderBalanceDetectorDashboard());
+
+    // Single public address lookup
     const card = h('div', 'rounded-2xl border border-[#D4AF37]/40 bg-[#080B12] p-4 sm:p-5 flex flex-col gap-3 min-w-0');
     card.append(
-      h('h2', 'text-sm font-black tracking-wider text-[#F0D98A]', 'SCANNER SOLANA MAINNET (LECTURE SEULE)'),
+      h('h2', 'text-sm font-black tracking-wider text-[#F0D98A]', 'SCANNER SOLANA MAINNET (ADRESSE PUBLIQUE UNIQUE)'),
       h(
         'p',
         'text-xs text-[#CBD5E1]/90',
-        'Interroge le solde SOL, les tokens SPL, Token-2022, le nombre de transactions récentes et la dernière activité UTC. Aucune clé secrète requise.',
+        'Détecte les soldes SOL exacts (lamports), les tokens SPL & Token-2022 non vides, les transactions entrantes/sortantes et les frais réels. Aucune phrase secrète demandée.',
       ),
     );
     const row = h('div', 'flex flex-col sm:flex-row gap-2.5');
-    const inp = h('input', 'flex-1 rounded-xl border border-[#D4AF37]/40 bg-[#04060A] px-3 py-2.5 text-xs sm:text-sm font-mono text-white placeholder-[#64748B] outline-none focus:border-[#F0D98A]');
+    const inp = h('input', 'flex-1 min-w-0 rounded-xl border border-[#D4AF37]/40 bg-[#04060A] px-3 py-2.5 text-xs sm:text-sm font-mono text-white placeholder-[#64748B] outline-none focus:border-[#F0D98A]');
     inp.placeholder = 'Adresse publique Solana Base58 (32–44 caractères)';
     inp.setAttribute('data-phantom-readonly-input', '1');
     inp.value = this.scannerInput;
@@ -1491,8 +2195,123 @@ export class PhantomWalletPanel {
     btn.addEventListener('click', () => this.openAddressInScanner(inp.value));
     row.append(inp, btn);
     card.appendChild(row);
+
+    // Quick public demo buttons (never client phrases)
+    const demoRow = h('div', 'flex flex-wrap items-center gap-2 text-[10px]');
+    demoRow.appendChild(h('span', 'text-[#94A3B8] font-bold', 'Adresses publiques de démonstration :'));
+    for (const demo of DEMO_PUBLIC_ADDRESSES) {
+      const db = h(
+        'button',
+        'rounded-lg border border-white/15 bg-[#04060A] px-2.5 py-1 font-mono text-[#CBD5E1] hover:border-[#D4AF37]/60 hover:text-[#F0D98A] cursor-pointer',
+        `${formatShortSolanaAddress(demo.address, 5, 4)}`,
+      );
+      db.type = 'button';
+      db.title = demo.label;
+      db.addEventListener('click', () => this.openAddressInScanner(demo.address, demo.label));
+      demoRow.appendChild(db);
+    }
+    card.appendChild(demoRow);
     wrap.appendChild(card);
 
+    // Batch multi-address scanner
+    const parsedBatch = extractUniqueSolanaAddresses(this.batchInputDraft);
+    const batchCard = h('div', 'rounded-2xl border border-[#D4AF37]/35 bg-[#080B12] p-4 sm:p-5 flex flex-col gap-3 min-w-0');
+    batchCard.setAttribute('data-solana-batch-scanner', '1');
+    batchCard.append(
+      h('h3', 'text-xs sm:text-sm font-black tracking-wider text-[#F0D98A]', 'SCAN PAR LOT (MULTI-ADRESSES PUBLIQUES)'),
+      h(
+        'p',
+        'text-[11px] text-[#94A3B8]',
+        'Collez plusieurs adresses publiques Solana (séparées par lignes, espaces ou virgules). Traitement par lots de 10 avec temporisation anti-rate-limit RPC.',
+      ),
+    );
+    const ta = h(
+      'textarea',
+      'w-full rounded-xl border border-[#D4AF37]/35 bg-[#04060A] p-3 text-xs font-mono text-white placeholder-[#64748B] outline-none focus:border-[#F0D98A] resize-y',
+    );
+    ta.rows = 3;
+    ta.placeholder = 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk\nGjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL';
+    ta.value = this.batchInputDraft;
+    ta.setAttribute('data-solana-batch-input', '1');
+    const previewSpan = h(
+      'span',
+      'text-[11px] font-mono text-[#CBD5E1]',
+      this.batchInputDraft.trim()
+        ? `${parsedBatch.valid.length} valide(s)${parsedBatch.invalid.length > 0 ? ` · ${parsedBatch.invalid.length} ignorée(s)` : ''}`
+        : 'Aucune adresse collée',
+    );
+    ta.addEventListener('input', () => {
+      this.batchInputDraft = ta.value;
+      const p = extractUniqueSolanaAddresses(ta.value);
+      previewSpan.textContent = ta.value.trim()
+        ? `${p.valid.length} valide(s)${p.invalid.length > 0 ? ` · ${p.invalid.length} ignorée(s)` : ''}`
+        : 'Aucune adresse collée';
+    });
+    batchCard.appendChild(ta);
+
+    const bRow = h('div', 'flex flex-wrap items-center justify-between gap-2.5');
+    const bBtns = h('div', 'flex flex-wrap items-center gap-2');
+    const scanBatchBtn = h(
+      'button',
+      'inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37] bg-[#D4AF37]/20 px-4 py-2 text-xs font-black tracking-wider text-[#F0D98A] hover:bg-[#D4AF37]/30 cursor-pointer disabled:opacity-50',
+    );
+    scanBatchBtn.type = 'button';
+    scanBatchBtn.disabled = this.batchScanning;
+    scanBatchBtn.setAttribute('data-solana-batch-btn', '1');
+    scanBatchBtn.innerHTML = this.batchScanning
+      ? `${spinnerSvg(12)}<span>SCAN ${this.batchProgress.done}/${this.batchProgress.total}…</span>`
+      : 'SCANNER LE LOT';
+    scanBatchBtn.addEventListener('click', () => {
+      const p = extractUniqueSolanaAddresses(this.batchInputDraft);
+      if (p.valid.length === 0) {
+        this.statusMsg = {
+          kind: 'err',
+          text: 'Aucune adresse publique Solana Base58 valide trouvée dans le lot.',
+        };
+        this.render();
+        return;
+      }
+      void this.runBatchScan(p.valid, false, 'Scan par lot');
+    });
+    bBtns.appendChild(scanBatchBtn);
+
+    if (this.batchScanning) {
+      const stopB = h(
+        'button',
+        'rounded-xl border border-rose-500/50 bg-rose-500/15 px-3 py-2 text-xs font-black text-rose-200 cursor-pointer',
+        'ARRÊTER',
+      );
+      stopB.type = 'button';
+      stopB.addEventListener('click', () => {
+        this.stopBatchScan();
+        this.render();
+      });
+      bBtns.appendChild(stopB);
+    }
+
+    const loadDemoBtn = h(
+      'button',
+      'rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-[11px] font-bold text-[#CBD5E1] hover:border-[#D4AF37]/45 cursor-pointer',
+      'CHARGER DÉMOS',
+    );
+    loadDemoBtn.type = 'button';
+    loadDemoBtn.addEventListener('click', () => {
+      this.batchInputDraft = DEMO_PUBLIC_ADDRESSES.map((d) => d.address).join('\n');
+      this.render();
+    });
+    bBtns.appendChild(loadDemoBtn);
+
+    bRow.append(bBtns, previewSpan);
+    batchCard.appendChild(bRow);
+    wrap.appendChild(batchCard);
+
+    // Multi-address scanned results table
+    const resultsTable = this.renderScannedResultsTable();
+    if (resultsTable) {
+      wrap.appendChild(resultsTable);
+    }
+
+    // Active address detailed breakdown
     if (this.activePublicAddress) {
       wrap.appendChild(this.renderWalletScannerCard());
     }
@@ -1781,8 +2600,8 @@ export class PhantomWalletPanel {
     const refB = h('button', 'inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#D4AF37]/15 px-3 py-1.5 text-[11px] font-bold text-[#F0D98A] cursor-pointer disabled:opacity-60');
     refB.type = 'button';
     refB.disabled = this.loading;
-    refB.innerHTML = this.loading ? `${spinnerSvg(12)}<span>SCAN…</span>` : 'ACTUALISER';
-    refB.addEventListener('click', () => void this.refreshOnChain());
+    refB.innerHTML = this.loading ? `${spinnerSvg(12)}<span>SCAN…</span>` : 'ACTUALISER MAINNET';
+    refB.addEventListener('click', () => void this.refreshOnChain(true));
 
     const txB = h('button', 'rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-bold text-[#CBD5E1] cursor-pointer', 'SÉCURITÉ TX');
     txB.type = 'button';
@@ -1797,7 +2616,42 @@ export class PhantomWalletPanel {
     scanA.rel = 'noopener noreferrer';
     sBtns.append(copyB, refB, txB, scanA);
     sHead.append(sLeft, sBtns);
-    summary.append(sHead, this.renderVerificationStatusBadge());
+
+    summary.append(sHead);
+
+    // Non-mutually-exclusive color-coded category badges
+    const activeTags: SolanaAddressCategoryTag[] = this.lastRpcError
+      ? ['VERIFICATION_ERROR']
+      : this.snapshot
+        ? this.snapshot.categoryTags && this.snapshot.categoryTags.length > 0
+          ? this.snapshot.categoryTags
+          : classifySolanaAddressTags({
+              balanceLamports: this.snapshot.balanceLamports,
+              tokenCount: this.snapshot.tokenCount ?? this.snapshot.splTokens.length,
+              transactionCount: this.snapshot.transactionCount ?? this.snapshot.transactions.length,
+            })
+        : [];
+    if (activeTags.length > 0) {
+      const tagRow = h('div', 'flex flex-wrap items-center justify-between gap-2');
+      tagRow.appendChild(this.renderCategoryTagsBar(activeTags));
+      if (this.snapshot) {
+        const metaRight = h('div', 'flex flex-wrap items-center gap-2 text-[10px] font-mono text-[#94A3B8]');
+        if (this.snapshot.cacheHit) {
+          metaRight.appendChild(
+            h('span', 'rounded border border-amber-400/40 bg-amber-500/10 px-1.5 py-0.5 text-amber-200', `Cache · ${this.snapshot.cacheAgeSec ?? 0}s`),
+          );
+        } else {
+          metaRight.appendChild(
+            h('span', 'rounded border border-emerald-400/35 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300', 'En direct Mainnet'),
+          );
+        }
+        metaRight.appendChild(h('span', '', `Vérifié : ${formatUtcShort(this.snapshot.fetchedAtUtc)}`));
+        tagRow.appendChild(metaRight);
+      }
+      summary.appendChild(tagRow);
+    }
+
+    summary.appendChild(this.renderVerificationStatusBadge());
 
     if (this.snapshot?.partialWarnings && this.snapshot.partialWarnings.length > 0) {
       const pw = h('div', 'rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2 text-[11px] text-amber-200 flex flex-col gap-0.5');
@@ -1825,8 +2679,8 @@ export class PhantomWalletPanel {
     const txCount = this.snapshot ? (this.snapshot.transactionCount ?? this.snapshot.transactions.length) : null;
     metrics.append(
       mkM('SOLDE SOL', this.snapshot ? `${this.snapshot.balanceSol} SOL` : '—', this.snapshot ? `${this.snapshot.balanceLamports} lamports` : 'En attente', 'text-[#14F195]'),
-      mkM('TOKENS SPL / 2022', splCount !== null ? `${splCount} / ${t22Count}` : '—', 'SPL · Token-2022', 'text-[#E9D5FF]'),
-      mkM('TRANSACTIONS', txCount !== null ? String(txCount) : '—', 'Max 20 récentes via RPC', 'text-[#F0D98A]'),
+      mkM('TOKENS SPL / 2022', splCount !== null ? `${splCount} / ${t22Count}` : '—', this.snapshot?.emptyTokenAccountsIgnored ? `${this.snapshot.emptyTokenAccountsIgnored} compte(s) vide(s) exclu(s)` : 'SPL · Token-2022', 'text-[#E9D5FF]'),
+      mkM('TRANSACTIONS', txCount !== null ? String(txCount) : '—', this.snapshot?.txDetailsFetched ? `${this.snapshot.txDetailsFetched} détail(s) analysé(s)` : 'Max 20 récentes via RPC', 'text-[#F0D98A]'),
       mkM('DERNIÈRE ACTIVITÉ', this.snapshot?.lastActivityUtc ? formatUtcShort(this.snapshot.lastActivityUtc) : '—', this.snapshot ? this.snapshot.rpcSource : 'mainnet-beta', 'text-[#7DD3FC]'),
     );
     summary.appendChild(metrics);
@@ -1883,20 +2737,38 @@ export class PhantomWalletPanel {
 
     // SPL & Token-2022 table
     const splCard = h('div', 'rounded-2xl border border-[#D4AF37]/25 bg-[#080B12] p-4 flex flex-col gap-3 min-w-0');
-    splCard.appendChild(h('h3', 'text-sm font-black tracking-wider text-[#F0D98A]', 'TOKENS SPL & TOKEN-2022'));
+    const splHead = h('div', 'flex flex-wrap items-center justify-between gap-2');
+    splHead.appendChild(h('h3', 'text-sm font-black tracking-wider text-[#F0D98A]', 'TOKENS SPL & TOKEN-2022'));
+    if (this.snapshot?.emptyTokenAccountsIgnored && this.snapshot.emptyTokenAccountsIgnored > 0) {
+      splHead.appendChild(
+        h(
+          'span',
+          'rounded border border-slate-400/35 bg-slate-500/10 px-2 py-0.5 text-[10px] font-bold text-slate-300',
+          `${this.snapshot.emptyTokenAccountsIgnored} compte(s) vide(s) exclu(s)`,
+        ),
+      );
+    }
+    splCard.appendChild(splHead);
     if (this.snapshot && this.snapshot.splTokens.length > 0) {
       const sc = h('div', 'w-full overflow-x-auto');
       const t = h('table', 'w-full text-left text-xs border-collapse');
       const th = h('tr', 'border-b border-[#D4AF37]/20 text-[10px] uppercase tracking-wider text-[#94A3B8]');
-      ['Programme', 'Mint', 'Solde', 'Déc.', 'Lien'].forEach((c) => th.appendChild(h('th', 'py-2 pr-3 font-bold whitespace-nowrap', c)));
+      ['Programme', 'Mint', 'Quantité', 'Déc.', 'Valeur USD', 'Lien'].forEach((c) => th.appendChild(h('th', 'py-2 pr-3 font-bold whitespace-nowrap', c)));
       const tbody = h('tbody', '');
       for (const tok of this.snapshot.splTokens) {
         const tr = h('tr', 'border-b border-white/[0.06]');
+        const mintTd = h('td', 'py-2 pr-3 font-mono text-white whitespace-nowrap', formatShortSolanaAddress(tok.mint, 6, 6));
+        mintTd.title = tok.mint;
+        const usdText =
+          typeof tok.usdValue === 'number' && Number.isFinite(tok.usdValue)
+            ? `$${tok.usdValue.toFixed(2)}`
+            : 'Prix indisponible';
         tr.append(
           h('td', 'py-2 pr-3 text-[#E9D5FF] font-bold whitespace-nowrap', tok.program),
-          h('td', 'py-2 pr-3 font-mono text-white whitespace-nowrap', formatShortSolanaAddress(tok.mint, 6, 6)),
+          mintTd,
           h('td', 'py-2 pr-3 font-mono font-bold text-[#14F195] whitespace-nowrap', tok.uiAmountString),
           h('td', 'py-2 pr-3 font-mono text-[#94A3B8]', String(tok.decimals)),
+          h('td', 'py-2 pr-3 text-[10px] text-[#94A3B8] italic whitespace-nowrap', usdText),
         );
         const tdL = h('td', 'py-2 whitespace-nowrap');
         const link = h('a', 'text-[#F0D98A] hover:underline font-bold', 'Solscan ↗');
@@ -1916,20 +2788,53 @@ export class PhantomWalletPanel {
     }
     container.appendChild(splCard);
 
-    // Transactions table
+    // Transactions table with real direction, SOL delta & fees
     const txCard = h('div', 'rounded-2xl border border-[#D4AF37]/25 bg-[#080B12] p-4 flex flex-col gap-3 min-w-0');
-    txCard.appendChild(h('h3', 'text-sm font-black tracking-wider text-[#F0D98A]', 'HISTORIQUE DES TRANSACTIONS (MAINNET-BETA)'));
+    const txHead = h('div', 'flex flex-wrap items-center justify-between gap-2');
+    txHead.appendChild(h('h3', 'text-sm font-black tracking-wider text-[#F0D98A]', 'HISTORIQUE DES TRANSACTIONS (MAINNET-BETA)'));
+    if (this.snapshot && this.snapshot.transactions.length > 0) {
+      txHead.appendChild(
+        h(
+          'span',
+          'text-[10px] font-mono text-[#94A3B8]',
+          `${this.snapshot.txDetailsFetched ?? 0} transaction(s) récente(s) enrichie(s) via getTransaction`,
+        ),
+      );
+    }
+    txCard.appendChild(txHead);
     if (this.snapshot && this.snapshot.transactions.length > 0) {
       const sc = h('div', 'w-full overflow-x-auto');
       const t = h('table', 'w-full text-left text-xs border-collapse');
       const th = h('tr', 'border-b border-[#D4AF37]/20 text-[10px] uppercase tracking-wider text-[#94A3B8]');
-      ['Signature', 'Slot', 'Date (UTC)', 'Statut', 'Lien'].forEach((c) => th.appendChild(h('th', 'py-2 pr-3 font-bold whitespace-nowrap', c)));
+      ['Signature', 'Sens', 'Variation SOL', 'Frais', 'Date (UTC)', 'Statut', 'Lien'].forEach((c) => th.appendChild(h('th', 'py-2 pr-3 font-bold whitespace-nowrap', c)));
       const tbody = h('tbody', '');
       for (const tx of this.snapshot.transactions) {
         const tr = h('tr', 'border-b border-white/[0.06]');
+        const dirTd = h('td', 'py-2 pr-3 whitespace-nowrap');
+        dirTd.appendChild(this.renderTxDirectionBadge(tx.direction));
+
+        const deltaText =
+          tx.solDeltaSol !== null && tx.solDeltaSol !== undefined
+            ? `${tx.direction === 'IN' ? '+' : ''}${tx.solDeltaSol} SOL`
+            : '—';
+        const deltaCls =
+          tx.direction === 'IN'
+            ? 'text-emerald-300'
+            : tx.direction === 'OUT'
+              ? 'text-rose-200'
+              : 'text-[#94A3B8]';
+        const feeText =
+          tx.feeLamports !== null && tx.feeLamports !== undefined
+            ? `${formatSignedLamportsToSol(BigInt(tx.feeLamports))} SOL`
+            : '—';
+
+        const sigTd = h('td', 'py-2 pr-3 font-mono text-white whitespace-nowrap', formatShortSolanaAddress(tx.signature, 6, 6));
+        sigTd.title = tx.signature;
         tr.append(
-          h('td', 'py-2 pr-3 font-mono text-white whitespace-nowrap', formatShortSolanaAddress(tx.signature, 8, 8)),
-          h('td', 'py-2 pr-3 font-mono text-[#CBD5E1] whitespace-nowrap', String(tx.slot)),
+          sigTd,
+          dirTd,
+          h('td', `py-2 pr-3 font-mono font-bold whitespace-nowrap ${deltaCls}`, deltaText),
+          h('td', 'py-2 pr-3 font-mono text-[10px] text-[#94A3B8] whitespace-nowrap', feeText),
           h('td', 'py-2 pr-3 font-mono text-[#94A3B8] whitespace-nowrap', tx.blockTimeUtc ? tx.blockTimeUtc.replace('T', ' ').slice(0, 19) : '—'),
           h('td', `py-2 pr-3 font-black whitespace-nowrap ${tx.status === 'CONFIRMED' ? 'text-[#14F195]' : 'text-rose-400'}`, tx.status === 'CONFIRMED' ? 'CONFIRMÉE' : 'ÉCHEC'),
         );

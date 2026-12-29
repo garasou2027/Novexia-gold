@@ -100,6 +100,15 @@ export interface EncryptedSolanaBackup {
   exportedAtUtc: string;
 }
 
+export type SolanaAddressCategoryTag =
+  | 'POSITIVE_SOL'
+  | 'TOKENS_DETECTED'
+  | 'HISTORY_NO_BALANCE'
+  | 'NO_ACTIVITY'
+  | 'VERIFICATION_ERROR';
+
+export type SolanaTxDirection = 'IN' | 'OUT' | 'NEUTRAL' | 'UNKNOWN';
+
 export interface SolanaSplTokenInfo {
   mint: string;
   tokenAccount: string;
@@ -108,6 +117,8 @@ export interface SolanaSplTokenInfo {
   uiAmountString: string;
   decimals: number;
   solscanUrl: string;
+  usdValue?: number | null;
+  priceSource?: string | null;
 }
 
 export interface SolanaTransactionInfo {
@@ -119,6 +130,10 @@ export interface SolanaTransactionInfo {
   errorSummary: string | null;
   memo: string | null;
   solscanUrl: string;
+  direction?: SolanaTxDirection;
+  solDeltaLamports?: string | null;
+  solDeltaSol?: string | null;
+  feeLamports?: string | null;
 }
 
 export interface SolanaWalletSnapshot {
@@ -137,8 +152,42 @@ export interface SolanaWalletSnapshot {
   tokenCount?: number;
   splTokenCount?: number;
   token2022Count?: number;
+  emptyTokenAccountsIgnored?: number;
   transactionCount?: number;
+  txDetailsFetched?: number;
   lastActivityUtc?: string | null;
+  categoryTags?: SolanaAddressCategoryTag[];
+  cacheHit?: boolean;
+  cacheAgeSec?: number;
+  genesisHashVerified?: boolean;
+}
+
+export interface SolanaRpcConfigDto {
+  network: 'mainnet-beta';
+  officialPrimaryEndpoint: string;
+  officialGenesisHash: string;
+  customRpcConfigured: boolean;
+  customRpcHost: string | null;
+  activeEndpointHosts: string[];
+  updatedAtUtc: string | null;
+}
+
+export interface SolanaBatchWalletResultItem {
+  address: string;
+  ok: boolean;
+  snapshot?: SolanaWalletSnapshot;
+  errorCode?: SolanaRpcErrorCode;
+  errorMessage?: string;
+  categoryTags: SolanaAddressCategoryTag[];
+}
+
+export interface SolanaBatchScanResponse {
+  network: 'mainnet-beta';
+  totalRequested: number;
+  succeeded: number;
+  failed: number;
+  fetchedAtUtc: string;
+  results: SolanaBatchWalletResultItem[];
 }
 
 export interface ReferenceTestResult {

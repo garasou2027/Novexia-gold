@@ -30,9 +30,18 @@ import {
   runPhantomCompatibilitySuite,
 } from '../../src/solana/solanaReferenceTests.ts';
 import {
+  classifySolanaAddressTags,
+  computeSolanaPortfolioTotals,
+  extractUniqueSolanaAddresses,
+  formatLamportsToSolExact,
+  formatSignedLamportsToSol,
+  interpretTransactionDirection,
+} from '../../src/solana/solanaClassification.ts';
+import {
   classifySolanaRpcError,
   containsForbiddenSecretField,
   isValidSolanaPublicAddress,
+  validateMainnetRpcUrl,
 } from '../routes/solana.ts';
 
 function hexToBytes(hex: string): Uint8Array {
@@ -277,5 +286,172 @@ describe('Solana Verification Classification & Zero-Trust Backend Guards', () =>
     assert.equal(containsForbiddenSecretField({ nested: { wallet: { passphrase: 'secret' } } }), true);
     assert.equal(containsForbiddenSecretField({ items: [{ seed: 'abc' }] }), true);
     assert.equal(containsForbiddenSecretField({ address: 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk' }), false);
+  });
+});
+
+describe('Solana Mainnet Balance Detector — Exact Math, Multi-Tag Classification & RPC Security', () => {
+  it('converts lamports to SOL with exact BigInt precision (zero floating-point drift)', () => {
+    assert.equal(formatLamportsToSolExact('0'), '0');
+    assert.equal(formatLamportsToSolExact('1'), '0.000000001');
+    assert.equal(formatLamportsToSolExact('2631872687'), '2.631872687');
+    assert.equal(formatLamportsToSolExact('1000000000000000001'), '1000000000.000000001');
+    assert.equal(formatSignedLamportsToSol(-5000n), '-0.000005');
+    assert.equal(formatSignedLamportsToSol(1500000000n), '1.5');
+    assert.equal(formatSignedLamportsToSol(0n), '0');
+  });
+
+  it('classifies addresses with non-mutually-exclusive tags (SOL + tokens coexist)', () => {
+    assert.deepEqual(
+      classifySolanaAddressTags({ balanceLamports: '2631872687', tokenCount: 3, transactionCount: 12 }),
+      ['POSITIVE_SOL', 'TOKENS_DETECTED'],
+    );
+    assert.deepEqual(
+      classifySolanaAddressTags({ balanceLamports: '1000', tokenCount: 0, transactionCount: 0 }),
+      ['POSITIVE_SOL'],
+    );
+    assert.deepEqual(
+      classifySolanaAddressTags({ balanceLamports: '0', tokenCount: 2, transactionCount: 5 }),
+      ['TOKENS_DETECTED'],
+    );
+    assert.deepEqual(
+      classifySolanaAddressTags({ balanceLamports: '0', tokenCount: 0, transactionCount: 7 }),
+      ['HISTORY_NO_BALANCE'],
+    );
+    assert.deepEqual(
+      classifySolanaAddressTags({ balanceLamports: '0', tokenCount: 0, transactionCount: 0 }),
+      ['NO_ACTIVITY'],
+    );
+    assert.deepEqual(
+      classifySolanaAddressTags({ balanceLamports: '1000', tokenCount: 1, transactionCount: 1, hasError: true }),
+      ['VERIFICATION_ERROR'],
+    );
+  });
+
+  it('computes exact BigInt portfolio totals across unique addresses and isolates RPC errors', () => {
+    const totals = computeSolanaPortfolioTotals([
+      {
+        address: 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk',
+        hasError: false,
+        balanceLamports: '2631872687',
+        tokenCount: 2,
+        transactionCount: 10,
+        fetchedAtUtc: '2026-12-28T10:00:00.000Z',
+      },
+      // Duplicate address — last entry wins, never double-counted
+      {
+        address: 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk',
+        hasError: false,
+        balanceLamports: '2631872687',
+        tokenCount: 2,
+        transactionCount: 10,
+        fetchedAtUtc: '2026-12-28T10:05:00.000Z',
+      },
+      {
+        address: 'GjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL',
+        hasError: false,
+        balanceLamports: '0',
+        tokenCount: 0,
+        transactionCount: 0,
+        fetchedAtUtc: '2026-12-28T10:01:00.000Z',
+      },
+      {
+        address: 'FTt72dUEL1X9pPs9V9q4Eh5ejKXEbPD6snaHSQAmnJGU',
+        hasError: false,
+        balanceLamports: '0',
+        tokenCount: 0,
+        transactionCount: 4,
+        fetchedAtUtc: '2026-12-28T10:02:00.000Z',
+      },
+      {
+        address: '11111111111111111111111111111111',
+        hasError: true,
+        balanceLamports: '999999999', // MUST be excluded on error
+        tokenCount: 5,
+        transactionCount: 9,
+        fetchedAtUtc: '2026-12-28T10:03:00.000Z',
+      },
+    ]);
+
+    assert.equal(totals.totalVerified, 4);
+    assert.equal(totals.withSol, 1);
+    assert.equal(totals.withTokens, 1);
+    assert.equal(totals.withHistory, 2);
+    assert.equal(totals.historyNoBalance, 1);
+    assert.equal(totals.noActivity, 1);
+    assert.equal(totals.errors, 1);
+    assert.equal(totals.totalLamports, 2631872687n);
+    assert.equal(totals.totalSolExact, '2.631872687');
+    assert.equal(totals.lastUpdatedUtc, '2026-12-28T10:05:00.000Z');
+  });
+
+  it('extracts and deduplicates valid Solana addresses while filtering TRON/BTC/garbage', () => {
+    const parsed = extractUniqueSolanaAddresses(`
+      HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk,
+      GjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL;
+      HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk
+      TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL
+      bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh
+      not-an-address
+    `);
+    assert.deepEqual(parsed.valid, [
+      'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk',
+      'GjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL',
+    ]);
+    assert.equal(parsed.invalid.length, 3);
+  });
+
+  it('interprets transaction SOL direction accurately (IN, OUT, NEUTRAL, UNKNOWN)', () => {
+    const target = 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk';
+    assert.deepEqual(
+      interpretTransactionDirection({
+        targetAddress: target,
+        accountKeys: ['other', { pubkey: target }],
+        preBalances: [1000, 500_000_000],
+        postBalances: [500, 750_000_000],
+      }),
+      { direction: 'IN', deltaLamports: 250_000_000n, deltaSol: '0.25' },
+    );
+    assert.deepEqual(
+      interpretTransactionDirection({
+        targetAddress: target,
+        accountKeys: [target, 'other'],
+        preBalances: [1_000_000_000, 0],
+        postBalances: [999_995_000, 0],
+      }),
+      { direction: 'OUT', deltaLamports: -5_000n, deltaSol: '-0.000005' },
+    );
+    assert.deepEqual(
+      interpretTransactionDirection({
+        targetAddress: target,
+        accountKeys: [target],
+        preBalances: [5000],
+        postBalances: [5000],
+      }),
+      { direction: 'NEUTRAL', deltaLamports: 0n, deltaSol: '0' },
+    );
+    assert.deepEqual(
+      interpretTransactionDirection({
+        targetAddress: target,
+        accountKeys: ['someoneElse'],
+        preBalances: [5000],
+        postBalances: [6000],
+      }),
+      { direction: 'UNKNOWN', deltaLamports: null, deltaSol: null },
+    );
+  });
+
+  it('enforces HTTPS Mainnet-only RPC validation and blocks Devnet, Testnet, and SSRF targets', () => {
+    assert.equal(validateMainnetRpcUrl('https://api.mainnet-beta.solana.com').ok, true);
+    assert.equal(validateMainnetRpcUrl('https://solana-rpc.publicnode.com').ok, true);
+    assert.equal(validateMainnetRpcUrl('http://api.mainnet-beta.solana.com').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://api.devnet.solana.com').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://api.testnet.solana.com').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://localhost:8899').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://127.0.0.1:8899').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://169.254.169.254/latest/meta-data').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://10.0.0.1/rpc').ok, false);
+    assert.equal(validateMainnetRpcUrl('https://192.168.1.10/rpc').ok, false);
+    assert.equal(validateMainnetRpcUrl('not a url').ok, false);
+    assert.equal(validateMainnetRpcUrl('').ok, false);
   });
 });
