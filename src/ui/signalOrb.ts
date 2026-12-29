@@ -82,6 +82,7 @@ export function createTriIndicatorOrb(options: {
   bullishCount?: number;
   bearishCount?: number;
   centerLabel?: string;
+  trendHeaderLabel?: string;
   compact?: boolean;
   existingCore?: HTMLElement;
 }): HTMLElement {
@@ -96,6 +97,9 @@ export function createTriIndicatorOrb(options: {
     }`,
   );
   row.setAttribute('data-orb-stance', options.loading ? 'LOADING' : options.stance);
+  if (options.trendHeaderLabel) {
+    row.setAttribute('data-market-trend', options.trendHeaderLabel);
+  }
 
   const leftWing = makeWingBadge({
     side: 'left',

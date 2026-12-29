@@ -50,7 +50,8 @@ export function computeRsiSeries(closes: number[], period = 14): Array<number | 
   }
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
-  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  out[period] =
+    avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
 
   for (let i = period + 1; i < closes.length; i++) {
     const diff = closes[i] - closes[i - 1];
@@ -58,7 +59,8 @@ export function computeRsiSeries(closes: number[], period = 14): Array<number | 
     const loss = diff < 0 ? -diff : 0;
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
-    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+    out[i] =
+      avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
   }
   return out;
 }
@@ -86,6 +88,34 @@ export function computeMacd(
     signal: lastSignal !== null ? round(lastSignal, 4) : null,
     histogram: lastSignal !== null ? round(lastLine - lastSignal, 4) : null,
   };
+}
+
+export function computeMacdHistogramSeries(
+  closes: number[],
+  fastPeriod = 12,
+  slowPeriod = 26,
+  signalPeriod = 9,
+): Array<number | null> {
+  const out: Array<number | null> = new Array(closes.length).fill(null);
+  const fast = computeEmaSeries(closes, fastPeriod);
+  const slow = computeEmaSeries(closes, slowPeriod);
+  const macdIndices: number[] = [];
+  const macdValues: number[] = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (fast[i] !== null && slow[i] !== null) {
+      macdIndices.push(i);
+      macdValues.push((fast[i] as number) - (slow[i] as number));
+    }
+  }
+  if (macdValues.length === 0) return out;
+  const signalSeries = computeEmaSeries(macdValues, signalPeriod);
+  for (let k = 0; k < macdValues.length; k++) {
+    const sig = signalSeries[k];
+    if (sig !== null) {
+      out[macdIndices[k]] = round(macdValues[k] - sig, 4);
+    }
+  }
+  return out;
 }
 
 export function computeAtrSeries(candles: OhlcCandle[], period = 14): Array<number | null> {

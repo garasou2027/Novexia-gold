@@ -23,6 +23,19 @@ import {
   type TrendBias,
   type XauusdAnalysisResult,
 } from '../../src/xauusd/analysisTypes.ts';
+import {
+  buildCountertrendLabel,
+  classifyFiveLevelTrend,
+  formatFreshnessAge,
+  formatMarketTrendLabel,
+  isCountertrendSignal,
+  trendLevelToStance,
+  validateSignalAgainstLivePrice,
+  type DetectedPattern,
+  type MarketTrendLevel,
+  type SignalExplanation,
+  type TradingSignalAction,
+} from '../../src/markets/signalConsistency.ts';
 import { formatDualTimestamp } from '../../src/xauusd/timeframes.ts';
 import { buildAlternativeScenarios } from './scenarios.ts';
 import { buildWaitWatchPlan } from './watchPlan.ts';
@@ -54,6 +67,10 @@ export interface DecisionInput {
   validation: ValidationReport;
   mtfDetails: TimeframeAnalysis[];
   dominantTrend: TrendBias;
+  dominantTrendLevel?: MarketTrendLevel;
+  mtfPatterns?: DetectedPattern[];
+  lastCompletedCandleUtc?: string | null;
+  dataAgeSec?: number | null;
   sessions: SessionSummary[];
   supports: PriceZone[];
   resistances: PriceZone[];
@@ -194,12 +211,94 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
   const priceDec = spec.decimals;
   const minRiskUnit = 10 ** (-priceDec);
 
+  // Derive 5-level MARKET TREND from HTF-weighted input (or map legacy 3-level input cleanly)
+  const marketTrend: MarketTrendLevel =
+    input.dominantTrendLevel ??
+    (() => {
+      let s = 0;
+      const weights: Partial<Record<Timeframe, number>> = { D1: 3, H4: 3, H1: 2, M30: 1 };
+      for (const tf of input.mtfDetails) {
+        const w = weights[tf.timeframe] ?? 0;
+        if (tf.direction === 'BULLISH') s += w;
+        else if (tf.direction === 'BEARISH') s -= w;
+      }
+      if (input.dominantTrend === 'BULLISH' && s < 3) return 'BULLISH';
+      if (input.dominantTrend === 'BEARISH' && s > -3) return 'BEARISH';
+      if (input.dominantTrend === 'NEUTRAL' && Math.abs(s) <= 3) return 'NEUTRAL';
+      return classifyFiveLevelTrend(s, 7, 3);
+    })();
+  const marketTrendLabel = formatMarketTrendLabel(marketTrend, 'en');
+  const htfStance = trendLevelToStance(marketTrend);
+  const lastCompletedCandleUtc =
+    input.lastCompletedCandleUtc ?? primaryTf?.lastCompletedCandleUtc ?? input.marketTimestampUtc ?? null;
+  const dataAgeSec = input.dataAgeSec ?? null;
+  const analysisTimestampUtc = dualNow.utc;
+  const mtfPatterns: DetectedPattern[] =
+    input.mtfPatterns ?? input.mtfDetails.flatMap((d) => d.detectedPatterns ?? []);
+
+  const economicEventNote = input.newsRisk.blockNewSetups
+    ? `HIGH-IMPACT NEWS BLACKOUT active (${input.newsRisk.potentialRisks[0] ?? 'FOMC/CPI/PCE/NFP window'}).`
+    : input.newsRisk.level === 'ELEVATED'
+      ? `Elevated macro event risk (${input.newsRisk.potentialRisks[0] ?? 'watch upcoming economic releases'}).`
+      : input.newsRisk.level === 'UNKNOWN'
+        ? 'Economic news calendar unconfigured — verify major USD/Gold releases manually.'
+        : 'No high-impact economic blackout active.';
+
+  const dataFreshnessNote = `${input.dataStatus} · Last closed candle: ${lastCompletedCandleUtc ?? 'unavailable'} (${formatFreshnessAge(dataAgeSec)}) · Analyzed: ${analysisTimestampUtc}`;
+
+  const buildExplanation = (opts: {
+    tradingSignal: TradingSignalAction;
+    summary: string;
+    evidence: string[];
+    contradictions: string[];
+    isCountertrend: boolean;
+    countertrendReason: string | null;
+    invalidationLevel: number | null;
+    invalidationText: string | null;
+    livePriceValidated: boolean;
+  }): SignalExplanation => ({
+    summary: opts.summary,
+    marketTrend,
+    marketTrendLabel,
+    tradingSignal: opts.tradingSignal,
+    isCountertrend: opts.isCountertrend,
+    countertrendLabel: opts.isCountertrend && opts.tradingSignal !== 'WAIT'
+      ? buildCountertrendLabel(opts.tradingSignal, marketTrend)
+      : null,
+    countertrendReason: opts.countertrendReason,
+    confirmations: opts.evidence,
+    contradictions: opts.contradictions,
+    invalidationLevel: opts.invalidationLevel,
+    invalidationText: opts.invalidationText,
+    economicEventNote,
+    dataFreshnessNote,
+    marketDataAgeSec: dataAgeSec,
+    lastCompletedCandleUtc,
+    analysisTimestampUtc,
+    livePriceValidated: opts.livePriceValidated,
+    detectedPatterns: mtfPatterns.slice(0, 12),
+  });
+
   const buildNoTrade = (
     setupType: string,
     evidence: string[],
     contradictions: string[],
     confluence = emptyConfluence(),
   ): XauusdAnalysisResult => {
+    const summary =
+      contradictions[0] ??
+      `WAIT — market trend is ${marketTrendLabel} but no validated trade setup is confirmed on ${input.timeframe}.`;
+    const waitPlan = buildWaitWatchPlan({
+      marketPrice: input.marketPrice,
+      atr: primaryTf?.indicators?.volatility.atr14 ?? null,
+      timeframe: input.timeframe,
+      dominantTrend: input.dominantTrend,
+      supports: input.supports,
+      resistances: input.resistances,
+      contradictions,
+      newsRisk: input.newsRisk,
+      nowMs,
+    });
     const partial: Omit<XauusdAnalysisResult, 'coherence_check'> = {
       snapshotId,
       immutable: true,
@@ -249,16 +348,26 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
         contradictions,
         newsRisk: input.newsRisk,
       }),
-      wait_plan: buildWaitWatchPlan({
-        marketPrice: input.marketPrice,
-        atr: primaryTf?.indicators?.volatility.atr14 ?? null,
-        timeframe: input.timeframe,
-        dominantTrend: input.dominantTrend,
-        supports: input.supports,
-        resistances: input.resistances,
+      wait_plan: waitPlan,
+      market_trend: marketTrend,
+      market_trend_label: marketTrendLabel,
+      trading_signal: 'WAIT',
+      is_countertrend: false,
+      countertrend_label: null,
+      last_completed_candle_utc: lastCompletedCandleUtc,
+      analysis_timestamp_utc: analysisTimestampUtc,
+      data_age_sec: dataAgeSec,
+      mtf_patterns: mtfPatterns.slice(0, 12),
+      signal_explanation: buildExplanation({
+        tradingSignal: 'WAIT',
+        summary,
+        evidence,
         contradictions,
-        newsRisk: input.newsRisk,
-        nowMs,
+        isCountertrend: false,
+        countertrendReason: null,
+        invalidationLevel: waitPlan?.watchPrice ?? null,
+        invalidationText: waitPlan?.exactCondition ?? null,
+        livePriceValidated: !['STALE', 'ERROR', 'DATA FEED NOT CONFIGURED'].includes(input.dataStatus),
       }),
     };
     const coherence_check = runCoherenceCheck(partial);
@@ -333,6 +442,18 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     );
   }
 
+  // Gate 4: Extreme volatility whipsaw protection (ATR > 2.2× baseline)
+  const atrRatio = primaryTf.indicators.volatility.atrRatio;
+  if (atrRatio !== null && atrRatio >= 2.2) {
+    return buildNoTrade(
+      'EXTREME_VOLATILITY_BLOCKED',
+      [],
+      [
+        `Extreme volatility regime detected (ATR ratio ${atrRatio.toFixed(2)}× baseline) — whipsaw risk too high. WAIT for normalization.`,
+      ],
+    );
+  }
+
   const evidence: string[] = [];
   const contradictions: string[] = [];
 
@@ -365,11 +486,32 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     );
   }
 
+  // Detect pattern-based warnings/confirmations (divergence, sweeps, exhaustion)
+  const bearDivergence = mtfPatterns.some(
+    (p) => p.timeframe === input.timeframe && p.kind === 'MOMENTUM_DIVERGENCE_BEARISH',
+  );
+  const bullDivergence = mtfPatterns.some(
+    (p) => p.timeframe === input.timeframe && p.kind === 'MOMENTUM_DIVERGENCE_BULLISH',
+  );
+  const exhaustionWarn = mtfPatterns.find(
+    (p) => p.timeframe === input.timeframe && p.kind === 'TREND_EXHAUSTION',
+  );
+  if (exhaustionWarn) {
+    contradictions.push(exhaustionWarn.detail);
+  }
+
   // Determine candidate direction
   let candidate: SignalDirection = 'NO TRADE';
   let setupType = 'TREND_CONTINUATION';
+  let countertrendReason: string | null = null;
+  const htfOppositeConflict = htfBiases.includes('BULLISH') && htfBiases.includes('BEARISH');
 
-  if (htfBullish) {
+  if (htfOppositeConflict) {
+    contradictions.push(
+      `WAIT — higher timeframes conflict directly (D1:${baseTrend.d1}, H4:${baseTrend.h4}, H1:${baseTrend.h1}).`,
+    );
+    candidate = 'NO TRADE';
+  } else if (htfBullish) {
     evidence.push(`Higher-timeframe alignment BULLISH (D1:${baseTrend.d1}, H4:${baseTrend.h4}, H1:${baseTrend.h1}).`);
     if (primaryTf.direction === 'BEARISH' && !confirmedBullReversal && !confirmedBearReversal) {
       contradictions.push(
@@ -384,7 +526,8 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     ) {
       candidate = 'SELL';
       setupType = 'COUNTER_TREND_CONFIRMED_REVERSAL';
-      contradictions.push('Counter-trend SELL requires strict risk management against bullish H4/H1 bias.');
+      countertrendReason = `Confirmed bearish reversal (CHoCH/MSS${bearDivergence ? ' + bearish RSI divergence' : ''}) with bearish momentum and closed M5 bearish structure against ${marketTrendLabel} higher-timeframe trend.`;
+      contradictions.push(`COUNTERTREND SELL – HIGHER-TIMEFRAME TREND ${htfStance}: strict risk management required.`);
     } else if (confirmedBearReversal) {
       contradictions.push(
         'Bearish structural break detected, waiting for closed M5 momentum and structure confirmation before SELL.',
@@ -411,7 +554,8 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     ) {
       candidate = 'BUY';
       setupType = 'COUNTER_TREND_CONFIRMED_REVERSAL';
-      contradictions.push('Counter-trend BUY requires strict risk management against bearish H4/H1 bias.');
+      countertrendReason = `Confirmed bullish reversal (CHoCH/MSS${bullDivergence ? ' + bullish RSI divergence' : ''}) with bullish momentum and closed M5 bullish structure against ${marketTrendLabel} higher-timeframe trend.`;
+      contradictions.push(`COUNTERTREND BUY – HIGHER-TIMEFRAME TREND ${htfStance}: strict risk management required.`);
     } else if (confirmedBullReversal) {
       contradictions.push(
         'Bullish structural break detected, waiting for closed M5 momentum and structure confirmation before BUY.',
@@ -424,15 +568,39 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
       candidate = 'SELL';
     }
   } else {
-    // Mixed HTF bias (contradictions already flagged above for Case H)
+    // Mixed HTF bias (zero opposite HTF conflict here; e.g. D1/H4 neutral or single HTF set)
     if (primaryTf.structureBias === 'BULLISH' && primaryTf.momentum === 'BULLISH' && m5?.direction !== 'BEARISH') {
-      candidate = 'BUY';
-      setupType = 'RANGE_OR_MIXED_STRUCTURE_LONG';
-      contradictions.push('Higher timeframes are mixed/neutral; reduced trend confluence.');
+      if (htfStance === 'BEARISH') {
+        if (confirmedBullReversal && m5?.direction === 'BULLISH' && m5?.structureBias === 'BULLISH') {
+          candidate = 'BUY';
+          setupType = 'COUNTER_TREND_CONFIRMED_REVERSAL';
+          countertrendReason = `Validated countertrend reversal BUY on ${input.timeframe} with closed M5 bullish structure against ${marketTrendLabel} dominant trend.`;
+          contradictions.push(`COUNTERTREND BUY – HIGHER-TIMEFRAME TREND BEARISH: reduced trend confluence.`);
+        } else {
+          contradictions.push(`Primary TF bullish bounce contradicts ${marketTrendLabel} dominant trend without confirmed reversal — WAIT.`);
+          candidate = 'NO TRADE';
+        }
+      } else {
+        candidate = 'BUY';
+        setupType = 'RANGE_OR_MIXED_STRUCTURE_LONG';
+        contradictions.push('Higher timeframes are mixed/neutral; reduced trend confluence.');
+      }
     } else if (primaryTf.structureBias === 'BEARISH' && primaryTf.momentum === 'BEARISH' && m5?.direction !== 'BULLISH') {
-      candidate = 'SELL';
-      setupType = 'RANGE_OR_MIXED_STRUCTURE_SHORT';
-      contradictions.push('Higher timeframes are mixed/neutral; reduced trend confluence.');
+      if (htfStance === 'BULLISH') {
+        if (confirmedBearReversal && m5?.direction === 'BEARISH' && m5?.structureBias === 'BEARISH') {
+          candidate = 'SELL';
+          setupType = 'COUNTER_TREND_CONFIRMED_REVERSAL';
+          countertrendReason = `Validated countertrend reversal SELL on ${input.timeframe} with closed M5 bearish structure against ${marketTrendLabel} dominant trend.`;
+          contradictions.push(`COUNTERTREND SELL – HIGHER-TIMEFRAME TREND BULLISH: reduced trend confluence.`);
+        } else {
+          contradictions.push(`Primary TF bearish pullback contradicts ${marketTrendLabel} dominant trend without confirmed reversal — WAIT.`);
+          candidate = 'NO TRADE';
+        }
+      } else {
+        candidate = 'SELL';
+        setupType = 'RANGE_OR_MIXED_STRUCTURE_SHORT';
+        contradictions.push('Higher timeframes are mixed/neutral; reduced trend confluence.');
+      }
     } else {
       contradictions.push('No coherent directional alignment across D1/H4/H1/M15.');
     }
@@ -627,8 +795,35 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     );
   }
 
+  const liveCheck = validateSignalAgainstLivePrice({
+    signal: candidate,
+    entryPrice: indicativeEntry,
+    stopLoss,
+    takeProfit1: tp1,
+    currentPrice: price,
+    atr,
+  });
+  if (!liveCheck.valid) {
+    return buildNoTrade(
+      'LIVE_PRICE_INVALIDATED',
+      evidence,
+      [...contradictions, liveCheck.reason ?? 'Signal invalidated at current live price.'],
+      confluence,
+    );
+  }
+
+  const countertrendActive = isCountertrendSignal(candidate, marketTrend);
+  const ctLabel = countertrendActive ? buildCountertrendLabel(candidate, marketTrend) : null;
   const expiryDual = formatDualTimestamp(nowMs + cfg.signalValidityMinutes * 60_000);
   const atrDec = Math.max(3, priceDec + 1);
+  const invalidationText =
+    candidate === 'BUY'
+      ? `Invalidated if closed candle settles below ${stopLoss} or price rallies beyond ${round(entryHigh + atr * 0.5, priceDec)} before trigger.`
+      : `Invalidated if closed candle settles above ${stopLoss} or price drops below ${round(entryLow - atr * 0.5, priceDec)} before trigger.`;
+  const summary = countertrendActive
+    ? `${ctLabel}. ${countertrendReason ?? 'Validated structural reversal with momentum & M5 confirmation.'}`
+    : `${candidate} validated on ${input.timeframe} aligned with ${marketTrendLabel} trend (coherence ${confluence.total}/100, R:R 1:${rr2}).`;
+
   const partial: Omit<XauusdAnalysisResult, 'coherence_check'> = {
     snapshotId,
     immutable: true,
@@ -668,10 +863,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     evidence,
     contradictions,
     news_risk: input.newsRisk,
-    invalidation:
-      candidate === 'BUY'
-        ? `Invalidated if closed candle settles below ${stopLoss} or price rallies beyond ${round(entryHigh + atr * 0.5, priceDec)} before trigger.`
-        : `Invalidated if closed candle settles above ${stopLoss} or price drops below ${round(entryLow - atr * 0.5, priceDec)} before trigger.`,
+    invalidation: invalidationText,
     expiry: `${expiryDual.utc} / ${expiryDual.algiers}`,
     ai_explanation:
       input.aiExplanation ??
@@ -685,6 +877,26 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
       resistances: input.resistances,
       contradictions,
       newsRisk: input.newsRisk,
+    }),
+    market_trend: marketTrend,
+    market_trend_label: marketTrendLabel,
+    trading_signal: candidate,
+    is_countertrend: countertrendActive,
+    countertrend_label: ctLabel,
+    last_completed_candle_utc: lastCompletedCandleUtc,
+    analysis_timestamp_utc: analysisTimestampUtc,
+    data_age_sec: dataAgeSec,
+    mtf_patterns: mtfPatterns.slice(0, 12),
+    signal_explanation: buildExplanation({
+      tradingSignal: candidate,
+      summary,
+      evidence,
+      contradictions,
+      isCountertrend: countertrendActive,
+      countertrendReason,
+      invalidationLevel: stopLoss,
+      invalidationText,
+      livePriceValidated: true,
     }),
   };
 

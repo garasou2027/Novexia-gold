@@ -881,6 +881,10 @@ export class NovexiaTerminalApp {
   private async changeTimeframe(tf: Timeframe): Promise<void> {
     this.timeframe = tf;
     this.hoveredCandle = null;
+    if (this.analysisData && this.analysisData.timeframe !== tf) {
+      this.analysisData = null;
+      this.watchEval = null;
+    }
     try {
       const candles = await xauusdApi.getCandles(tf, 120, false);
       this.candlesData = candles;
@@ -1478,21 +1482,26 @@ export class NovexiaTerminalApp {
     this.renderOhlcSummary();
 
     const rightHints = el('div', 'flex flex-wrap items-center gap-2');
-    if (this.analysisData) {
-      const d = this.analysisData.direction;
-      const sigTxt =
-        d === 'BUY'
+    const matchedAnalysis =
+      this.analysisData && this.analysisData.timeframe === this.timeframe ? this.analysisData : null;
+    if (matchedAnalysis) {
+      const d = matchedAnalysis.direction;
+      const sigTxt = matchedAnalysis.is_countertrend && matchedAnalysis.countertrend_label
+        ? `${d} (CT)`
+        : d === 'BUY'
           ? `BUY ${signalExpired ? 'EXPIRÉ' : 'ACTIF'}`
           : d === 'SELL'
             ? `SELL ${signalExpired ? 'EXPIRÉ' : 'ACTIF'}`
-            : `PATIENTER ${signalExpired ? '(EXPIRÉ)' : '(VEILLE)'}`;
+            : `WAIT ${signalExpired ? '(EXPIRÉ)' : '(VEILLE)'}`;
       const sigCls = signalExpired
         ? 'text-[#98A2B3] border-white/[0.12] bg-white/[0.04]'
-        : d === 'BUY'
-          ? 'text-[#34D399] border-[#10B981]/40 bg-[#10B981]/10'
-          : d === 'SELL'
-            ? 'text-[#F87171] border-[#EF4444]/40 bg-[#EF4444]/10'
-            : 'text-[#FCD34D] border-[#F59E0B]/40 bg-[#F59E0B]/10';
+        : matchedAnalysis.is_countertrend
+          ? 'text-[#FCD34D] border-[#F59E0B]/50 bg-[#F59E0B]/15'
+          : d === 'BUY'
+            ? 'text-[#34D399] border-[#10B981]/40 bg-[#10B981]/10'
+            : d === 'SELL'
+              ? 'text-[#F87171] border-[#EF4444]/40 bg-[#EF4444]/10'
+              : 'text-[#FCD34D] border-[#F59E0B]/40 bg-[#F59E0B]/10';
       rightHints.appendChild(el('span', `px-2 py-0.5 rounded border text-[10px] font-semibold ${sigCls}`, sigTxt));
     }
     this.chartLiveBadgeEl = el(
@@ -1636,15 +1645,23 @@ export class NovexiaTerminalApp {
     // Synchronized Signal / Watch Level card
     const mtfCard = el('section', 'bg-[#11161F] border border-[#D4AF37]/25 rounded-xl p-4');
     mtfCard.append(el('h2', 'font-[Manrope] text-sm font-semibold text-[#F0D98A] mb-2', 'CRYPTOSCAN IA SIGNAL TRADING Generator'));
-    if (this.analysisData) {
-      const a = this.analysisData;
-      const badgeColor =
-        a.direction === 'BUY' ? 'text-[#34D399]' : a.direction === 'SELL' ? 'text-[#F87171]' : 'text-[#F59E0B]';
+    if (matchedAnalysis) {
+      const a = matchedAnalysis;
+      const badgeColor = a.is_countertrend
+        ? 'text-[#FCD34D]'
+        : a.direction === 'BUY' ? 'text-[#34D399]' : a.direction === 'SELL' ? 'text-[#F87171]' : 'text-[#F59E0B]';
+      if (a.market_trend_label) {
+        mtfCard.append(
+          el('div', 'text-[10px] font-mono uppercase tracking-wider text-[#98A2B3]', `Market Trend: ${a.market_trend_label.toUpperCase()}`),
+        );
+      }
       mtfCard.append(
         el(
           'div',
           `font-[Manrope] text-lg font-extrabold ${badgeColor}`,
-          a.direction === 'NO TRADE' ? 'PATIENTER' : `${a.direction} (${signalExpired ? 'EXPIRÉ' : 'ACTIF'})`,
+          a.is_countertrend && a.countertrend_label
+            ? a.countertrend_label
+            : a.direction === 'NO TRADE' ? 'WAIT' : `${a.direction} (${signalExpired ? 'EXPIRÉ' : 'ACTIF'})`,
         ),
       );
       if (a.direction === 'NO TRADE' && a.wait_plan?.watchPrice !== null && a.wait_plan?.watchPrice !== undefined) {
@@ -1658,7 +1675,7 @@ export class NovexiaTerminalApp {
         );
       }
     } else {
-      mtfCard.append(el('p', 'text-xs text-[#98A2B3] mb-3', 'Lancez le générateur 15 étapes pour afficher les niveaux BUY / SELL / PATIENTER sur le graphique.'));
+      mtfCard.append(el('p', 'text-xs text-[#98A2B3] mb-3', 'Lancez le générateur 15 étapes pour afficher les niveaux BUY / SELL / WAIT sur le graphique.'));
     }
     const goAnalyzeBtn = el(
       'button',

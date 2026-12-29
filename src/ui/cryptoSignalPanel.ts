@@ -25,7 +25,14 @@ import { CryptoMarketStore, type HonestLiveState } from '../services/marketStore
 import { NetworkRequestError } from '../config/apiConfig.ts';
 import { formatCryptoPrice, formatQuoteVolume } from './assetSelector.ts';
 import { el } from './dom.ts';
+import { renderSignalExplanationCard } from './signalExplanationCard.ts';
 import { createTriIndicatorOrb } from './signalOrb.ts';
+import {
+  formatMarketTrendLabel,
+  isSnapshotMatchingContext,
+  trendLevelToStance,
+  type MarketTrendLevel,
+} from '../markets/signalConsistency.ts';
 
 function computeEmaPoints(candles: BinanceCandleDto[], period: number): Array<{ time: UTCTimestamp; value: number }> {
   if (candles.length < period) return [];
@@ -519,25 +526,41 @@ export class CryptoSignalPanelController {
     }
   }
 
+  private getMatchingSignal(): BinanceSignalResultDto | null {
+    if (!this.signal) return null;
+    return isSnapshotMatchingContext({
+      snapshotSymbol: this.signal.symbol,
+      activeSymbol: this.symbol,
+      snapshotTimeframe: this.signal.timeframe,
+      activeTimeframe: this.timeframe,
+    })
+      ? this.signal
+      : null;
+  }
+
   private renderOrb(): void {
     if (!this.orbHostEl) return;
     this.orbHostEl.replaceChildren();
-    const stance =
-      this.signal?.signal === 'BUY'
+    const s = this.getMatchingSignal();
+    const trendLevel: MarketTrendLevel =
+      s?.marketTrend ??
+      (s?.trendDirection === 'BULLISH'
         ? 'BULLISH'
-        : this.signal?.signal === 'SELL'
+        : s?.trendDirection === 'BEARISH'
           ? 'BEARISH'
-          : 'NEUTRAL';
+          : 'NEUTRAL');
+    const stance = trendLevelToStance(trendLevel);
     this.orbHostEl.append(
       createTriIndicatorOrb({
         stance,
+        trendHeaderLabel: formatMarketTrendLabel(trendLevel, 'en'),
         symbol: this.pair?.baseAsset ?? this.symbol,
         priceText: this.livePrice ? `$${formatCryptoPrice(this.livePrice, this.klines?.decimals ?? this.pair?.decimals)}` : '—',
         timeframe: this.timeframe,
         loading: this.generating,
-        bullishCount: this.signal?.bullishScore,
-        bearishCount: this.signal?.bearishScore,
-        centerLabel: this.signal ? this.signal.signal : 'READY',
+        bullishCount: s?.bullishScore,
+        bearishCount: s?.bearishScore,
+        centerLabel: s ? s.signal : 'READY',
         compact: true,
       }),
     );
@@ -746,7 +769,7 @@ export class CryptoSignalPanelController {
       this.signalHostEl.append(box);
     }
 
-    const s = this.signal;
+    const s = this.getMatchingSignal();
     if (!s) {
       const empty = el(
         'div',
@@ -786,14 +809,21 @@ export class CryptoSignalPanelController {
     const card = el('div', `rounded-2xl border ${tone.border} bg-gradient-to-br ${tone.bg} p-4 sm:p-5 space-y-4 shadow-xl`);
     card.setAttribute('data-testid', 'crypto-signal-result');
 
-    // Top summary row
+    // Top summary row — separated signal & market trend
     const top = el('div', 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3');
     const leftTop = el('div', 'flex flex-wrap items-center gap-3');
+    const signalBadgeText = s.isCountertrend && s.countertrendLabel ? s.countertrendLabel : s.signal;
     leftTop.append(
-      el('span', `px-4 py-1.5 rounded-xl border text-base font-extrabold tracking-widest ${tone.pill}`, s.signal),
-      el('div', '', `${s.symbol} · ${s.timeframe} → Confirm ${s.confirmationTimeframe}`),
+      el(
+        'span',
+        `px-4 py-1.5 rounded-xl border text-sm sm:text-base font-extrabold tracking-wide ${
+          s.isCountertrend ? 'bg-[#F59E0B]/20 text-[#FCD34D] border-[#F59E0B]/50' : tone.pill
+        }`,
+        signalBadgeText,
+      ),
+      el('div', 'text-xs text-[#CBD5E1] font-mono', `${s.symbol} · ${s.timeframe} → Confirm ${s.confirmationTimeframe}`),
     );
-    const rightTop = el('div', 'flex flex-wrap items-center gap-3 text-xs font-mono');
+    const rightTop = el('div', 'flex flex-wrap items-center gap-2 text-xs font-mono');
     rightTop.append(
       el('span', 'px-2.5 py-1 rounded-lg bg-white/5 text-[#CBD5E1]', `Confidence: ${s.confidenceScore}/100`),
       el('span', 'px-2.5 py-1 rounded-lg bg-white/5 text-[#94A3B8]', s.dataQuality),
@@ -821,35 +851,52 @@ export class CryptoSignalPanelController {
     );
     card.append(lvls);
 
-    // Context row
+    // Context row (explicitly labeled MARKET TREND separate from signal)
     const meta = el('div', 'grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs');
     meta.append(
-      makeLvl('Trend', s.trendLabel, s.trendDirection === 'BULLISH' ? 'text-[#4ADE80]' : s.trendDirection === 'BEARISH' ? 'text-[#FCA5A5]' : 'text-[#F3D98B]'),
+      makeLvl('Market Trend', s.marketTrendLabel ?? s.trendLabel, s.trendDirection === 'BULLISH' ? 'text-[#4ADE80]' : s.trendDirection === 'BEARISH' ? 'text-[#FCA5A5]' : 'text-[#F3D98B]'),
       makeLvl('Structure', s.marketStructure),
       makeLvl('Volatility', s.volatilityLabel),
       makeLvl('Momentum', s.momentumLabel),
     );
     card.append(meta);
 
-    // Technical Explanation
-    const expBox = el('div', 'rounded-xl border border-white/10 bg-[#07090D]/70 p-3.5 space-y-2');
-    expBox.append(
-      el('div', 'text-[10px] uppercase tracking-widest text-[#D4AF37] font-semibold', 'Technical Explanation'),
-      el('p', 'text-xs sm:text-sm text-[#E2E8F0] leading-relaxed', s.explanation),
-    );
-    if (s.evidence.length > 0) {
-      const ul = el('ul', 'list-disc list-inside space-y-1 text-[11px] text-[#94A3B8] pt-1');
-      for (const item of s.evidence) ul.append(el('li', '', item));
-      expBox.append(ul);
-    }
-    if (s.warnings.length > 0) {
-      const warn = el('div', 'pt-2 border-t border-white/5 space-y-1');
-      for (const w of s.warnings) {
-        warn.append(el('div', 'text-[11px] text-[#FCD34D]', `⚠ ${w}`));
+    // Multi-Timeframe Matrix (M1..D1) when supplied
+    if (s.mtfSummary && s.mtfSummary.length > 0) {
+      const mtfRow = el('div', 'flex flex-wrap items-center gap-1.5');
+      mtfRow.append(el('span', 'text-[10px] font-mono uppercase tracking-wider text-[#64748B] mr-1', 'MTF:'));
+      for (const m of s.mtfSummary) {
+        const cls = !m.available
+          ? 'border-white/10 bg-white/[0.02] text-[#64748B]'
+          : m.trendDirection === 'BULLISH'
+            ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#4ADE80]'
+            : m.trendDirection === 'BEARISH'
+              ? 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
+              : 'border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#F3D98B]';
+        const pill = el(
+          'span',
+          `px-2 py-0.5 rounded border text-[10px] font-mono ${cls}`,
+          `${m.timeframe}: ${m.available ? m.trendLevel.replace('_', ' ') : 'N/A'}`,
+        );
+        mtfRow.append(pill);
       }
-      expBox.append(warn);
+      card.append(mtfRow);
     }
-    card.append(expBox);
+
+    // Technical Explanation & Volume validation note
+    if (s.volumeNote) {
+      card.append(
+        el(
+          'div',
+          `text-[11px] font-mono px-3 py-1.5 rounded-lg border ${
+            s.volumeAvailable
+              ? 'border-[#22C55E]/25 bg-[#22C55E]/5 text-[#6EE7B7]'
+              : 'border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FCD34D]'
+          }`,
+          s.volumeNote,
+        ),
+      );
+    }
 
     // Indicator Matrix
     const ind = s.indicators;
@@ -862,7 +909,7 @@ export class CryptoSignalPanelController {
       makeLvl('RSI 14', ind.rsi14 !== null ? ind.rsi14.toFixed(1) : '—'),
       makeLvl('MACD Hist', ind.macdHistogram !== null ? ind.macdHistogram.toFixed(Math.min(6, s.decimals + 1)) : '—'),
       makeLvl('ATR 14', ind.atr14 !== null ? `${formatCryptoPrice(ind.atr14, s.decimals)} (${ind.atrPercent?.toFixed(2) ?? '—'}%)` : '—'),
-      makeLvl('Volume Ratio', ind.volumeRatio !== null ? `${ind.volumeRatio.toFixed(2)}× avg20` : '—'),
+      makeLvl('Volume Ratio', ind.volumeRatio !== null ? `${ind.volumeRatio.toFixed(2)}× avg20` : 'Unavailable'),
     );
     card.append(indGrid);
 
@@ -892,11 +939,22 @@ export class CryptoSignalPanelController {
     // Dual timestamp + Educational Disclaimer
     const foot = el('div', 'pt-2 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[10px] text-[#64748B] font-mono');
     foot.append(
-      el('span', '', `UTC: ${s.generatedAtUtc} · Algiers: ${s.generatedAtAlgiers}`),
-      el('span', '', `${s.candleCount} real candles analyzed · Binance Spot`),
+      el('span', '', `Last closed candle: ${s.lastCompletedCandleUtc ?? '—'} · Analyzed: ${s.analysisTimestampUtc ?? s.generatedAtUtc}`),
+      el('span', '', `${s.candleCount} closed candles · Binance Spot`),
     );
     card.append(foot, el('p', 'text-[10px] text-[#64748B] italic', s.disclaimer));
 
     this.signalHostEl.append(card);
+
+    // Structured explanation directly below every crypto signal
+    if (s.signalExplanation) {
+      this.signalHostEl.append(
+        renderSignalExplanationCard(s.signalExplanation, {
+          symbol: s.symbol,
+          timeframe: s.timeframe,
+          priceDecimals: s.decimals,
+        }),
+      );
+    }
   }
 }

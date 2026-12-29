@@ -396,7 +396,12 @@ export class MarketsViewController {
         ),
       );
     } else {
-      const a = this.analysis;
+      const a =
+        this.analysis &&
+        this.analysis.symbol === inst.symbol &&
+        this.analysis.timeframe === this.timeframe
+          ? this.analysis
+          : null;
       const orbCard = el(
         'section',
         'relative overflow-hidden rounded-2xl border border-[#D4AF37]/25 bg-[#11161F] p-5 space-y-5',
@@ -429,6 +434,7 @@ export class MarketsViewController {
         if (supported) {
           btn.addEventListener('click', () => {
             this.timeframe = tf;
+            this.analysis = null;
             void this.loadSelectedAssetData();
           });
         }

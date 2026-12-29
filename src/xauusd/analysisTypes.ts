@@ -5,6 +5,12 @@ import type {
   NewsCategory,
   Timeframe,
 } from './types.ts';
+import type {
+  DetectedPattern,
+  MarketTrendLevel,
+  SignalExplanation,
+  TradingSignalAction,
+} from '../markets/signalConsistency.ts';
 
 export type SignalDirection = 'BUY' | 'SELL' | 'NO TRADE';
 export type TrendBias = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
@@ -260,6 +266,9 @@ export interface TimeframeAnalysis {
   lastReversal: string | null;
   indicators: IndicatorSnapshot | null;
   structure: MarketStructureReport | null;
+  trendLevel?: MarketTrendLevel;
+  lastCompletedCandleUtc?: string | null;
+  detectedPatterns?: DetectedPattern[];
 }
 
 export interface ConfluenceBreakdown {
@@ -401,6 +410,16 @@ export interface XauusdAnalysisResult {
   ai_explanation: AiAnalysisExplanation;
   alternative_scenarios?: AlternativeScenarios;
   wait_plan?: WaitWatchPlan | null;
+  market_trend?: MarketTrendLevel;
+  market_trend_label?: string;
+  trading_signal?: TradingSignalAction;
+  is_countertrend?: boolean;
+  countertrend_label?: string | null;
+  last_completed_candle_utc?: string | null;
+  analysis_timestamp_utc?: string;
+  data_age_sec?: number | null;
+  signal_explanation?: SignalExplanation;
+  mtf_patterns?: DetectedPattern[];
 }
 
 export interface WaitWatchPlan {

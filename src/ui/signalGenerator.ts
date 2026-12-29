@@ -1,7 +1,14 @@
 import type { FeedStatus, Timeframe } from '../xauusd/types.ts';
 import type { AnalysisProgressStep, XauusdAnalysisResult } from '../xauusd/analysisTypes.ts';
 import type { WatchEvaluation } from '../xauusd/liveSync.ts';
+import {
+  formatMarketTrendLabel,
+  isSnapshotMatchingContext,
+  trendLevelToStance,
+  type MarketTrendLevel,
+} from '../markets/signalConsistency.ts';
 import { el } from './dom.ts';
+import { renderSignalExplanationCard } from './signalExplanationCard.ts';
 import { createTriIndicatorOrb } from './signalOrb.ts';
 
 function fmt(v: number | null | undefined): string {
@@ -160,18 +167,27 @@ export function renderSignalGeneratorView(options: {
     ),
   );
 
-  // Center luminous numeric core
+  // Center luminous numeric core — strictly synced to matching timeframe snapshot
+  const matchingAnalysis =
+    options.analysis &&
+    isSnapshotMatchingContext({
+      snapshotTimeframe: options.analysis.timeframe,
+      activeTimeframe: options.timeframe,
+    })
+      ? options.analysis
+      : null;
+
   const core = el(
     'div',
     `relative z-10 w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-gradient-to-b from-[#131926] to-[#080B12] border flex flex-col items-center justify-center novexia-core-luminous ${
-      options.analysis?.direction === 'BUY'
+      matchingAnalysis?.direction === 'BUY'
         ? 'border-[#34D399]/75'
-        : options.analysis?.direction === 'SELL'
+        : matchingAnalysis?.direction === 'SELL'
           ? 'border-[#F87171]/75'
           : 'border-[#F0D98A]/65'
     }`,
   );
-  const verdict = options.analysis?.direction;
+  const verdict = matchingAnalysis?.direction;
   const coreLabel = options.analyzing
     ? `${pct}%`
     : verdict === 'BUY'
@@ -179,8 +195,8 @@ export function renderSignalGeneratorView(options: {
       : verdict === 'SELL'
         ? 'SELL'
         : verdict === 'NO TRADE'
-          ? 'PATIENTER'
-          : 'PRÊT';
+          ? 'WAIT'
+          : 'READY';
   const coreColor = options.analyzing
     ? 'text-[#F0D98A]'
     : verdict === 'BUY'
@@ -202,11 +218,19 @@ export function renderSignalGeneratorView(options: {
     el('span', 'text-[10px] font-mono text-[#6E788A] mt-0.5', options.timeframe),
   );
   radarWrap.appendChild(core);
-  const orbStance =
-    verdict === 'BUY' ? 'BULLISH' : verdict === 'SELL' ? 'BEARISH' : 'NEUTRAL';
+  // Orb wings reflect MARKET TREND (NOT trade signal!) to eliminate contradictory green/red confusion.
+  const trendLevel: MarketTrendLevel =
+    matchingAnalysis?.market_trend ??
+    (matchingAnalysis?.trend_analysis.dominant === 'BULLISH'
+      ? 'BULLISH'
+      : matchingAnalysis?.trend_analysis.dominant === 'BEARISH'
+        ? 'BEARISH'
+        : 'NEUTRAL');
+  const orbStance = trendLevelToStance(trendLevel);
   heroInner.appendChild(
     createTriIndicatorOrb({
       stance: orbStance,
+      trendHeaderLabel: formatMarketTrendLabel(trendLevel, 'en'),
       symbol: 'XAUUSD',
       loading: options.analyzing,
       existingCore: radarWrap,
@@ -342,9 +366,9 @@ export function renderSignalGeneratorView(options: {
   hero.appendChild(heroInner);
   wrap.appendChild(hero);
 
-  // ── Part C: Three Exclusive Result Cards (BUY / SELL / PATIENTER) ──
-  if (options.analysis) {
-    const a = options.analysis;
+  // ── Part C: Three Exclusive Result Cards (BUY / SELL / WAIT) + Full Explanation ──
+  if (matchingAnalysis) {
+    const a = matchingAnalysis;
     if (a.direction === 'BUY' || a.direction === 'SELL') {
       wrap.appendChild(renderDirectionalCard(a, options.signalExpired, options.onOpenChart));
     } else {
@@ -361,6 +385,22 @@ export function renderSignalGeneratorView(options: {
         ),
       );
     }
+    if (a.signal_explanation) {
+      wrap.appendChild(
+        renderSignalExplanationCard(a.signal_explanation, {
+          symbol: a.market_symbol || 'XAUUSD',
+          timeframe: a.timeframe,
+          priceDecimals: 2,
+        }),
+      );
+    }
+  } else if (options.analysis && options.analysis.timeframe !== options.timeframe) {
+    const notice = el(
+      'div',
+      'rounded-xl border border-[#F59E0B]/40 bg-[#17120A]/80 px-4 py-3 text-xs text-[#FCD34D] font-mono',
+      `Snapshot précédent ignoré : l’analyse affichée concernait ${options.analysis.timeframe} et non ${options.timeframe}. Lancez une nouvelle analyse pour ${options.timeframe}.`,
+    );
+    wrap.appendChild(notice);
   }
 
   // ── Part B: 15 Real Animated Backend Analysis Steps ────────────────
@@ -447,21 +487,29 @@ function renderDirectionalCard(
 
   const head = el('div', 'flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-white/[0.1]');
   const titleBox = el('div', '');
+  const titleText =
+    a.is_countertrend && a.countertrend_label
+      ? a.countertrend_label
+      : isBuy
+        ? 'BUY — SIGNAL HAUSSIER'
+        : 'SELL — SIGNAL BAISSIER';
   titleBox.append(
     el(
       'div',
       'text-[11px] font-mono uppercase tracking-widest text-[#98A2B3]',
-      `${expired ? 'SIGNAL EXPIRÉ' : 'SIGNAL ACTIF'} · XAUUSD · ${a.setup_type}`,
+      `${expired ? 'SIGNAL EXPIRÉ' : 'SIGNAL ACTIF'} · XAUUSD · ${a.setup_type}${a.market_trend_label ? ` · TREND: ${a.market_trend_label.toUpperCase()}` : ''}`,
     ),
     el(
       'h2',
-      `font-[Manrope] text-2xl sm:text-4xl font-extrabold mt-1 ${isBuy ? 'text-[#34D399]' : 'text-[#F87171]'}`,
-      isBuy ? 'BUY — SIGNAL HAUSSIER' : 'SELL — SIGNAL BAISSIER',
+      `font-[Manrope] text-2xl sm:text-3xl font-extrabold mt-1 ${
+        a.is_countertrend ? 'text-[#FCD34D]' : isBuy ? 'text-[#34D399]' : 'text-[#F87171]'
+      }`,
+      titleText,
     ),
     el(
       'div',
       'text-xs font-mono text-[#98A2B3] mt-1',
-      `Généré : ${a.market_timestamp_algiers ?? '—'} (${a.market_timestamp ?? '—'}) · Validité : ${a.expiry ?? '—'}`,
+      `Last closed candle: ${a.last_completed_candle_utc ?? a.market_timestamp ?? '—'} · Analyzed: ${a.analysis_timestamp_utc ?? a.market_timestamp_algiers ?? '—'} · Validité : ${a.expiry ?? '—'}`,
     ),
   );
 

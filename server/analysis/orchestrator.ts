@@ -103,7 +103,7 @@ export async function runFullXauusdAnalysis(options: {
       candlesByTf[tf] = { candles: [], status: 'DATA FEED NOT CONFIGURED', message: 'Fournisseur OHLC non configuré.' };
       return 'DATA FEED NOT CONFIGURED';
     }
-    const res = await registry.getCandles(tf, 120, false, symbol);
+    const res = await registry.getCandles(tf, 120, forceRefresh, symbol);
     candlesByTf[tf] = { candles: res.candles, status: res.status, message: res.message };
     return res.status;
   };
@@ -161,9 +161,13 @@ export async function runFullXauusdAnalysis(options: {
     formatTfDetail('M15', m15Status),
   );
 
-  // Step 7: Analyse M5
+  // Step 7: Analyse M5 (+ M30 & M1 for full 7-timeframe coverage)
   emit(7, 'ANALYSIS_M5', 'Analyse M5', 'running', 'Confirmation sur bougies M5 clôturées uniquement…');
-  const m5Status = await fetchTfIfNeeded('M5');
+  const [m5Status] = await Promise.all([
+    fetchTfIfNeeded('M5'),
+    fetchTfIfNeeded('M30'),
+    fetchTfIfNeeded('M1'),
+  ]);
   emit(
     7,
     'ANALYSIS_M5',
@@ -263,6 +267,14 @@ export async function runFullXauusdAnalysis(options: {
   } else if (priceResp.status === 'DATA DELAYED' || primaryCandlesResp.status === 'DATA DELAYED') {
     effectiveStatus = 'DATA DELAYED';
   }
+  const lastCompletedCandleUtc = primaryAnalysis?.lastCompletedCandleUtc ?? lastCandle?.timestampUtc ?? null;
+  const referenceTimestampMs = lastCompletedCandleUtc
+    ? Date.parse(lastCompletedCandleUtc)
+    : (priceResp.quote?.timestampMs ?? lastCandle?.timestampMs ?? NaN);
+  const dataAgeSec = Number.isFinite(referenceTimestampMs)
+    ? Math.max(0, Math.round((nowMs - referenceTimestampMs) / 1000))
+    : null;
+
   const baseResult = evaluateXauusdDecision({
     symbol,
     timeframe,
@@ -270,10 +282,14 @@ export async function runFullXauusdAnalysis(options: {
     marketPrice,
     marketTimestampUtc: priceResp.quote?.timestampUtc ?? lastCandle?.timestampUtc ?? null,
     marketTimestampAlgiers: priceResp.quote?.timestampAlgiers ?? lastCandle?.timestampAlgiers ?? null,
+    lastCompletedCandleUtc,
+    dataAgeSec,
     spread,
     validation,
     mtfDetails: mtf.details,
     dominantTrend: mtf.dominant,
+    dominantTrendLevel: mtf.dominantTrendLevel,
+    mtfPatterns: mtf.patterns,
     sessions,
     supports,
     resistances,

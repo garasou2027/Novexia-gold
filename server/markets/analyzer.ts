@@ -11,6 +11,10 @@ import type {
   MarketZoneDto,
 } from '../../src/markets/types.ts';
 import {
+  classifyFiveLevelTrend,
+  type MarketTrendLevel,
+} from '../../src/markets/signalConsistency.ts';
+import {
   computeAtrSeries,
   computeBollingerBands,
   computeEmaSeries,
@@ -234,7 +238,22 @@ export function analyzeMarketCandles(input: {
 }): MarketAnalysisResultDto {
   const nowMs = input.nowMs ?? Date.now();
   const analyzedAtUtc = new Date(nowMs).toISOString();
-  const clean = sanitizeCandles(input.candles);
+  const cleanRaw = sanitizeCandles(input.candles);
+  const tfDurationSec: Record<MarketTimeframe, number> = {
+    M1: 60,
+    M5: 300,
+    M15: 900,
+    H1: 3600,
+    H4: 14400,
+    D1: 86400,
+  };
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastRaw = cleanRaw.at(-1);
+  // Exclude still-forming trailing candle so trend matches closed-candle signal engines
+  const clean =
+    lastRaw && cleanRaw.length > 20 && nowSec - lastRaw.timeSec < tfDurationSec[input.timeframe]
+      ? cleanRaw.slice(0, -1)
+      : cleanRaw;
   const { symbol, displayName, category, provider, decimals } = input.instrument;
 
   if (clean.length < 20) {
@@ -391,22 +410,33 @@ export function analyzeMarketCandles(input: {
 
   const net = bullishFactors - bearishFactors;
   let stance: MarketStance = 'NEUTRAL';
+  let marketTrend: MarketTrendLevel = 'NEUTRAL';
   let trendLabel = 'NEUTRE';
 
   if (freshness.stale) {
     stance = 'NEUTRAL';
+    marketTrend = 'NEUTRAL';
     trendLabel = 'NEUTRE (Données périmées)';
     observations.unshift('Attention : la dernière bougie reçue est trop ancienne pour confirmer la direction en temps réel.');
-  } else if (net >= 2) {
-    stance = 'BULLISH';
-    trendLabel = net >= 4 ? 'HAUSSIER FORT' : 'HAUSSIER';
-  } else if (net <= -2) {
-    stance = 'BEARISH';
-    trendLabel = net <= -4 ? 'BAISSIER FORT' : 'BAISSIER';
   } else {
-    stance = 'NEUTRAL';
-    trendLabel = 'NEUTRE / CONSOLIDATION';
-    observations.push('Signaux techniques partagés : aucune dominance claire entre acheteurs et vendeurs.');
+    marketTrend = classifyFiveLevelTrend(net, 4, 2);
+    if (marketTrend === 'STRONG_BULLISH') {
+      stance = 'BULLISH';
+      trendLabel = 'HAUSSIER FORT';
+    } else if (marketTrend === 'BULLISH') {
+      stance = 'BULLISH';
+      trendLabel = 'HAUSSIER';
+    } else if (marketTrend === 'STRONG_BEARISH') {
+      stance = 'BEARISH';
+      trendLabel = 'BAISSIER FORT';
+    } else if (marketTrend === 'BEARISH') {
+      stance = 'BEARISH';
+      trendLabel = 'BAISSIER';
+    } else {
+      stance = 'NEUTRAL';
+      trendLabel = 'NEUTRE / CONSOLIDATION';
+      observations.push('Signaux techniques partagés : aucune dominance claire entre acheteurs et vendeurs.');
+    }
   }
 
   const vol = classifyVolatility(atrPercent, category);
@@ -452,6 +482,7 @@ export function analyzeMarketCandles(input: {
     currentPrice: roundTo(last.close, decimals),
     changePercent: computedChange !== null ? Math.round(computedChange * 100) / 100 : null,
     stance,
+    marketTrend,
     trendLabel,
     volatilityLevel: vol.level,
     volatilityLabel: vol.label,

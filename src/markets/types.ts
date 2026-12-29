@@ -93,6 +93,7 @@ export interface MarketAnalysisResultDto {
   currentPrice: number | null;
   changePercent: number | null;
   stance: MarketStance;
+  marketTrend?: 'STRONG_BULLISH' | 'BULLISH' | 'NEUTRAL' | 'BEARISH' | 'STRONG_BEARISH';
   trendLabel: string;
   volatilityLevel: MarketVolatilityLevel;
   volatilityLabel: string;

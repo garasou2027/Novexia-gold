@@ -274,17 +274,37 @@ export function createBinanceRouter(): {
       const primary = await binancePublicService.getKlines(symbol, tf, 250, false);
 
       let confirmationCandles = primary.candles;
+      let confirmationAvailable = confirmationTf === tf;
       if (confirmationTf !== tf) {
         try {
           const conf = await binancePublicService.getKlines(symbol, confirmationTf, 160, false);
           confirmationCandles = conf.candles;
+          confirmationAvailable = !conf.stale && conf.candles.filter((c) => c.closed).length >= 50;
         } catch (confErr) {
           logger.warn(
             'binance',
-            `Confirmation TF (${symbol} ${confirmationTf}) fetch fallback: ${confErr instanceof Error ? confErr.message : String(confErr)}`,
+            `Confirmation TF (${symbol} ${confirmationTf}) fetch failed: ${confErr instanceof Error ? confErr.message : String(confErr)}`,
           );
           confirmationCandles = [];
+          confirmationAvailable = false;
         }
+      }
+
+      const extraTfs: BinanceTimeframe[] = (['M15', 'H1', 'H4', 'D1'] as BinanceTimeframe[]).filter(
+        (extra) => extra !== tf && extra !== confirmationTf,
+      );
+      const extraSettled = await Promise.allSettled(
+        extraTfs.map(async (extraTf) => {
+          const r = await binancePublicService.getKlines(symbol, extraTf, 120, false);
+          return { tf: extraTf, candles: r.candles };
+        }),
+      );
+      const mtfCandles: Partial<Record<BinanceTimeframe, typeof primary.candles>> = {
+        [tf]: primary.candles,
+        ...(confirmationCandles.length > 0 ? { [confirmationTf]: confirmationCandles } : {}),
+      };
+      for (const s of extraSettled) {
+        if (s.status === 'fulfilled') mtfCandles[s.value.tf] = s.value.candles;
       }
 
       const signal = generateBinanceSignal({
@@ -294,6 +314,8 @@ export function createBinanceRouter(): {
         timeframe: tf,
         candles: primary.candles,
         confirmationCandles,
+        confirmationAvailable,
+        mtfCandles,
         marketPriceOverride: primary.ticker?.price ?? null,
         connectionState: primary.connectionState,
         stale: primary.stale,

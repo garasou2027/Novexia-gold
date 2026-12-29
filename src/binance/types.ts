@@ -1,3 +1,9 @@
+import type {
+  DetectedPattern,
+  MarketTrendLevel,
+  SignalExplanation,
+} from '../markets/signalConsistency.ts';
+
 export type BinanceTimeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1';
 
 export const BINANCE_TIMEFRAMES: readonly BinanceTimeframe[] = [
@@ -175,6 +181,15 @@ export interface BinanceSignalIndicatorsDto {
 
 export type BinanceSignalDirection = 'BUY' | 'SELL' | 'WAIT';
 
+export interface BinanceMtfSnapshotDto {
+  timeframe: BinanceTimeframe;
+  trendDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  trendLevel: MarketTrendLevel;
+  available: boolean;
+  candleCount: number;
+  lastCompletedCandleUtc: string | null;
+}
+
 export interface BinanceSignalResultDto {
   ok: boolean;
   symbol: string;
@@ -195,7 +210,20 @@ export interface BinanceSignalResultDto {
   riskRewardTp1: number | null;
   trendDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   trendLabel: string;
+  marketTrend?: MarketTrendLevel;
+  marketTrendLabel?: string;
+  isCountertrend?: boolean;
+  countertrendLabel?: string | null;
   confirmationTrend: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  confirmationAvailable?: boolean;
+  mtfSummary?: BinanceMtfSnapshotDto[];
+  volumeAvailable?: boolean;
+  volumeNote?: string;
+  lastCompletedCandleUtc?: string | null;
+  analysisTimestampUtc?: string;
+  dataAgeSec?: number | null;
+  detectedPatterns?: DetectedPattern[];
+  signalExplanation?: SignalExplanation;
   marketStructure: string;
   volatilityLevel: 'LOW' | 'MODERATE' | 'HIGH' | 'EXTREME' | 'UNKNOWN';
   volatilityLabel: string;
