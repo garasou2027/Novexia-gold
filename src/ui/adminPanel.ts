@@ -4,6 +4,7 @@ import { mountAdminUpdatesPanel } from './updateUi.ts';
 import { mountAdminMusicPanel } from './adminMusicPanel.ts';
 import { mountAdminVpsConfigPanel } from './adminVpsConfigPanel.ts';
 import { ImportedModulesPanel } from './importedModulesPanel.ts';
+import { mountAdminMiniWalletsPanel } from './miniWalletWidget.ts';
 import { DataExecutionCenterPanel } from '../dataExecution/DataExecutionCenterPanel.ts';
 import { QuantDashboardController } from './quantDashboard.ts';
 import { BTCAdminPanel } from '../btcRecovery/BTCAdminPanel.ts';
@@ -58,7 +59,7 @@ import {
   type WalletSettingDto,
 } from '../saas/types.ts';
 
-type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'music' | 'vpsConfig' | 'importedModules' | 'dataExecution' | 'app' | 'admob' | 'deletions' | 'audit';
+type AdminSubTab = 'stats' | 'users' | 'clientAds' | 'clientGold' | 'miniWallets' | 'clientQuotas' | 'payments' | 'wallets' | 'walletMonitor' | 'quant' | 'btcRecovery' | 'btcMining' | 'btcEarn' | 'updates' | 'music' | 'vpsConfig' | 'importedModules' | 'dataExecution' | 'app' | 'admob' | 'deletions' | 'audit';
 
 export function renderAdminClaimView(options: {
   onClaimed: (payload: AuthSessionPayload) => void;
@@ -591,6 +592,7 @@ export class AdminPanelController {
       { id: 'users', label: t('adm.tabUsers') },
       { id: 'clientAds', label: 'MANAGE CLIENT ADS' },
       { id: 'clientGold', label: 'CLIENT GOLD MANAGEMENT' },
+      { id: 'miniWallets', label: 'PORTEFEUILLES CLIENTS' },
       { id: 'clientQuotas', label: 'DAILY ATTEMPTS & QUOTAS' },
       { id: 'payments', label: t('adm.tabPayments'), badge: this.pendingManualCount },
       { id: 'wallets', label: t('adm.tabWallets') },
@@ -2718,6 +2720,10 @@ export class AdminPanelController {
       void mountAdminVpsConfigPanel(host, {
         onOpenAutoTrader: this.onOpenAutoTrader ?? undefined,
       });
+    } else if (this.subTab === 'miniWallets') {
+      const host = el('div', 'w-full');
+      wrap.appendChild(host);
+      mountAdminMiniWalletsPanel(host);
     } else if (this.subTab === 'dataExecution') {
       const host = el('div', 'w-full');
       wrap.appendChild(host);

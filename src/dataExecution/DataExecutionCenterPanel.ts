@@ -16,6 +16,8 @@ import {
   saveDataExecutionRecordToFirestore,
   type DataExecutionRecordDto,
 } from './dataExecutionStore.ts';
+import { LIVE_CONFIG_PRESETS } from './liveAppConfig.ts';
+import { loadPublicAppConfigFromFirestore } from '../services/firestoreSync.ts';
 
 const STATUS_BADGE_STYLES: Record<DataExecutionStatus, string> = {
   SAVED: 'border-[#D4AF37]/60 bg-[#D4AF37]/15 text-[#F0D98A]',
@@ -424,6 +426,74 @@ export class DataExecutionCenterPanel {
     );
     handlerDesc.setAttribute('data-role', 'handler-desc');
     body.appendChild(handlerDesc);
+
+    // Quick live app modification presets
+    const presetBar = el('div', 'flex flex-wrap items-center gap-2 rounded-xl border border-[#D4AF37]/25 bg-[#090C13] px-3 py-2.5');
+    presetBar.appendChild(
+      el('span', 'text-[10px] font-black uppercase tracking-[0.14em] text-[#D4AF37] mr-1', 'Modifs en direct :'),
+    );
+
+    const loadPreset = (label: string, titleStr: string, payload: unknown) => {
+      const btn = el(
+        'button',
+        'rounded-lg border border-[#D4AF37]/35 bg-black/70 px-2.5 py-1 text-[10px] font-bold text-[#F0D98A] hover:border-[#D4AF37] hover:bg-[#D4AF37]/15 transition cursor-pointer',
+        label,
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        this.title = titleStr;
+        this.selectedType = 'JSON';
+        this.selectedAction = 'APPLY_APP_CONFIG';
+        this.rawInput = JSON.stringify(payload, null, 2);
+        this.sourceFileName = '';
+        this.statusMessage = {
+          tone: 'ok',
+          text: `Modèle « ${label} » chargé. Modifiez les valeurs puis cliquez sur EXECUTE pour appliquer en direct.`,
+        };
+        this.render();
+      });
+      return btn;
+    };
+
+    const loadCurrentBtn = el(
+      'button',
+      'rounded-lg border border-emerald-400/45 bg-emerald-500/12 px-2.5 py-1 text-[10px] font-bold text-emerald-200 hover:bg-emerald-500/25 transition cursor-pointer',
+      '↓ Config actuelle (Firebase)',
+    );
+    loadCurrentBtn.type = 'button';
+    loadCurrentBtn.addEventListener('click', () => {
+      void (async () => {
+        const cfg = await loadPublicAppConfigFromFirestore(5000);
+        const editable = {
+          paymentsEnabled: cfg?.paymentsEnabled ?? true,
+          siteSettings: cfg?.siteSettings ?? {},
+          featureFlags: cfg?.featureFlags ?? {},
+          pageConfig: cfg?.pageConfig ?? {},
+          appSettings: cfg?.appSettings ?? {},
+        };
+        this.title = 'Config live Firebase';
+        this.selectedType = 'JSON';
+        this.selectedAction = 'APPLY_APP_CONFIG';
+        this.rawInput = JSON.stringify(editable, null, 2);
+        this.sourceFileName = '';
+        this.statusMessage = {
+          tone: 'ok',
+          text: 'Configuration live actuelle chargée depuis Firebase. Modifiez puis cliquez sur EXECUTE.',
+        };
+        this.render();
+      })();
+    });
+
+    presetBar.append(
+      loadCurrentBtn,
+      loadPreset('Annonce', 'Bannière d’annonce live', LIVE_CONFIG_PRESETS.announcement),
+      loadPreset('Modules / Noms', 'Visibilité & libellés des modules', LIVE_CONFIG_PRESETS.modules),
+      loadPreset('Thème / Titre', 'Couleurs & titre de l’application', LIVE_CONFIG_PRESETS.theme),
+      loadPreset('Maintenance', 'Mode maintenance', LIVE_CONFIG_PRESETS.maintenance),
+      loadPreset('Maintenance OFF', 'Désactiver la maintenance', LIVE_CONFIG_PRESETS.maintenanceOff),
+      loadPreset('Gratuit / Payant', 'Mode paiement global', LIVE_CONFIG_PRESETS.payments),
+    );
+    body.appendChild(presetBar);
 
     // Input textarea + drag & drop file import bar
     const editorCard = el('div', 'rounded-2xl border border-[#D4AF37]/35 bg-[#04060A] p-3.5 space-y-3 transition focus-within:border-[#D4AF37] focus-within:shadow-[0_0_24px_rgba(212,175,55,0.16)]');

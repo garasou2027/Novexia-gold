@@ -11,6 +11,7 @@ export function renderLandingPage(options: {
   onOpenAdmin: () => void;
   onOpenPrivacy?: () => void;
   onOpenDeleteAccount?: () => void;
+  onOpenWalletHelp?: () => void;
 }): HTMLElement {
   const root = el('div', 'min-h-screen bg-[#06080D] text-[#F8FAFC] flex flex-col overflow-x-clip');
   const dlData = options.overview?.appDistribution;
@@ -63,12 +64,23 @@ export function renderLandingPage(options: {
   } else {
     officialNavEl = scrollLink(t('nav.download'), 'download');
   }
-  nav.append(
+  const navChildren: HTMLElement[] = [
     scrollLink(t('nav.features'), 'features'),
     scrollLink(t('nav.ai'), 'ai-engine'),
     scrollLink(paymentsEnabled ? t('nav.pricing') : 'ACCÈS GRATUIT', 'pricing'),
     officialNavEl,
-  );
+  ];
+  if (options.onOpenWalletHelp) {
+    const walletHelpLink = el(
+      'button',
+      'text-[#CBD5E1] hover:text-[#F0D98A] transition-colors whitespace-nowrap cursor-pointer',
+      'Aide wallet',
+    );
+    walletHelpLink.type = 'button';
+    walletHelpLink.addEventListener('click', options.onOpenWalletHelp);
+    navChildren.push(walletHelpLink);
+  }
+  nav.append(...navChildren);
 
   const actions = el('div', 'flex items-center gap-1.5 sm:gap-2 shrink-0');
   actions.appendChild(createLanguageSelector({ compact: true }));

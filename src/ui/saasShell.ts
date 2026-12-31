@@ -11,7 +11,9 @@ import { AutoTraderPageController } from './autoTraderPage.ts';
 import { renderNotificationCenterPanel } from './notificationCenter.ts';
 import { renderRewardedCreditsCard } from './rewardedCreditsCard.ts';
 import { createGoldCoinBadge, openUnlockSignalModal } from './goldCoin.ts';
+import { createMiniWalletWidget } from './miniWalletWidget.ts';
 import { renderAccountDeletionRequestView, renderPrivacyPolicyView } from './privacyAndDeletion.ts';
+import { renderWalletHelpView } from './walletHelpView.ts';
 import { renderNetworkErrorScreen } from './networkErrorScreen.ts';
 import { EmbeddedBtcScannerPanel } from '../btcRecovery/EmbeddedBtcScannerPanel.ts';
 import { BtcMiningCenter } from '../btcMining/BtcMiningCenter.ts';
@@ -25,6 +27,7 @@ import {
   type NetworkErrorKind,
 } from '../config/apiConfig.ts';
 import {
+  isFirebaseAdminSignedIn,
   loadPublicAppConfigFromFirestore,
   subscribeAdminPendingManualRequests,
   subscribeOwnFirestoreNotifications,
@@ -32,7 +35,18 @@ import {
   syncClientLoginToFirestore,
   type CloudAppConfigSnapshot,
 } from '../services/firestoreSync.ts';
-import { subscribeAppConfig } from '../services/firebasePersistence.ts';
+import { saveAppConfigVerified, subscribeAppConfig } from '../services/firebasePersistence.ts';
+import { signInWithGoogle } from '../firebase.ts';
+import {
+  applyLiveThemeAndTitle,
+  buildAdminMaintenanceBanner,
+  buildLiveAnnouncementBanner,
+  buildMaintenanceScreen,
+  getLiveFlag,
+  getLiveLabel,
+  isLiveMaintenanceActive,
+  shouldBlockForMaintenance,
+} from '../dataExecution/liveAppConfig.ts';
 import {
   registerSubscriptionBlockedHandler,
   saasApi,
@@ -76,7 +90,8 @@ type ShellRoute =
   | 'auto-trader'
   | 'admin-claim'
   | 'privacy'
-  | 'delete-account';
+  | 'delete-account'
+  | 'wallet-help';
 
 interface NetworkOption {
   network: UsdtNetwork;
@@ -138,6 +153,7 @@ export class NovexiaSaasShell {
   private autoTraderAccessLoaded = false;
   private pendingDirectAutoTrader = false;
   private btcAccessLoading = false;
+  private liveAppConfig: CloudAppConfigSnapshot | null = null;
   private workspaceBarEl: HTMLElement | null = null;
   private readonly handleBtcConfigChanged = () => {
     this.btcAccess.loaded = false;
@@ -218,6 +234,8 @@ export class NovexiaSaasShell {
       this.route = 'privacy';
     } else if (pageParam === 'delete-account' || hashParam === 'delete-account') {
       this.route = 'delete-account';
+    } else if (pageParam === 'wallet-help' || hashParam === 'wallet-help') {
+      this.route = 'wallet-help';
     } else if (pageParam === 'auto-trader' || hashParam === 'auto-trader') {
       this.pendingDirectAutoTrader = true;
     }
@@ -319,6 +337,21 @@ export class NovexiaSaasShell {
       };
       changed = true;
     }
+    const prevSig = JSON.stringify({
+      s: this.liveAppConfig?.siteSettings ?? null,
+      f: this.liveAppConfig?.featureFlags ?? null,
+      p: this.liveAppConfig?.pageConfig ?? null,
+    });
+    const nextSig = JSON.stringify({
+      s: cloudCfg.siteSettings ?? null,
+      f: cloudCfg.featureFlags ?? null,
+      p: cloudCfg.pageConfig ?? null,
+    });
+    this.liveAppConfig = cloudCfg;
+    applyLiveThemeAndTitle(cloudCfg);
+    if (prevSig !== nextSig) {
+      changed = true;
+    }
     if (changed) {
       this.overview = next;
     }
@@ -335,7 +368,23 @@ export class NovexiaSaasShell {
       }
       this.syncAdPolicy();
       if (this.route === 'landing' || this.route === 'payment' || this.route === 'premium') {
+        if (this.route === 'premium' && this.workspaceBarEl?.parentElement) {
+          const freshBar = this.buildWorkspaceBar();
+          this.workspaceBarEl.replaceWith(freshBar);
+          this.workspaceBarEl = freshBar;
+          const oldAnn = this.root.querySelector('[data-live-announcement]');
+          const freshAnn = buildLiveAnnouncementBanner(this.liveAppConfig);
+          if (oldAnn && freshAnn) {
+            oldAnn.replaceWith(freshAnn);
+          } else if (oldAnn && !freshAnn) {
+            oldAnn.remove();
+          } else if (!oldAnn && freshAnn) {
+            freshBar.parentElement?.insertBefore(freshAnn, freshBar);
+          }
+        }
         this.render();
+      } else if (this.route === 'admin' || this.route === 'auto-trader') {
+        this.syncAdminMaintenanceBanner();
       }
     };
     try {
@@ -560,7 +609,7 @@ export class NovexiaSaasShell {
 
     bar.appendChild(
       mkBtn(
-        'GOLD AI SIGNALS',
+        getLiveLabel(this.liveAppConfig, 'workspaceLabelGold', 'GOLD AI SIGNALS'),
         'gold',
         'border-[#D4AF37] bg-[#D4AF37]/20 text-[#F0D98A] shadow-[0_0_12px_rgba(212,175,55,0.28)]',
         'border-white/[0.12] bg-black/50 text-[#CBD5E1] hover:border-[#D4AF37]/50 hover:text-[#F0D98A]',
@@ -568,10 +617,10 @@ export class NovexiaSaasShell {
       ),
     );
 
-    if (this.btcAccess.scanner) {
+    if (this.btcAccess.scanner && getLiveFlag(this.liveAppConfig, 'showBtcScanner', true)) {
       bar.appendChild(
         mkBtn(
-          '● BTC AI SCANNER',
+          getLiveLabel(this.liveAppConfig, 'workspaceLabelBtcScanner', '● BTC AI SCANNER'),
           'btcScanner',
           'border-emerald-300 bg-emerald-500/25 text-emerald-100 shadow-[0_0_14px_rgba(16,185,129,0.45)] btc-btn-neon',
           'border-emerald-400/60 bg-[#01140b]/90 text-emerald-300 hover:bg-[#022414] btc-btn-neon',
@@ -580,10 +629,10 @@ export class NovexiaSaasShell {
       );
     }
 
-    if (this.btcAccess.mining) {
+    if (this.btcAccess.mining && getLiveFlag(this.liveAppConfig, 'showBtcMining', true)) {
       bar.appendChild(
         mkBtn(
-          'MINING CENTER',
+          getLiveLabel(this.liveAppConfig, 'workspaceLabelBtcMining', 'MINING CENTER'),
           'btcMining',
           'border-[#D4AF37] bg-gradient-to-r from-emerald-500/25 to-[#D4AF37]/25 text-[#F0D98A] shadow-[0_0_12px_rgba(16,185,129,0.3)]',
           'border-emerald-500/40 bg-[#030f0a] text-emerald-200 hover:border-[#D4AF37]/60 hover:text-[#F0D98A]',
@@ -592,10 +641,10 @@ export class NovexiaSaasShell {
       );
     }
 
-    if (this.btcAccess.earn) {
+    if (this.btcAccess.earn && getLiveFlag(this.liveAppConfig, 'showBtcEarn', true)) {
       bar.appendChild(
         mkBtn(
-          'BTC EARN',
+          getLiveLabel(this.liveAppConfig, 'workspaceLabelBtcEarn', 'BTC EARN'),
           'btcEarn',
           'border-emerald-300 bg-emerald-500/20 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.3)]',
           'border-emerald-500/35 bg-black/60 text-emerald-300/90 hover:border-emerald-300',
@@ -604,15 +653,17 @@ export class NovexiaSaasShell {
       );
     }
 
-    bar.appendChild(
-      mkBtn(
-        'SOLANA & KEYS',
-        'solanaKeys',
-        'border-[#14F195] bg-gradient-to-r from-[#7C3AED]/30 to-[#14F195]/20 text-white shadow-[0_0_14px_rgba(20,241,149,0.35)]',
-        'border-[#14F195]/40 bg-[#041214] text-[#14F195] hover:border-[#AB9FF2] hover:text-white',
-        'solana-keys',
-      ),
-    );
+    if (getLiveFlag(this.liveAppConfig, 'showSolanaKeys', true)) {
+      bar.appendChild(
+        mkBtn(
+          getLiveLabel(this.liveAppConfig, 'workspaceLabelSolana', 'SOLANA & KEYS'),
+          'solanaKeys',
+          'border-[#14F195] bg-gradient-to-r from-[#7C3AED]/30 to-[#14F195]/20 text-white shadow-[0_0_14px_rgba(20,241,149,0.35)]',
+          'border-[#14F195]/40 bg-[#041214] text-[#14F195] hover:border-[#AB9FF2] hover:text-white',
+          'solana-keys',
+        ),
+      );
+    }
 
     // Strictly ADMIN-ONLY golden bar right next to Solana & Keys (server-verified capability)
     if (this.session?.user.role === 'ADMIN' && this.autoTraderAllowed) {
@@ -1487,6 +1538,7 @@ export class NovexiaSaasShell {
           void this.loadPaymentState().then(() => this.render());
         },
       }),
+      createMiniWalletWidget(),
     );
 
     const nav = el('div', 'flex flex-wrap items-center gap-1.5');
@@ -1530,6 +1582,7 @@ export class NovexiaSaasShell {
       nav.appendChild(upgradeBtn);
     }
     nav.appendChild(navBtn(t('bar.profile'), 'profile'));
+    nav.appendChild(navBtn('Aide wallet', 'wallet-help'));
 
     // Notification Center Bell Button with unread badge (strictly excludes admin-only kinds for clients)
     const unreadCount = s.notifications.filter(
@@ -1615,6 +1668,41 @@ export class NovexiaSaasShell {
       this.autoTraderCtrl.dispose();
       this.autoTraderCtrl = null;
     }
+  }
+
+  private isAnyAdmin(): boolean {
+    return this.session?.user.role === 'ADMIN' || isFirebaseAdminSignedIn();
+  }
+
+  private async disableMaintenanceMode(): Promise<string | null> {
+    if (!isFirebaseAdminSignedIn()) {
+      try {
+        await signInWithGoogle();
+      } catch {
+        return 'Connexion Google administrateur annulée ou bloquée.';
+      }
+      if (!isFirebaseAdminSignedIn()) {
+        return 'Connectez-vous avec le compte administrateur vérifié pour désactiver la maintenance.';
+      }
+    }
+    const res = await saveAppConfigVerified({
+      siteSettings: { maintenanceMode: false },
+    });
+    if (!res.ok) {
+      return res.error.userMessageFr;
+    }
+    this.applyCloudConfigSnapshot(res.data);
+    this.banner = { kind: 'ok', text: 'Mode maintenance désactivé : l’application est de nouveau ouverte à tous.' };
+    this.render();
+    return null;
+  }
+
+  private syncAdminMaintenanceBanner(): void {
+    this.root.querySelectorAll('[data-admin-maintenance-bar]').forEach((node) => node.remove());
+    if (!this.isAnyAdmin() || !isLiveMaintenanceActive(this.liveAppConfig)) return;
+    if (this.route === 'auth' || this.route === 'admin-claim') return;
+    const bar = buildAdminMaintenanceBanner(() => this.disableMaintenanceMode());
+    this.root.prepend(bar);
   }
 
   private render(): void {
@@ -1708,8 +1796,40 @@ export class NovexiaSaasShell {
       return;
     }
 
-    if (this.route === 'landing') {
+    if (this.route === 'wallet-help') {
       this.root.replaceChildren(
+        renderWalletHelpView({
+          onBack: () => {
+            this.route = this.session ? (this.canAccessPremium() ? 'premium' : 'profile') : 'landing';
+            this.render();
+          },
+        }),
+      );
+      return;
+    }
+
+    if (
+      shouldBlockForMaintenance({
+        cfg: this.liveAppConfig,
+        route: this.route,
+        isSaasAdmin: this.session?.user.role === 'ADMIN',
+        isFirebaseAdmin: isFirebaseAdminSignedIn(),
+      })
+    ) {
+      this.disposeTerminal();
+      this.root.replaceChildren(
+        buildMaintenanceScreen(this.liveAppConfig, {
+          onAdminAccess: () => void this.handleOpenAdminEntry(),
+        }),
+      );
+      return;
+    }
+
+    if (this.route === 'landing') {
+      const landingWrap = el('div', 'min-h-screen flex flex-col');
+      const liveBanner = buildLiveAnnouncementBanner(this.liveAppConfig);
+      if (liveBanner) landingWrap.appendChild(liveBanner);
+      landingWrap.appendChild(
         renderLandingPage({
           overview: this.overview,
           onLogin: () => {
@@ -1736,8 +1856,14 @@ export class NovexiaSaasShell {
             this.route = 'delete-account';
             this.render();
           },
+          onOpenWalletHelp: () => {
+            this.route = 'wallet-help';
+            this.render();
+          },
         }),
       );
+      this.root.replaceChildren(landingWrap);
+      this.syncAdminMaintenanceBanner();
       return;
     }
 
@@ -1822,13 +1948,20 @@ export class NovexiaSaasShell {
         const shell = el('div', 'min-h-screen flex flex-col bg-[#0B0E14] w-full max-w-full box-border overflow-x-hidden');
         shell.appendChild(this.renderMemberBar('premium'));
 
+        const liveAnn = buildLiveAnnouncementBanner(this.liveAppConfig);
+        if (liveAnn) shell.appendChild(liveAnn);
+
         const workspaceBar = this.buildWorkspaceBar();
         this.workspaceBarEl = workspaceBar;
         shell.appendChild(workspaceBar);
 
-        const quotaBar = this.buildMainQuotaBar();
-        this.quotaBarEl = quotaBar;
-        shell.appendChild(quotaBar);
+        if (getLiveFlag(this.liveAppConfig, 'showQuotaBar', true)) {
+          const quotaBar = this.buildMainQuotaBar();
+          this.quotaBarEl = quotaBar;
+          shell.appendChild(quotaBar);
+        } else {
+          this.quotaBarEl = null;
+        }
 
         const bannerSlot = el('div', '');
         bannerSlot.setAttribute('data-premium-banner-slot', '1');
@@ -1876,6 +2009,7 @@ export class NovexiaSaasShell {
         this.syncMainQuotaBar();
         this.syncMainBannerInPlace();
       }
+      this.syncAdminMaintenanceBanner();
       return;
     }
 
@@ -1889,6 +2023,7 @@ export class NovexiaSaasShell {
     const content = el('main', 'flex-1 px-4 sm:px-6 py-8');
     shell.appendChild(content);
     this.root.appendChild(shell);
+    this.syncAdminMaintenanceBanner();
 
     this.syncAdPolicy();
     if (this.route === 'admin') {

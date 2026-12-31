@@ -1,3 +1,5 @@
+import { sanitizeLiveAppConfigPatch } from './liveAppConfig.ts';
+
 export const DATA_EXEC_LIMITS = {
   maxTitleLength: 160,
   maxRawInputLength: 100000,
@@ -427,6 +429,101 @@ registerExecutionHandler({
     return {
       ...subResult,
       summary: `[${targetOp}] ${subResult.summary}`,
+    };
+  },
+});
+
+registerExecutionHandler({
+  id: 'READ_APP_CONFIG',
+  label: 'Lire la config live (Firebase)',
+  description: 'Lit la configuration globale active (app_config/global) depuis Firebase en JSON éditable.',
+  builtIn: true,
+  execute: async () => {
+    const { loadPublicAppConfigFromFirestore } = await import('../services/firestoreSync.ts');
+    const cfg = await loadPublicAppConfigFromFirestore(6000);
+    if (!cfg) {
+      return {
+        status: 'WARNING',
+        summary: 'Aucune configuration cloud trouvée dans app_config/global.',
+        output: JSON.stringify(
+          {
+            paymentsEnabled: true,
+            siteSettings: {},
+            featureFlags: {},
+            pageConfig: {},
+          },
+          null,
+          2,
+        ),
+      };
+    }
+    const clean = {
+      paymentsEnabled: cfg.paymentsEnabled,
+      siteSettings: cfg.siteSettings ?? {},
+      featureFlags: cfg.featureFlags ?? {},
+      pageConfig: cfg.pageConfig ?? {},
+      appSettings: cfg.appSettings ?? {},
+    };
+    return {
+      status: 'SUCCESS',
+      summary: `Configuration live chargée (mise à jour par ${cfg.updatedBy}).`,
+      output: JSON.stringify(clean, null, 2),
+    };
+  },
+});
+
+registerExecutionHandler({
+  id: 'APPLY_APP_CONFIG',
+  label: 'Appliquer modifs live (Firebase)',
+  description: 'Valide et applique immédiatement des changements (bannière, thème, modules, maintenance, mode gratuit/payant) dans Firebase app_config/global.',
+  builtIn: true,
+  execute: async ({ rawInput }) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawInput.trim());
+    } catch (err) {
+      return {
+        status: 'ERROR',
+        summary: 'Configuration JSON invalide.',
+        output: '',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const validation = sanitizeLiveAppConfigPatch(parsed);
+    if (!validation.valid) {
+      return {
+        status: 'ERROR',
+        summary: 'Validation refusée — aucune modification appliquée.',
+        output: JSON.stringify({ errors: validation.errors, warnings: validation.warnings }, null, 2),
+        errorMessage: validation.errors.join('\n'),
+      };
+    }
+
+    const { saveAdminAppConfigToFirestore } = await import('../services/firestoreSync.ts');
+    const saved = await saveAdminAppConfigToFirestore(validation.patch);
+    if (!saved.synced) {
+      return {
+        status: 'ERROR',
+        summary: 'Impossible d’enregistrer dans Firebase app_config/global.',
+        output: JSON.stringify({ appliedKeys: validation.appliedKeys, warnings: validation.warnings }, null, 2),
+        errorMessage: saved.userMessageFr || saved.reason || 'Erreur Firestore.',
+      };
+    }
+
+    return {
+      status: validation.warnings.length > 0 ? 'WARNING' : 'SUCCESS',
+      summary: `Modifications appliquées EN DIRECT dans Firebase (${validation.appliedKeys.length} paramètre(s)).`,
+      output: JSON.stringify(
+        {
+          verifiedByServerReadback: Boolean(saved.verified),
+          appliedKeys: validation.appliedKeys,
+          warnings: validation.warnings,
+          savedPatch: validation.patch,
+        },
+        null,
+        2,
+      ),
     };
   },
 });
