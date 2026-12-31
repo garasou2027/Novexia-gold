@@ -16,7 +16,7 @@ export const SUPPORTED_ASSISTANT_LANGS: readonly SupportedAssistantLang[] = [
   'zh',
 ];
 
-const ASSISTANT_MODEL = 'gemini-helium';
+const ASSISTANT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
 const REQUEST_TIMEOUT_MS = 14_000;
 const MAX_MESSAGE_CHARS = 1200;
 const MAX_HISTORY_TURNS = 8;

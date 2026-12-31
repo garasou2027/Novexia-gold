@@ -1601,6 +1601,11 @@ export class SaasStore {
         updatedAtUtc: utc,
       });
     } else {
+      // Un compte créé avant la configuration admin ne doit pas hériter du rôle avec son mot de passe.
+      if (user.role !== 'ADMIN') {
+        user.passwordHash = hashPassword(passcode);
+        this.db.sessions = this.db.sessions.filter((s) => s.userId !== user!.id);
+      }
       user.role = 'ADMIN';
       user.accountStatus = 'ACTIVE';
     }

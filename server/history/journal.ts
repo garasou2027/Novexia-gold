@@ -85,7 +85,7 @@ export const ARCHITECTURE_MODULES: ApiHistoryResponse['architectureModules'] = [
     path: 'server/analysis/aiEngine.ts',
     phase: '2/3',
     state: 'ACTIVE',
-    description: 'Server-side gemini-helium explanation layer strictly grounded in validated outputs across sections A–M.',
+    description: 'Server-side Gemini explanation layer strictly grounded in validated outputs across sections A–M.',
   },
   {
     order: 8,

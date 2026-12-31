@@ -93,8 +93,14 @@ export function assessNewsRisk(
     );
   }
 
+  // Sans calendrier, on ne peut pas affirmer que le risque est faible.
+  const calendarMissing = newsResponse.calendar.length === 0;
+  if (calendarMissing) {
+    potentialRisks.push('Economic calendar unavailable: check CPI, NFP and FOMC times manually before entering.');
+  }
+
   return {
-    level: blackoutTriggered ? 'BLACKOUT' : elevatedRisk ? 'ELEVATED' : 'LOW',
+    level: blackoutTriggered ? 'BLACKOUT' : elevatedRisk ? 'ELEVATED' : calendarMissing ? 'UNKNOWN' : 'LOW',
     blockNewSetups: blackoutTriggered,
     activeEvents,
     factsPublished,

@@ -293,8 +293,11 @@ body.xr-mode {
 
 /* ── 3D Metallic GOLD Coin & Reward Celebration Animations ───────────── */
 @keyframes novexiaCoinSpin3d {
-  0% {
+  0%, 12% {
     transform: rotateY(0deg);
+  }
+  50%, 62% {
+    transform: rotateY(180deg);
   }
   100% {
     transform: rotateY(360deg);
@@ -403,7 +406,7 @@ body.xr-mode {
 }
 
 .gold-coin-3d.is-spinning {
-  animation: novexiaCoinSpin3d 4.2s linear infinite;
+  animation: novexiaCoinSpin3d 5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 .gold-coin-3d.is-celebrate {

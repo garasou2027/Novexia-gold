@@ -295,10 +295,15 @@ export class EconomicNewsService {
             prev?: number | null;
           }>;
         };
-        for (const ev of (data.economicCalendar ?? []).slice(0, 40)) {
-          if (ev.country !== 'US' && !/fed|fomc|cpi|pce|nfp|gold|usd/i.test(ev.event ?? '')) {
-            continue;
-          }
+        for (const ev of (data.economicCalendar ?? [])
+          // Filtrer AVANT de limiter, sinon les événements US peuvent disparaître.
+          .filter((e) => e.country === 'US' || /fed|fomc|cpi|pce|nfp|gold|usd/i.test(e.event ?? ''))
+          // Garder les plus proches de maintenant.
+          .sort((x, y) => {
+            const d = (t?: string) => Math.abs(Date.parse(`${(t ?? '').replace(' ', 'T')}Z`) - now.getTime()) || Infinity;
+            return d(x.time) - d(y.time);
+          })
+          .slice(0, 40)) {
           const tsMs = ev.time ? Date.parse(`${ev.time.replace(' ', 'T')}Z`) : Date.now();
           const dual = formatDualTimestamp(tsMs);
           const cls = classifyHeadline(ev.event ?? '');

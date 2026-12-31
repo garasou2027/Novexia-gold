@@ -686,7 +686,7 @@ export function createXauusdRouter(): {
   });
 
   // POST /api/xauusd/signals-history/:id/status — update tracking outcome WITHOUT mutating initial analysis
-  router.post('/signals-history/:id/status', (req: Request, res: Response) => {
+  router.post('/signals-history/:id/status', requireAdmin, (req: Request, res: Response) => {
     const id = String(req.params.id ?? '');
     const rawStatus = typeof req.body?.status === 'string' ? req.body.status.toUpperCase() : '';
     if (!ALLOWED_TRACKING_STATUSES.includes(rawStatus as SignalTrackingStatus)) {

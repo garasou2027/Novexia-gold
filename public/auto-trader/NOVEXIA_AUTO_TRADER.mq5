@@ -160,11 +160,11 @@ int HttpRequestNovexia(const string method, const string path, const string body
 
    string url = InpApiBaseUrl + path;
    string headers = "Authorization: Bearer " + InpEaBearerToken + "\r\nContent-Type: application/json\r\n";
-   uchar postData[];
+   char postData[];
    if(StringLen(body) > 0)
-      StringToCharArray(body, postData, 0, StringLen(body), CP_UTF8);
+      ArrayResize(postData, StringToCharArray(body, postData, 0, WHOLE_ARRAY, CP_UTF8) - 1);
 
-   uchar result[];
+   char result[];
    string resultHeaders = "";
    ResetLastError();
    int code = WebRequest(method, url, headers, InpHttpTimeoutMs, postData, result, resultHeaders);
@@ -314,6 +314,12 @@ void PollCommands()
 int OnInit()
 {
    g_trade.SetExpertMagicNumber(InpMagicNumber);
+   // Exness peut ajouter un suffixe au symbole (ex. XAUUSDm)
+   if(!SymbolSelect(InpSymbol, true))
+   {
+      Print("[NOVEXIA][CONFIG] Symbole introuvable : ", InpSymbol, ". Verifiez son nom exact dans Market Watch.");
+      return(INIT_PARAMETERS_INCORRECT);
+   }
    UpdateDailyCounters();
    EventSetTimer(MathMax(5, InpPollIntervalSec));
    Print("[NOVEXIA] NOVEXIA_AUTO_TRADER initialise. Mode: ", (InpAllowLiveTrading ? "DEMO/LIVE" : "OBSERVATION_SIMULATION (VERROUILLE)"));

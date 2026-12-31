@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import type { BtcScanResult } from '../../src/btcRecovery/types.ts';
 
-const GEMINI_BTC_MODEL = 'gemini-helium';
+const GEMINI_BTC_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
 const REQUEST_TIMEOUT_MS = 14_000;
 const MAX_QUESTION_CHARS = 1200;
 

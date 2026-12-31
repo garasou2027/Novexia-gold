@@ -5,7 +5,7 @@ import type {
 } from '../../src/xauusd/analysisTypes.ts';
 import { formatDualTimestamp } from '../../src/xauusd/timeframes.ts';
 
-const MODEL_NAME = 'gemini-helium';
+const MODEL_NAME = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
 
 const RESPONSE_SCHEMA = {
   type: 'object',

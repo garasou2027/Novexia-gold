@@ -241,7 +241,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
     : input.newsRisk.level === 'ELEVATED'
       ? `Elevated macro event risk (${input.newsRisk.potentialRisks[0] ?? 'watch upcoming economic releases'}).`
       : input.newsRisk.level === 'UNKNOWN'
-        ? 'Economic news calendar unconfigured — verify major USD/Gold releases manually.'
+        ? 'Economic calendar unavailable — verify major USD/Gold releases manually.'
         : 'No high-impact economic blackout active.';
 
   const dataFreshnessNote = `${input.dataStatus} · Last closed candle: ${lastCompletedCandleUtc ?? 'unavailable'} (${formatFreshnessAge(dataAgeSec)}) · Analyzed: ${analysisTimestampUtc}`;
@@ -696,7 +696,7 @@ export function evaluateXauusdDecision(input: DecisionInput): XauusdAnalysisResu
       contradictions.push('Elevated macro news risk active (-10 coherence penalty).');
     } else if (input.newsRisk.level === 'UNKNOWN') {
       newsPenalty = -5;
-      contradictions.push('Economic news feed unconfigured (-5 caution penalty).');
+      contradictions.push('Economic calendar unavailable (-5 caution penalty).');
     }
   }
 
