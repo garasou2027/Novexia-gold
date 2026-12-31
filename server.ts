@@ -21,6 +21,7 @@ import { createBtcEarnRouter } from './server/routes/btcEarn.ts';
 import { createSolanaRouter } from './server/routes/solana.ts';
 import { createMusicRouter } from './server/routes/music.ts';
 import { createAutoTraderRouter } from './server/routes/autoTrader.ts';
+import { createImportedModulesRouter } from './server/routes/importedModules.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,6 +51,7 @@ app.use('/api/btc-earn', createBtcEarnRouter());
 app.use('/api/solana', createSolanaRouter());
 app.use('/api/music', createMusicRouter());
 app.use('/api/auto-trader', createAutoTraderRouter(registry));
+app.use('/api/imported-modules', createImportedModulesRouter());
 app.use('/api/updates', createUpdatesRouter());
 app.use('/api/markets', createMarketsRouter(config, registry));
 app.use('/api', apiNotFoundHandler);

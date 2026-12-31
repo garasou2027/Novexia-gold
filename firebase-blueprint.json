@@ -412,6 +412,30 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "category", "url", "storagePath", "fileName", "updatedAt"]
+    },
+    "DataExecutionRecord": {
+      "title": "DataExecutionRecord",
+      "description": "Admin-only saved input and execution history record for the Data Execution Center.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "inputType": { "type": "string", "enum": ["TEXT", "JSON", "PARAMS", "INSTRUCTION", "FILE"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rawInput": { "type": "string", "maxLength": 100000 },
+        "sourceFileName": { "type": "string", "maxLength": 256 },
+        "status": { "type": "string", "enum": ["SAVED", "SUCCESS", "WARNING", "ERROR"] },
+        "resultSummary": { "type": "string", "maxLength": 1000 },
+        "resultOutput": { "type": "string", "maxLength": 100000 },
+        "errorMessage": { "type": "string", "maxLength": 2000 },
+        "durationMs": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "createdAtIso": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "inputType", "action", "rawInput", "status", "resultSummary", "resultOutput", "errorMessage", "durationMs", "createdByUid", "createdByEmail", "createdAtIso", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -437,6 +461,7 @@
     "/ad_reward_events/{eventId}": { "schema": { "$ref": "#/entities/AdRewardEvent" }, "description": "Immutable SSV reward ledger keyed by AdMob transaction_id; writes strictly server-side only." },
     "/gold_transactions/{txId}": { "schema": { "$ref": "#/entities/GoldTransaction" }, "description": "Immutable GOLD coin ledger for ADMIN_BONUS, ADMIN_DEDUCTION, and REWARDED_AD; read-only for owner/admin, writes strictly server-side only." },
     "/daily_quotas/{userId}": { "schema": { "$ref": "#/entities/DailyQuota" }, "description": "Server-controlled daily free attempts (10/day Africa/Algiers), bonus attempts, and unlimited access flags; read-only for owner/admin, writes strictly server-side only." },
-    "/deletion_requests/{requestId}": { "schema": { "$ref": "#/entities/DeletionRequest" }, "description": "Admin-only read queue for account deletion requests; writes strictly server-side only." }
+    "/deletion_requests/{requestId}": { "schema": { "$ref": "#/entities/DeletionRequest" }, "description": "Admin-only read queue for account deletion requests; writes strictly server-side only." },
+    "/data_execution_records/{recordId}": { "schema": { "$ref": "#/entities/DataExecutionRecord" }, "description": "Admin-only saved data entries and execution history for the Data Execution Center." }
   }
 }

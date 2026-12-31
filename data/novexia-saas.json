@@ -187,6 +187,11 @@
     "updatedBy": "system",
     "updatedAtUtc": "22/12/2026 23:40:11 UTC"
   },
+  "paymentSettings": {
+    "paymentsEnabled": true,
+    "updatedBy": "system",
+    "updatedAtUtc": "31/12/2026 06:55:49 UTC"
+  },
   "manualPaymentRequests": [],
   "signalCredits": {},
   "adRewardEvents": [],

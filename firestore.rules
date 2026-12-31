@@ -222,6 +222,37 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidDataExecutionRecord(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'title', 'inputType', 'action', 'rawInput', 'status',
+          'resultSummary', 'resultOutput', 'errorMessage', 'durationMs',
+          'createdByUid', 'createdByEmail', 'createdAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'inputType', 'action', 'rawInput', 'sourceFileName',
+          'status', 'resultSummary', 'resultOutput', 'errorMessage', 'durationMs',
+          'createdByUid', 'createdByEmail', 'createdAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.id == recordId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.inputType in ['TEXT', 'JSON', 'PARAMS', 'INSTRUCTION', 'FILE']
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.rawInput is string && data.rawInput.size() <= 100000
+        && (!('sourceFileName' in data) || (data.sourceFileName is string && data.sourceFileName.size() <= 256))
+        && data.status in ['SAVED', 'SUCCESS', 'WARNING', 'ERROR']
+        && data.resultSummary is string && data.resultSummary.size() <= 1000
+        && data.resultOutput is string && data.resultOutput.size() <= 100000
+        && data.errorMessage is string && data.errorMessage.size() <= 2000
+        && data.durationMs is number && data.durationMs >= 0 && data.durationMs <= 300000
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdByUid == request.auth.uid
+        && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 254
+        && data.createdByEmail == request.auth.token.email
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 64
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
     // ── Collections ─────────────────────────────────────────────────
 
     // PII strictly isolated to owner or admin; writes strictly server/admin
@@ -427,6 +458,15 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isAdmin() && isValidId(assetId) && isValidMediaAsset(incoming(), assetId);
       allow delete: if isAdmin() && isValidId(assetId);
+    }
+
+    // Admin-only Data Execution Center records (saved data & execution history).
+    // Strictly isolated from regular users and public access.
+    match /data_execution_records/{recordId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(recordId) && isValidDataExecutionRecord(incoming(), recordId);
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(recordId);
     }
 
     // Health-check doc path (read-only ping)
