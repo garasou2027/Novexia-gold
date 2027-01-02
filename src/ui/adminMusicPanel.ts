@@ -1,11 +1,10 @@
 import { el } from './dom.ts';
 import { musicApi, notifyMusicUpdated } from '../services/musicApi.ts';
 import {
-  DEFAULT_MUSIC_TRACK_DURATION_SEC,
-  DEFAULT_MUSIC_TRACK_ID,
-  DEFAULT_MUSIC_TRACK_URL,
+  DEFAULT_BUNDLED_TRACKS,
   DEFAULT_MUSIC_VOLUME,
   formatAudioTime,
+  mergeMissingBundledTracks,
   type AdminMusicOverviewDto,
   type MusicTrackDto,
 } from '../music/types.ts';
@@ -87,22 +86,24 @@ function toPersistent(t: MusicTrackDto, storagePath?: string): PersistentMusicTr
   };
 }
 
-function makeDefaultBundledTrack(): PersistentMusicTrack {
-  return {
-    id: DEFAULT_MUSIC_TRACK_ID,
-    title: 'Ambiance Piano — CRYPTOSCAN IA',
-    artist: 'CRYPTOSCAN Audio',
-    url: DEFAULT_MUSIC_TRACK_URL,
-    source: 'bundled',
-    fileName: 'ssstik.io_1798422343433_326b4dca.mp3',
-    mimeType: 'audio/mpeg',
-    durationSec: DEFAULT_MUSIC_TRACK_DURATION_SEC,
+function makeDefaultBundledTracks(): PersistentMusicTrack[] {
+  const createdAtUtc = new Date().toISOString();
+  return DEFAULT_BUNDLED_TRACKS.map((t) => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    url: t.url,
+    source: 'bundled' as const,
+    fileName: t.fileName,
+    mimeType: t.mimeType,
+    sizeBytes: t.sizeBytes,
+    durationSec: t.durationSec,
     enabled: true,
-    isDefault: true,
-    order: 0,
+    isDefault: t.isDefault,
+    order: t.order,
     addedBy: 'system',
-    createdAtUtc: new Date().toISOString(),
-  };
+    createdAtUtc,
+  }));
 }
 
 export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
@@ -177,7 +178,23 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
 
     if (docs.length > 0) {
       usingFirebaseSource = true;
-      overview = rebuildOverviewFromCloud(docs, enabled, defaultVolume);
+      const mergedDocs = mergeMissingBundledTracks(docs, (seed, order) => ({
+        id: seed.id,
+        title: seed.title,
+        artist: seed.artist,
+        url: seed.url,
+        source: 'bundled' as const,
+        fileName: seed.fileName,
+        mimeType: seed.mimeType,
+        sizeBytes: seed.sizeBytes,
+        durationSec: seed.durationSec,
+        enabled: true,
+        isDefault: false,
+        order,
+        addedBy: 'system',
+        createdAtUtc: new Date().toISOString(),
+      }));
+      overview = rebuildOverviewFromCloud(mergedDocs, enabled, defaultVolume);
       return;
     }
 
@@ -191,7 +208,7 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
       };
       cloudTracks = serverOv.tracks.map((t) => toPersistent(t));
     } catch {
-      const fallback = [makeDefaultBundledTrack()];
+      const fallback = makeDefaultBundledTracks();
       overview = rebuildOverviewFromCloud(fallback, enabled, defaultVolume);
     }
   };
@@ -216,9 +233,25 @@ export async function mountAdminMusicPanel(host: HTMLElement): Promise<void> {
 
   const ensureCloudTracksSeededIfEmpty = async (): Promise<boolean> => {
     const existing = await listMusicTracksFresh();
-    if (existing.length > 0) return true;
+    if (existing.length > 0) {
+      const existingIds = new Set(existing.map((t) => t.id));
+      const missingBundled = makeDefaultBundledTracks().filter((b) => !existingIds.has(b.id));
+      if (missingBundled.length === 0) return true;
+      let nextOrder =
+        existing.reduce((max, t, idx) => Math.max(max, typeof t.order === 'number' ? t.order : idx), -1) + 1;
+      for (const item of missingBundled) {
+        if (!isPermanentPublicUrl(item.url, true)) continue;
+        const res = await saveMusicTrackVerified({ ...item, order: nextOrder++, isDefault: false });
+        if (!res.ok) {
+          showStatus('err', res.error.userMessageFr);
+          return false;
+        }
+      }
+      usingFirebaseSource = true;
+      return true;
+    }
     const seedList =
-      cloudTracks.length > 0 ? cloudTracks : [makeDefaultBundledTrack()];
+      cloudTracks.length > 0 ? cloudTracks : makeDefaultBundledTracks();
     for (let i = 0; i < seedList.length; i++) {
       const item = seedList[i]!;
       if (!isPermanentPublicUrl(item.url, true)) continue;

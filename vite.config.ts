@@ -21,6 +21,7 @@ import { createSolanaRouter } from './server/routes/solana.ts';
 import { createMusicRouter } from './server/routes/music.ts';
 import { createAutoTraderRouter } from './server/routes/autoTrader.ts';
 import { createMiniWalletRouter } from './server/routes/miniWallet.ts';
+import { createWorkspaceRouter } from './server/routes/workspace.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 function xauusdApiPlugin(): Plugin {
@@ -48,6 +49,7 @@ function xauusdApiPlugin(): Plugin {
     apiApp.use('/api/music', createMusicRouter());
     apiApp.use('/api/auto-trader', createAutoTraderRouter(registry));
     apiApp.use('/api/mini-wallet', createMiniWalletRouter());
+    apiApp.use('/api/workspace', createWorkspaceRouter());
     apiApp.use('/api/updates', createUpdatesRouter());
     apiApp.use('/api/markets', createMarketsRouter(loadServerConfig(), registry));
     apiApp.use('/api', apiNotFoundHandler);

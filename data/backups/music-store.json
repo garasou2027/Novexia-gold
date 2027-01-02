@@ -19,8 +19,40 @@
       "order": 0,
       "addedBy": "system",
       "createdAtUtc": "2026-12-28T02:12:26.858Z"
+    },
+    {
+      "id": "bundled-nethala-fi-rassi",
+      "title": "Nethala Fi Rassi",
+      "artist": "Djalil Palermo ft RDB",
+      "url": "/assets/aistudio/Djalil_Palermo_ft_RDB_-_Nethala_Fi_Rassi__Official_Music_Video__c9f587e1.mp3",
+      "source": "bundled",
+      "fileName": "Djalil_Palermo_ft_RDB_-_Nethala_Fi_Rassi__Official_Music_Video__c9f587e1.mp3",
+      "mimeType": "audio/mpeg",
+      "sizeBytes": 3552741,
+      "durationSec": 207.17,
+      "enabled": true,
+      "isDefault": false,
+      "order": 1,
+      "addedBy": "system",
+      "createdAtUtc": "2027-01-02T03:28:00.000Z"
+    },
+    {
+      "id": "bundled-skati",
+      "title": "سكاتي",
+      "artist": "CRYPTOSCAN Audio",
+      "url": "/assets/aistudio/______94a82ba4.mp3",
+      "source": "bundled",
+      "fileName": "______94a82ba4.mp3",
+      "mimeType": "audio/mpeg",
+      "sizeBytes": 4506435,
+      "durationSec": 270.05,
+      "enabled": true,
+      "isDefault": false,
+      "order": 2,
+      "addedBy": "system",
+      "createdAtUtc": "2027-01-02T03:28:00.000Z"
     }
   ],
-  "updatedAtUtc": "2026-12-28T02:15:04.412Z",
+  "updatedAtUtc": "2027-01-02T03:28:00.000Z",
   "updatedBy": "system"
 }

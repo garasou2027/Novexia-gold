@@ -23,6 +23,7 @@ import { createMusicRouter } from './server/routes/music.ts';
 import { createAutoTraderRouter } from './server/routes/autoTrader.ts';
 import { createImportedModulesRouter } from './server/routes/importedModules.ts';
 import { createMiniWalletRouter } from './server/routes/miniWallet.ts';
+import { createWorkspaceRouter } from './server/routes/workspace.ts';
 import { createSaasRouter } from './server/saas/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -54,6 +55,7 @@ app.use('/api/music', createMusicRouter());
 app.use('/api/auto-trader', createAutoTraderRouter(registry));
 app.use('/api/imported-modules', createImportedModulesRouter());
 app.use('/api/mini-wallet', createMiniWalletRouter());
+app.use('/api/workspace', createWorkspaceRouter());
 app.use('/api/updates', createUpdatesRouter());
 app.use('/api/markets', createMarketsRouter(config, registry));
 app.use('/api', apiNotFoundHandler);

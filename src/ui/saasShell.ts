@@ -36,7 +36,8 @@ import {
   type CloudAppConfigSnapshot,
 } from '../services/firestoreSync.ts';
 import { saveAppConfigVerified, subscribeAppConfig } from '../services/firebasePersistence.ts';
-import { signInWithGoogle } from '../firebase.ts';
+import { signInWithGoogle, signOutFirebase, subscribeFirebaseAuth } from '../firebase.ts';
+import { syncFirebaseUserProfile } from '../services/userWorkspaceService.ts';
 import {
   applyLiveThemeAndTitle,
   buildAdminMaintenanceBanner,
@@ -130,6 +131,7 @@ export class NovexiaSaasShell {
   private notifPanelEl: HTMLElement | null = null;
   private pollTimer: number | null = null;
   private fbUnsubs: Array<() => void> = [];
+  private unsubFirebaseAuth: (() => void) | null = null;
   private unsubCloudAppConfig: (() => void) | null = null;
   private readonly handleQuotaChanged = () => {
     void this.refreshQuotaLive();
@@ -238,6 +240,14 @@ export class NovexiaSaasShell {
       this.route = 'wallet-help';
     } else if (pageParam === 'auto-trader' || hashParam === 'auto-trader') {
       this.pendingDirectAutoTrader = true;
+    }
+
+    if (!this.unsubFirebaseAuth) {
+      this.unsubFirebaseAuth = subscribeFirebaseAuth((fbUser) => {
+        if (fbUser && fbUser.emailVerified && this.session) {
+          void syncFirebaseUserProfile(this.session.user.fullName);
+        }
+      });
     }
 
     await this.bootstrapConnection(verifyTok);
@@ -785,6 +795,8 @@ export class NovexiaSaasShell {
     this.closeNotifPanel();
     this.unsubCloudAppConfig?.();
     this.unsubCloudAppConfig = null;
+    this.unsubFirebaseAuth?.();
+    this.unsubFirebaseAuth = null;
     this.stopFreeSignalFn?.();
     this.stopFreeSignalFn = null;
     this.disposeTerminal();
@@ -1406,6 +1418,7 @@ export class NovexiaSaasShell {
     this.activeInvoice = payload.invoices.find((i) => i.status !== 'CONFIRMED') ?? null;
     await this.loadPaymentState();
     this.startRealtimeListeners();
+    void syncFirebaseUserProfile(payload.user.fullName);
     this.banner = notice ? { kind: 'ok', text: notice } : null;
     this.route = 'welcome';
     this.render();
@@ -1417,6 +1430,11 @@ export class NovexiaSaasShell {
     this.disposeTerminal();
     try {
       await saasApi.logout();
+    } catch {
+      // Clear local session regardless
+    }
+    try {
+      await signOutFirebase();
     } catch {
       // Clear local session regardless
     }

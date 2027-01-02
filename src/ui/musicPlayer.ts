@@ -8,11 +8,10 @@ import {
 } from '../services/firebasePersistence.ts';
 import { isPermanentPublicUrl } from '../services/persistenceCore.ts';
 import {
-  DEFAULT_MUSIC_TRACK_DURATION_SEC,
-  DEFAULT_MUSIC_TRACK_ID,
-  DEFAULT_MUSIC_TRACK_URL,
+  DEFAULT_BUNDLED_TRACKS,
   DEFAULT_MUSIC_VOLUME,
   formatAudioTime,
+  mergeMissingBundledTracks,
   type MusicTrackDto,
 } from '../music/types.ts';
 
@@ -31,21 +30,22 @@ interface MusicPrefs {
   posY: number | null;
 }
 
-const BUNDLED_FALLBACK_TRACK: MusicTrackDto = {
-  id: DEFAULT_MUSIC_TRACK_ID,
-  title: 'Ambiance Piano — CRYPTOSCAN IA',
-  artist: 'CRYPTOSCAN Audio',
-  url: DEFAULT_MUSIC_TRACK_URL,
-  source: 'bundled',
-  fileName: 'ssstik.io_1798422343433_326b4dca.mp3',
-  mimeType: 'audio/mpeg',
-  durationSec: DEFAULT_MUSIC_TRACK_DURATION_SEC,
+const BUNDLED_FALLBACK_TRACKS: MusicTrackDto[] = DEFAULT_BUNDLED_TRACKS.map((t) => ({
+  id: t.id,
+  title: t.title,
+  artist: t.artist,
+  url: t.url,
+  source: 'bundled' as const,
+  fileName: t.fileName,
+  mimeType: t.mimeType,
+  sizeBytes: t.sizeBytes,
+  durationSec: t.durationSec,
   enabled: true,
-  isDefault: true,
-  order: 0,
+  isDefault: t.isDefault,
+  order: t.order,
   addedBy: 'system',
   createdAtUtc: '',
-};
+}));
 
 function loadPrefs(): MusicPrefs {
   try {
@@ -129,7 +129,7 @@ const ICON_NOTE = 'M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z';
 export class AmbientMusicPlayer {
   readonly element: HTMLElement;
   private readonly audio: HTMLAudioElement;
-  private tracks: MusicTrackDto[] = [BUNDLED_FALLBACK_TRACK];
+  private tracks: MusicTrackDto[] = [...BUNDLED_FALLBACK_TRACKS];
   private currentIndex = 0;
   private musicEnabled = true;
   private isPlaying = false;
@@ -293,8 +293,7 @@ export class AmbientMusicPlayer {
   }
 
   private applyFirestoreTracks(docs: PersistentMusicTrack[]): void {
-    const enabled = docs
-      .filter((t) => t.enabled !== false)
+    const mapped = docs
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map<MusicTrackDto>((t, idx) => ({
         id: t.id,
@@ -306,12 +305,33 @@ export class AmbientMusicPlayer {
         mimeType: t.mimeType,
         sizeBytes: t.sizeBytes,
         durationSec: t.durationSec,
-        enabled: true,
+        enabled: t.enabled !== false,
         isDefault: Boolean(t.isDefault || idx === 0),
         order: typeof t.order === 'number' ? t.order : idx,
         addedBy: t.addedBy || 'admin',
         createdAtUtc: t.createdAtUtc || '',
       }));
+
+    const withBundled = mergeMissingBundledTracks(mapped, (seed, order) => ({
+      id: seed.id,
+      title: seed.title,
+      artist: seed.artist,
+      url: seed.url,
+      source: 'bundled' as const,
+      fileName: seed.fileName,
+      mimeType: seed.mimeType,
+      sizeBytes: seed.sizeBytes,
+      durationSec: seed.durationSec,
+      enabled: true,
+      isDefault: false,
+      order,
+      addedBy: 'system',
+      createdAtUtc: '',
+    }));
+
+    const enabled = withBundled
+      .filter((t) => t.enabled !== false)
+      .sort((a, b) => a.order - b.order);
 
     const prevUrl = this.getCurrentTrack()?.url ?? null;
     this.tracks = enabled;

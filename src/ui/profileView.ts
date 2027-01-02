@@ -5,6 +5,8 @@ import { adMobService } from '../services/adMobService.ts';
 import { updateManager } from '../services/updateManager.ts';
 import { TIMEFRAMES, type Timeframe } from '../xauusd/types.ts';
 import { openDeleteAccountModal } from './privacyAndDeletion.ts';
+import { mountUserWorkspacePanel } from './userWorkspacePanel.ts';
+import { deleteOwnFirestoreWorkspace, exportUserDataJson } from '../services/userWorkspaceService.ts';
 import {
   isAdminOnlyNotificationKind,
   type NotificationDto,
@@ -80,7 +82,25 @@ export function renderProfileView(options: {
   );
   outBtn.type = 'button';
   outBtn.addEventListener('click', options.onLogout);
-  btnRow.append(renewBtn, outBtn);
+
+  const exportQuickBtn = el(
+    'button',
+    'px-4 py-2.5 rounded-lg border border-[#D4AF37]/45 text-[#F0D98A] text-xs font-semibold hover:bg-[#D4AF37]/10 cursor-pointer',
+    'Exporter mes données (JSON)',
+  );
+  exportQuickBtn.type = 'button';
+  exportQuickBtn.addEventListener('click', async () => {
+    exportQuickBtn.disabled = true;
+    try {
+      await exportUserDataJson();
+    } catch {
+      // Detailed feedback shown inside workspace panel below
+    } finally {
+      exportQuickBtn.disabled = false;
+    }
+  });
+
+  btnRow.append(renewBtn, exportQuickBtn, outBtn);
   subCard.appendChild(btnRow);
 
   // Edit Preferences Card
@@ -142,6 +162,7 @@ export function renderProfileView(options: {
 
   grid.append(subCard, prefCard);
   wrap.appendChild(grid);
+  wrap.appendChild(mountUserWorkspacePanel({ userFullName: options.user.fullName }));
 
   // Notifications (defense-in-depth: hide admin-only notifications from non-admin users)
   const visibleNotifs =
@@ -236,11 +257,13 @@ export function renderProfileView(options: {
     openDeleteAccountModal({
       email: options.user.email,
       onDeleted: () => {
-        if (options.onAccountDeleted) {
-          options.onAccountDeleted();
-        } else {
-          options.onLogout();
-        }
+        void deleteOwnFirestoreWorkspace().finally(() => {
+          if (options.onAccountDeleted) {
+            options.onAccountDeleted();
+          } else {
+            options.onLogout();
+          }
+        });
       },
     });
   });

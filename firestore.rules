@@ -253,13 +253,235 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidUserRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'emailVerified', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'emailVerified', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.emailVerified is bool
+        && data.role in ['USER', 'ADMIN']
+        && data.accountStatus in ['ACTIVE', 'SUSPENDED']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUserSettings(data, userId, settingId) {
+      return data.keys().hasAll(['id', 'userId', 'language', 'preferredTimeframe', 'timezone', 'defaultSymbol', 'riskPerTradePct', 'notificationsEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'language', 'preferredTimeframe', 'timezone', 'defaultSymbol', 'riskPerTradePct', 'notificationsEnabled', 'updatedAt'])
+        && data.id == settingId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.language in ['fr', 'en', 'ar', 'es', 'de', 'ru', 'zh']
+        && data.preferredTimeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
+        && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
+        && data.defaultSymbol is string && data.defaultSymbol.size() >= 1 && data.defaultSymbol.size() <= 20
+        && data.riskPerTradePct is number && data.riskPerTradePct >= 0.05 && data.riskPerTradePct <= 20
+        && data.notificationsEnabled is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTradingAccount(data, userId, accountId) {
+      return data.keys().hasAll(['id', 'userId', 'label', 'brokerName', 'marketType', 'accountType', 'baseCurrency', 'startingBalance', 'leverage', 'riskLimitPct', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'label', 'brokerName', 'marketType', 'accountType', 'baseCurrency', 'startingBalance', 'leverage', 'riskLimitPct', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == accountId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.brokerName is string && data.brokerName.size() >= 1 && data.brokerName.size() <= 80
+        && data.marketType in ['FOREX_GOLD', 'CRYPTO', 'INDICES', 'STOCKS', 'COMMODITIES']
+        && data.accountType in ['DEMO', 'LIVE', 'PAPER']
+        && data.baseCurrency in ['USD', 'EUR', 'GBP', 'USDT']
+        && data.startingBalance is number && data.startingBalance >= 0 && data.startingBalance <= 100000000
+        && data.leverage is number && data.leverage >= 1 && data.leverage <= 1000
+        && data.riskLimitPct is number && data.riskLimitPct >= 0.1 && data.riskLimitPct <= 50
+        && data.status in ['ACTIVE', 'ARCHIVED']
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTradePlan(data, userId, planId) {
+      return data.keys().hasAll(['id', 'userId', 'accountId', 'symbol', 'direction', 'timeframe', 'entryPrice', 'stopLoss', 'takeProfit1', 'riskPct', 'rrRatio', 'status', 'thesis', 'invalidation', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'accountId', 'symbol', 'direction', 'timeframe', 'entryPrice', 'stopLoss', 'takeProfit1', 'takeProfit2', 'takeProfit3', 'riskPct', 'rrRatio', 'status', 'thesis', 'invalidation', 'createdAt', 'updatedAt'])
+        && data.id == planId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.accountId)
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24
+        && data.direction in ['BUY', 'SELL', 'WAIT']
+        && data.timeframe in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
+        && data.entryPrice is number && data.entryPrice > 0 && data.entryPrice <= 100000000
+        && data.stopLoss is number && data.stopLoss > 0 && data.stopLoss <= 100000000
+        && data.takeProfit1 is number && data.takeProfit1 > 0 && data.takeProfit1 <= 100000000
+        && (!('takeProfit2' in data) || (data.takeProfit2 is number && data.takeProfit2 >= 0 && data.takeProfit2 <= 100000000))
+        && (!('takeProfit3' in data) || (data.takeProfit3 is number && data.takeProfit3 >= 0 && data.takeProfit3 <= 100000000))
+        && data.riskPct is number && data.riskPct >= 0.05 && data.riskPct <= 20
+        && data.rrRatio is number && data.rrRatio >= 0 && data.rrRatio <= 100
+        && data.status in ['DRAFT', 'ACTIVE', 'EXECUTED', 'CANCELLED', 'CLOSED']
+        && data.thesis is string && data.thesis.size() <= 1000
+        && data.invalidation is string && data.invalidation.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTradingHistoryEntry(data, userId, tradeId) {
+      return data.keys().hasAll(['id', 'userId', 'accountId', 'symbol', 'direction', 'entryPrice', 'exitPrice', 'positionSize', 'pnlAmount', 'pnlPct', 'result', 'openedAtIso', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'accountId', 'planId', 'symbol', 'direction', 'entryPrice', 'exitPrice', 'positionSize', 'pnlAmount', 'pnlPct', 'result', 'openedAtIso', 'closedAtIso', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == tradeId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.accountId)
+        && (!('planId' in data) || (data.planId is string && data.planId.size() <= 128))
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24
+        && data.direction in ['BUY', 'SELL']
+        && data.entryPrice is number && data.entryPrice > 0 && data.entryPrice <= 100000000
+        && data.exitPrice is number && data.exitPrice >= 0 && data.exitPrice <= 100000000
+        && data.positionSize is number && data.positionSize > 0 && data.positionSize <= 100000000
+        && data.pnlAmount is number && data.pnlAmount >= -100000000 && data.pnlAmount <= 100000000
+        && data.pnlPct is number && data.pnlPct >= -1000 && data.pnlPct <= 10000
+        && data.result in ['WIN', 'LOSS', 'BREAKEVEN', 'OPEN']
+        && data.openedAtIso is string && data.openedAtIso.size() >= 1 && data.openedAtIso.size() <= 64
+        && (!('closedAtIso' in data) || (data.closedAtIso is string && data.closedAtIso.size() <= 64))
+        && data.notes is string && data.notes.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRiskReport(data, userId, reportId) {
+      return data.keys().hasAll(['id', 'userId', 'accountId', 'periodLabel', 'totalTrades', 'winRatePct', 'maxDrawdownPct', 'profitFactor', 'avgRiskPct', 'avgRrRatio', 'exposureRating', 'summary', 'recommendations', 'generatedAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'accountId', 'periodLabel', 'totalTrades', 'winRatePct', 'maxDrawdownPct', 'profitFactor', 'avgRiskPct', 'avgRrRatio', 'exposureRating', 'summary', 'recommendations', 'generatedAtIso', 'createdAt', 'updatedAt'])
+        && data.id == reportId
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.accountId)
+        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80
+        && data.totalTrades is number && data.totalTrades >= 0 && data.totalTrades <= 1000000
+        && data.winRatePct is number && data.winRatePct >= 0 && data.winRatePct <= 100
+        && data.maxDrawdownPct is number && data.maxDrawdownPct >= 0 && data.maxDrawdownPct <= 100
+        && data.profitFactor is number && data.profitFactor >= 0 && data.profitFactor <= 1000
+        && data.avgRiskPct is number && data.avgRiskPct >= 0 && data.avgRiskPct <= 100
+        && data.avgRrRatio is number && data.avgRrRatio >= 0 && data.avgRrRatio <= 100
+        && data.exposureRating in ['LOW', 'MODERATE', 'HIGH', 'CRITICAL']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1500
+        && data.recommendations is string && data.recommendations.size() <= 1500
+        && data.generatedAtIso is string && data.generatedAtIso.size() >= 1 && data.generatedAtIso.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     // ── Collections ─────────────────────────────────────────────────
 
-    // PII strictly isolated to owner or admin; writes strictly server/admin
+    // PII strictly isolated to owner or admin.
+    // Self-registration may ONLY create role='USER' and accountStatus='ACTIVE'.
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create, update, delete: if false;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserRecord(incoming(), userId)
+        && incoming().role == 'USER'
+        && incoming().accountStatus == 'ACTIVE'
+        && incoming().emailVerified == request.auth.token.email_verified
+        && incoming().createdAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserRecord(incoming(), userId)
+        && incoming().role == existing().role
+        && incoming().accountStatus == existing().accountStatus
+        && incoming().email == existing().email
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'emailVerified', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // User settings (strictly owner-only, never readable or writable by other users)
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create, update: if isVerified() && isValidId(userId) && isValidId(settingId) && isOwner(userId)
+          && isValidUserSettings(incoming(), userId, settingId);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(settingId) && isOwner(userId);
+      }
+
+      // User-owned trading accounts (NON-SECRET metadata ONLY; broker credentials/API keys strictly forbidden)
+      match /trading_accounts/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(accountId) && isOwner(userId)
+          && isValidTradingAccount(incoming(), userId, accountId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(accountId) && isOwner(userId)
+          && isValidTradingAccount(incoming(), userId, accountId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'brokerName', 'marketType', 'accountType', 'baseCurrency',
+            'startingBalance', 'leverage', 'riskLimitPct', 'status', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(accountId) && isOwner(userId);
+      }
+
+      // User-owned trade plans (strictly owner-only)
+      match /trade_plans/{planId} {
+        allow get: if isValidId(userId) && isValidId(planId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(planId) && isOwner(userId)
+          && isValidTradePlan(incoming(), userId, planId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(planId) && isOwner(userId)
+          && isValidTradePlan(incoming(), userId, planId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'symbol', 'direction', 'timeframe', 'entryPrice', 'stopLoss',
+            'takeProfit1', 'takeProfit2', 'takeProfit3', 'riskPct', 'rrRatio',
+            'status', 'thesis', 'invalidation', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(planId) && isOwner(userId);
+      }
+
+      // User-owned trading history (strictly owner-only)
+      match /trading_history/{tradeId} {
+        allow get: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(tradeId) && isOwner(userId)
+          && isValidTradingHistoryEntry(incoming(), userId, tradeId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(tradeId) && isOwner(userId)
+          && isValidTradingHistoryEntry(incoming(), userId, tradeId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'planId', 'symbol', 'direction', 'entryPrice', 'exitPrice',
+            'positionSize', 'pnlAmount', 'pnlPct', 'result', 'openedAtIso',
+            'closedAtIso', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+      }
+
+      // User-owned risk reports (strictly owner-only)
+      match /risk_reports/{reportId} {
+        allow get: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerified() && isValidId(userId) && isValidId(reportId) && isOwner(userId)
+          && isValidRiskReport(incoming(), userId, reportId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(reportId) && isOwner(userId)
+          && isValidRiskReport(incoming(), userId, reportId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'periodLabel', 'totalTrades', 'winRatePct', 'maxDrawdownPct',
+            'profitFactor', 'avgRiskPct', 'avgRrRatio', 'exposureRating', 'summary',
+            'recommendations', 'generatedAtIso', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(reportId) && isOwner(userId);
+      }
     }
 
     // User-editable preferences only (never RBAC or subscription fields)
@@ -271,7 +493,7 @@ service cloud.firestore {
         (isOwner(userId) && isValidProfile(incoming(), userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredTimeframe', 'timezone', 'updatedAt'])) ||
         isAdmin()
       );
-      allow delete: if isAdmin();
+      allow delete: if (isVerified() && isValidId(userId) && isOwner(userId)) || isAdmin();
     }
 
     // Subscriptions: read own or admin; mutations strictly server/admin only

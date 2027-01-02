@@ -57,6 +57,7 @@ import {
   validateWalletAddress,
 } from './security.ts';
 import { askTradingAssistant } from '../analysis/tradingAssistant.ts';
+import { verifyFirebaseIdToken } from '../firebase/verifyToken.ts';
 import { saasStore } from './store.ts';
 
 function isUsdtNetwork(raw: unknown): raw is UsdtNetwork {
@@ -313,42 +314,26 @@ export function createSaasRouter(): Router {
     });
   });
 
-  // Verify Google Sign-In ID token via Firebase Identity Toolkit public REST lookup
-  router.post('/auth/google', async (req: Request, res: Response) => {
-    const body = req.body as Record<string, unknown>;
+  // Verify Firebase ID token cryptographically (RS256, iss, aud, exp) for Google & Email/Password Sign-In
+  const handleFirebaseIdTokenAuth = async (req: Request, res: Response): Promise<void> => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
     const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    const requestedName = typeof body.fullName === 'string' ? sanitizeText(body.fullName, 120) : '';
     if (idToken.length < 40) {
-      res.status(400).json({ error: 'INVALID_TOKEN', message: 'Jeton Google invalide.' });
+      res.status(400).json({ error: 'INVALID_TOKEN', message: 'Jeton Firebase invalide.' });
       return;
     }
     try {
-      const cfgResp = await import('../../firebase-applet-config.json', { with: { type: 'json' } });
-      const apiKey = cfgResp.default.apiKey;
-      const lookup = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        },
-      );
-      if (!lookup.ok) {
-        res.status(401).json({ error: 'TOKEN_REJECTED', message: 'Jeton Google refusé par Firebase.' });
-        return;
-      }
-      const data = (await lookup.json()) as {
-        users?: Array<{ localId?: string; email?: string; displayName?: string; emailVerified?: boolean }>;
-      };
-      const fbUser = data.users?.[0];
-      if (!fbUser?.email || !fbUser.localId) {
-        res.status(401).json({ error: 'TOKEN_INVALID', message: 'Profil Google introuvable.' });
+      const fbUser = await verifyFirebaseIdToken(idToken);
+      if (!fbUser || !fbUser.email || !fbUser.uid) {
+        res.status(401).json({ error: 'TOKEN_REJECTED', message: 'Jeton Firebase invalide ou expiré.' });
         return;
       }
       const user = saasStore.upsertGoogleUser({
         email: fbUser.email,
-        fullName: fbUser.displayName ?? '',
-        sub: fbUser.localId,
-        emailVerified: Boolean(fbUser.emailVerified),
+        fullName: fbUser.name || requestedName || fbUser.email.split('@')[0],
+        sub: fbUser.uid,
+        emailVerified: fbUser.emailVerified,
       });
       if (user.accountStatus === 'SUSPENDED') {
         res.status(403).json({ error: 'ACCOUNT_SUSPENDED', message: 'Ce compte a été suspendu.' });
@@ -365,8 +350,16 @@ export function createSaasRouter(): Router {
         invoices: saasStore.listUserInvoices(user.id),
       });
     } catch {
-      res.status(502).json({ error: 'AUTH_PROVIDER_ERROR', message: 'Impossible de vérifier le compte Google pour le moment.' });
+      res.status(502).json({ error: 'AUTH_PROVIDER_ERROR', message: 'Impossible de vérifier le compte Firebase pour le moment.' });
     }
+  };
+
+  router.post('/auth/google', (req: Request, res: Response) => {
+    void handleFirebaseIdTokenAuth(req, res);
+  });
+
+  router.post('/auth/firebase', (req: Request, res: Response) => {
+    void handleFirebaseIdTokenAuth(req, res);
   });
 
   router.post('/auth/logout', (req: Request, res: Response) => {

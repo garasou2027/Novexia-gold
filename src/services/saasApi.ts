@@ -200,6 +200,13 @@ export const saasApi = {
     });
   },
 
+  loginWithFirebaseIdToken(idToken: string, fullName?: string): Promise<AuthSessionPayload> {
+    return saasFetch('/api/saas/auth/firebase', {
+      method: 'POST',
+      body: JSON.stringify({ idToken, fullName }),
+    });
+  },
+
   logout(): Promise<{ ok: boolean }> {
     return saasFetch('/api/saas/auth/logout', { method: 'POST' });
   },

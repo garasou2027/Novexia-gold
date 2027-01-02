@@ -1,8 +1,16 @@
 import { el } from './dom.ts';
 import { createLanguageSelector, t } from '../i18n/index.ts';
 import { saasApi } from '../services/saasApi.ts';
-import { signInWithGoogle } from '../firebase.ts';
+import {
+  formatFirebaseAuthError,
+  getFirebaseAuthErrorCode,
+  loginWithFirebaseEmail,
+  registerWithFirebaseEmail,
+  sendFirebasePasswordReset,
+  signInWithGoogle,
+} from '../firebase.ts';
 import { syncClientLoginToFirestore } from '../services/firestoreSync.ts';
+import { syncFirebaseUserProfile } from '../services/userWorkspaceService.ts';
 import { NOVEXIA_BRAND } from '../config/brand.ts';
 import type { AuthSessionPayload } from '../saas/types.ts';
 
@@ -321,14 +329,40 @@ export function renderAuthView(options: {
       submit.disabled = true;
       submit.replaceChildren(createSpinner(), el('span', '', t('auth.registerLoading')));
       try {
-        const res = await saasApi.register({
-          fullName: nameInput.value.trim(),
-          email: emailInput.value.trim(),
-          password: pw1.input.value,
-          confirmPassword: pw2.input.value,
-          website: hp.value,
-        });
-        options.onSuccess(res, res.emailVerificationNotice);
+        const cleanName = nameInput.value.trim();
+        const cleanEmail = emailInput.value.trim();
+        const password = pw1.input.value;
+        try {
+          const fbUser = await registerWithFirebaseEmail(cleanEmail, password, cleanName);
+          const idToken = await fbUser.getIdToken();
+          const res = await saasApi.loginWithFirebaseIdToken(idToken, cleanName);
+          void syncClientLoginToFirestore(cleanName);
+          if (fbUser.emailVerified) {
+            void syncFirebaseUserProfile(cleanName);
+          }
+          options.onSuccess(
+            res,
+            'Compte créé. Un e-mail de vérification a été envoyé par Firebase. Vérifiez votre boîte de réception pour activer la synchronisation cloud.',
+          );
+        } catch (fbErr) {
+          const code = getFirebaseAuthErrorCode(fbErr);
+          if (code === 'auth/operation-not-allowed') {
+            const res = await saasApi.register({
+              fullName: cleanName,
+              email: cleanEmail,
+              password,
+              confirmPassword: pw2.input.value,
+              website: hp.value,
+            });
+            options.onSuccess(
+              res,
+              res.emailVerificationNotice ||
+                'Compte créé via le serveur applicatif (activez Email/Password dans la console Firebase pour activer Firebase Auth).',
+            );
+          } else {
+            throw new Error(formatFirebaseAuthError(fbErr));
+          }
+        }
       } catch (err) {
         showAlert('error', err instanceof Error ? err.message : t('common.error'));
       } finally {
@@ -397,8 +431,29 @@ export function renderAuthView(options: {
         } catch {
           // Ignore storage access errors
         }
-        const res = await saasApi.login(cleanEmail, pw.input.value);
-        options.onSuccess(res);
+        try {
+          const fbUser = await loginWithFirebaseEmail(cleanEmail, pw.input.value);
+          const idToken = await fbUser.getIdToken();
+          const res = await saasApi.loginWithFirebaseIdToken(idToken);
+          void syncClientLoginToFirestore(res.user.fullName);
+          if (fbUser.emailVerified) {
+            void syncFirebaseUserProfile(res.user.fullName);
+          }
+          options.onSuccess(res);
+        } catch (fbErr) {
+          const code = getFirebaseAuthErrorCode(fbErr);
+          if (
+            code === 'auth/operation-not-allowed' ||
+            code === 'auth/user-not-found' ||
+            code === 'auth/invalid-credential' ||
+            code === 'auth/wrong-password'
+          ) {
+            const res = await saasApi.login(cleanEmail, pw.input.value);
+            options.onSuccess(res);
+          } else {
+            throw new Error(formatFirebaseAuthError(fbErr));
+          }
+        }
       } catch (err) {
         showAlert('error', err instanceof Error ? err.message : t('common.error'));
       } finally {
@@ -433,8 +488,33 @@ export function renderAuthView(options: {
       submit.disabled = true;
       submit.replaceChildren(createSpinner(), el('span', '', 'Sending...'));
       try {
-        const res = await saasApi.forgotPassword(emailInput.value.trim());
-        showAlert('success', res.message);
+        const cleanEmail = emailInput.value.trim();
+        let fbSent = false;
+        try {
+          await sendFirebasePasswordReset(cleanEmail);
+          fbSent = true;
+        } catch (fbErr) {
+          const code = getFirebaseAuthErrorCode(fbErr);
+          if (code === 'auth/invalid-email') {
+            throw new Error(formatFirebaseAuthError(fbErr));
+          }
+          // Ignore operation-not-allowed / user-not-found to prevent account enumeration
+        }
+        try {
+          const res = await saasApi.forgotPassword(cleanEmail);
+          showAlert(
+            'success',
+            fbSent
+              ? 'Si un compte existe avec cet e-mail, un lien de réinitialisation a été envoyé.'
+              : res.message,
+          );
+        } catch (apiErr) {
+          if (fbSent) {
+            showAlert('success', 'Si un compte existe avec cet e-mail, un lien de réinitialisation a été envoyé.');
+          } else {
+            throw apiErr;
+          }
+        }
       } catch (err) {
         showAlert('error', err instanceof Error ? err.message : t('common.error'));
       } finally {
@@ -506,8 +586,11 @@ export function renderAuthView(options: {
       try {
         const cred = await signInWithGoogle();
         const idToken = await cred.user.getIdToken();
-        const session = await saasApi.loginWithGoogleIdToken(idToken);
+        const session = await saasApi.loginWithFirebaseIdToken(idToken);
         void syncClientLoginToFirestore(session.user.fullName);
+        if (cred.user.emailVerified) {
+          void syncFirebaseUserProfile(session.user.fullName);
+        }
         options.onSuccess(session);
       } catch (err) {
         showAlert('error', err instanceof Error ? err.message : t('common.error'));

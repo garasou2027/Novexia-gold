@@ -1,24 +1,24 @@
-# NOVEXIA GOLD IA — Security Specification (Phase 0 TDD)
+# Security Specification — NOVEXIA Firebase Integration
 
 ## 1. Data Invariants
-1. Default-deny catch-all: every undefined Firestore path is denied (`read, write: if false`).
-2. PII Isolation: `/users/{userId}` and `/profiles/{userId}` are readable only by their verified owner or a verified admin.
-3. No Self-Escalation: clients cannot create or modify `role`, `accountStatus`, `/subscriptions`, `/payment_invoices`, `/payment_transactions`, `/admins`, or `/admin_audit_logs`.
-4. Strict Key Allowlists: `isValidProfile` and `isValidNotification` enforce exact keys, types, regex IDs, and `.size()` caps.
-5. Server Timestamps: client-submitted timestamps are rejected unless matching `request.time`.
-6. Secure List Queries: every `allow list` validates `resource.data.userId == request.auth.uid` or `isAdmin()`.
-7. Financial Integrity: subscriptions (`9 USD / 30 days`) and USDT transactions (`(network, txHash)` unique) are mutated exclusively server-side after verified on-chain confirmation or authenticated admin action.
+1. **Strict Owner Isolation**: Every personal document under `/users/{userId}` and its subcollections (`settings`, `trading_accounts`, `trade_plans`, `trading_history`, `risk_reports`) has `userId == userId == request.auth.uid`. No user may ever read, list, create, update, or delete another user's document.
+2. **No Privilege Escalation**: Users creating their own `/users/{userId}` document can only assign `role: 'USER'` and `accountStatus: 'ACTIVE'`. Users can never mutate `role`, `accountStatus`, `email`, `uid`, or `createdAt`.
+3. **Zero Secrets in Firestore**: Provider API keys, broker passwords, private keys, seed phrases, mnemonics, and access tokens are forbidden from every Firestore schema (`hasOnly` allowlists) and rejected server-side with HTTP `400 SECRET_FIELD_FORBIDDEN`.
+4. **Verified Identity for Writes**: All client Firestore writes require `request.auth != null && request.auth.token.email_verified == true`.
+5. **Temporal Integrity & Immutability**: `createdAt` must equal `request.time` on create and remain immutable on update; `updatedAt` must equal `request.time` on create and update; `userId` and `id` remain immutable on update.
+6. **Server-Side Identity & Ownership**: Every `/api/workspace/*` route authenticates the caller (verified Firebase ID token via RS256 `verifyIdToken` or verified server session token), derives `userId` exclusively from the verified token (never from body/query params), and checks record ownership before returning, modifying, or deleting any resource.
+7. **Account Deletion & Export Isolation**: Exporting data or deleting an account only reads/removes records strictly owned by the authenticated caller.
 
-## 2. Dirty Dozen Attack Payloads (All Must Be Denied)
-1. Unauthenticated read of `/users/u1`.
-2. User `u1` reading `/users/u2` (cross-tenant PII leak).
-3. User `u1` creating `/users/u1` with `{ role: "ADMIN" }` (privilege escalation).
-4. User `u1` updating `/subscriptions/u1` to `{ status: "ACTIVE" }` (paywall bypass).
-5. User `u1` creating `/payment_transactions/TRC20_fake` (forged blockchain receipt).
-6. User `u1` updating `/wallet_settings/TRC20` to attacker address (fund diversion).
-7. User `u1` writing `/admins/u1` (admin takeover).
-8. Unverified email user writing `/profiles/u1`.
-9. User `u1` injecting shadow field `{ isVerified: true }` on `/profiles/u1`.
-10. User `u1` poisoning `/profiles/u1` with a 10KB `displayName`.
-11. User `u1` listing `/payment_invoices` without `where('userId', '==', 'u1')`.
-12. User `u1` tampering with `/admin_audit_logs/log1` (audit erasure).
+## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED / 401 / 403)
+1. **Cross-User Read (`GET /users/victim/trading_accounts/acc1` as `attacker`)** → DENIED.
+2. **Cross-User List (`LIST /users/victim/trade_plans` as `attacker`)** → DENIED.
+3. **Cross-User Write (`CREATE /users/victim/trading_history/t1` as `attacker`)** → DENIED.
+4. **Cross-User Delete (`DELETE /users/victim/risk_reports/r1` as `attacker`)** → DENIED.
+5. **Owner Spoofing (`CREATE /users/alice/trade_plans/p1` with `userId: 'bob'` as `alice`)** → DENIED.
+6. **Self-Assigned Admin (`CREATE /users/alice` with `role: 'ADMIN'`)** → DENIED.
+7. **Role Escalation Update (`UPDATE /users/alice` modifying `role` to `'ADMIN'`)** → DENIED.
+8. **Shadow / Secret Field Injection (`CREATE /users/alice/trading_accounts/acc1` with `apiSecret: 'xyz'` or `brokerPassword: '123'`)** → DENIED.
+9. **Email Spoofing (`email: 'garasou2008@hotmail.fr'` with `email_verified: false`)** → DENIED.
+10. **ID Poisoning (`CREATE /users/alice/trade_plans/<1500-char-invalid-id>`)** → DENIED.
+11. **Value Poisoning (`UPDATE /users/alice/settings/preferences` with `riskPerTradePct: 9999` or string)** → DENIED.
+12. **Client Timestamp Forgery (`CREATE /users/alice/risk_reports/r1` with arbitrary `createdAt` != `request.time`)** → DENIED.

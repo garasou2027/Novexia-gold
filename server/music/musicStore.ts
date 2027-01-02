@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_BUNDLED_TRACKS,
   DEFAULT_MUSIC_TRACK_DURATION_SEC,
   DEFAULT_MUSIC_TRACK_ID,
   DEFAULT_MUSIC_TRACK_SIZE_BYTES,
@@ -85,35 +86,36 @@ export function isAllowedSafeAudioFilename(filename: string): boolean {
   return ext in ALLOWED_EXTENSIONS;
 }
 
-function resolveBundledSizeBytes(): number {
+function resolveBundledSizeBytes(url = DEFAULT_MUSIC_TRACK_URL, fallback = DEFAULT_MUSIC_TRACK_SIZE_BYTES): number {
   try {
-    const full = path.resolve(process.cwd(), 'public', DEFAULT_MUSIC_TRACK_URL.replace(/^\/+/, ''));
+    const full = path.resolve(process.cwd(), 'public', url.replace(/^\/+/, ''));
     if (fs.existsSync(full)) {
       return fs.statSync(full).size;
     }
   } catch {
     // Fallback to known size
   }
-  return DEFAULT_MUSIC_TRACK_SIZE_BYTES;
+  return fallback;
 }
 
-function buildDefaultTrack(): MusicTrackDto {
-  return {
-    id: DEFAULT_MUSIC_TRACK_ID,
-    title: 'Ambiance Piano — CRYPTOSCAN IA',
-    artist: 'CRYPTOSCAN Audio',
-    url: DEFAULT_MUSIC_TRACK_URL,
-    source: 'bundled',
-    fileName: 'ssstik.io_1798422343433_326b4dca.mp3',
-    mimeType: 'audio/mpeg',
-    sizeBytes: resolveBundledSizeBytes(),
-    durationSec: DEFAULT_MUSIC_TRACK_DURATION_SEC,
+function buildDefaultTracks(): MusicTrackDto[] {
+  const createdAtUtc = nowIso();
+  return DEFAULT_BUNDLED_TRACKS.map((t) => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    url: t.url,
+    source: 'bundled' as const,
+    fileName: t.fileName,
+    mimeType: t.mimeType,
+    sizeBytes: resolveBundledSizeBytes(t.url, t.sizeBytes),
+    durationSec: t.durationSec,
     enabled: true,
-    isDefault: true,
-    order: 0,
+    isDefault: t.isDefault,
+    order: t.order,
     addedBy: 'system',
-    createdAtUtc: nowIso(),
-  };
+    createdAtUtc,
+  }));
 }
 
 function defaultDb(): MusicDatabase {
@@ -122,7 +124,7 @@ function defaultDb(): MusicDatabase {
     enabled: true,
     defaultVolume: DEFAULT_MUSIC_VOLUME,
     loop: true,
-    tracks: [buildDefaultTrack()],
+    tracks: buildDefaultTracks(),
     updatedAtUtc: nowIso(),
     updatedBy: 'system',
   };
@@ -178,8 +180,19 @@ export class MusicStore {
           }
           return true;
         });
-        // Ensure default bundled track preserves real duration/size metadata
+        // Ensure bundled tracks preserve real duration/size metadata
+        const bundledById = new Map<string, (typeof DEFAULT_BUNDLED_TRACKS)[number]>(
+          DEFAULT_BUNDLED_TRACKS.map((b) => [b.id, b]),
+        );
         const tracks = verifiedTracks.map((t) => {
+          const bundled = bundledById.get(t.id);
+          if (bundled && (!t.durationSec || !t.sizeBytes)) {
+            return {
+              ...t,
+              durationSec: t.durationSec ?? bundled.durationSec,
+              sizeBytes: t.sizeBytes ?? resolveBundledSizeBytes(bundled.url, bundled.sizeBytes),
+            };
+          }
           if (t.id === DEFAULT_MUSIC_TRACK_ID && (!t.durationSec || !t.sizeBytes)) {
             return {
               ...t,
